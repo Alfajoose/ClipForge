@@ -10,7 +10,10 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   fade in/out, brightness/contrast/saturation, black & white, rotate, mirror
 - **Transitions** between clips: crossfade, dissolve, fade to black/white, wipes, slides,
   circle open/close, zoom, pixelize, radial. Drag one from the *Transitions* tab onto a join,
-  click a ⇄ marker on the timeline, or press **T** for a crossfade at the playhead
+  click the marker on a join in the timeline, or press **T** for a crossfade at the playhead.
+  Each transition is a picture card; hover one to watch it play
+- **Clip settings panel**: sections with an on/off tick, ↺ reset and ◇ keyframe-all buttons; sliders with
+  exact number boxes next to them
 - **Scrubbing**: seek bar under the preview, drag the red playhead or the ruler
 - **Titles/captions** with size, color, position and background box (live in the preview)
 - **Background music** track with volume control and automatic fade-out
@@ -126,3 +129,4 @@ and run `ClipForge\ClipForge.exe`. Every push to `main` builds a new release aut
 | `updater.py` | Update check against GitHub releases and installer download |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |
 | `installer.iss` | Inno Setup script for the installer |
+| `assets/` | Icons ([Lucide](https://lucide.dev), ISC licence) and the [Inter](https://rsms.me/inter/) font (SIL OFL) |

@@ -18,7 +18,7 @@ import time
 
 from PySide6.QtCore import (Qt, QTimer, QUrl, QRectF, QSizeF, QPointF, QObject, Signal,
                             QRunnable, QThreadPool, QProcess, QMimeData, QSettings, QSize)
-from PySide6.QtGui import (QAction, QColor, QFont, QPainter, QPen, QBrush, QPixmap, QIcon,
+from PySide6.QtGui import (QAction, QColor, QFont, QPainter, QPen, QPixmap, QIcon,
                            QKeySequence, QPalette, QPainterPath, QLinearGradient, QFontMetrics, QTransform)
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
@@ -27,10 +27,10 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QPushButton, QLabel, QFileDialog, QMessageBox, QGraphicsView,
     QGraphicsScene, QGraphicsPixmapItem, QGraphicsTextItem, QGraphicsRectItem, QFormLayout,
     QGraphicsPathItem, QGraphicsItem, QTabWidget, QMenu,
-    QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QLineEdit, QGroupBox, QScrollArea,
+    QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QScrollArea,
     QDialog, QDialogButtonBox, QProgressDialog, QToolButton, QSlider, QColorDialog, QStyle,
     QAbstractItemView, QSizePolicy, QFrame, QPlainTextEdit, QScrollBar, QStyledItemDelegate,
-    QWidgetAction, QInputDialog, QListView, QProgressBar, QButtonGroup, QStackedWidget)
+    QWidgetAction, QInputDialog, QListView, QProgressBar, QAbstractSpinBox, QButtonGroup, QStackedWidget)
 
 import engine as E
 import speech as S
@@ -54,15 +54,85 @@ def fmt_time(t: float, frames: bool = True) -> str:
     return f"{base}.{cs:02d}" if frames else base
 
 
-# =========================================================================== icons
-# All toolbar icons are drawn here with QPainter (no image files to ship).
+# =========================================================================== icons & fonts
+# Icons are the Lucide set (ISC licence, assets/icons); a QPainter drawing is the fallback.
+ASSETS = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets")
+UI_FONT = "Segoe UI"          # becomes "Inter" once the bundled font is loaded
 _ICON_CACHE: dict = {}
+ICON_FILES = {
+    "add": "plus", "select": "mouse-pointer-2", "blade": "slice", "undo": "undo-2", "redo": "redo-2",
+    "split": "scissors", "del_left": "arrow-left-to-line", "del_right": "arrow-right-to-line",
+    "delete": "trash-2", "marker": "bookmark", "crop": "crop", "mirror": "flip-horizontal-2", "mic": "mic",
+    "magnet": "magnet", "snap": "align-center-vertical", "link": "link", "hover": "eye",
+    "fit": "unfold-horizontal", "zoom_in": "zoom-in", "zoom_out": "zoom-out", "music": "music",
+    "more": "ellipsis", "gear": "settings", "cc": "captions", "silence": "volume-off", "duck": "audio-lines",
+    "import": "import", "title": "type", "grid": "layout-grid", "list": "list", "freeze": "snowflake",
+    "reverse": "rewind", "detach": "unplug", "transition": "blend", "filter": "wand-sparkles",
+    "media": "clapperboard", "proxy": "gauge", "play": "play", "pause": "pause", "start": "skip-back",
+    "end": "skip-forward", "prev": "step-back", "next": "step-forward", "export": "download",
+    "reset": "refresh-ccw", "keyframe": "diamond", "check": "check", "close": "x",
+}
+_FILLED_ICONS = {"play", "pause", "start", "end"}
+ICON_DISABLED = "#5d6370"
+
+
+def load_fonts() -> str:
+    """Load the bundled Inter font; returns the UI font family to use."""
+    global UI_FONT
+    from PySide6.QtGui import QFontDatabase
+    fam = None
+    d = os.path.join(ASSETS, "fonts")
+    for f in ("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf"):
+        fid = QFontDatabase.addApplicationFont(os.path.join(d, f))
+        if fid >= 0 and fam is None:
+            fams = QFontDatabase.applicationFontFamilies(fid)
+            fam = fams[0] if fams else None
+    if fam:
+        UI_FONT = fam
+    return UI_FONT
+
+
+def _svg_pixmap(name: str, color: str, size: int):
+    from PySide6.QtSvg import QSvgRenderer
+    from PySide6.QtCore import QByteArray
+    path = os.path.join(ASSETS, "icons", ICON_FILES[name] + ".svg")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = f.read()
+    except OSError:
+        return None
+    data = data.replace("currentColor", color).replace('stroke-width="2"', 'stroke-width="1.85"')
+    if name in _FILLED_ICONS:
+        data = data.replace('fill="none"', f'fill="{color}"')
+    r = QSvgRenderer(QByteArray(data.encode()))
+    if not r.isValid():
+        return None
+    pm = QPixmap(size, size); pm.fill(Qt.transparent)
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); r.render(p); p.end()
+    return pm
 
 
 def make_icon(name: str, color: str = "#dfe3ea") -> QIcon:
     key = (name, color)
     if key in _ICON_CACHE:
         return _ICON_CACHE[key]
+    if name in ICON_FILES:
+        icon = QIcon()
+        ok = True
+        for size in (16, 20, 22, 24, 32, 40, 48):
+            for mode, state, col in ((QIcon.Normal, QIcon.Off, color), (QIcon.Active, QIcon.Off, "#ffffff"),
+                                     (QIcon.Selected, QIcon.Off, "#ffffff"), (QIcon.Normal, QIcon.On, ACCENT),
+                                     (QIcon.Active, QIcon.On, "#8fb5ff"), (QIcon.Selected, QIcon.On, ACCENT),
+                                     (QIcon.Disabled, QIcon.Off, ICON_DISABLED), (QIcon.Disabled, QIcon.On, ICON_DISABLED)):
+                pm = _svg_pixmap(name, col, size)
+                if pm is None:
+                    ok = False; break
+                icon.addPixmap(pm, mode, state)
+            if not ok:
+                break
+        if ok:
+            _ICON_CACHE[key] = icon
+            return icon
     S = 64
     pm = QPixmap(S, S); pm.fill(Qt.transparent)
     p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
@@ -506,7 +576,7 @@ class _CardDelegate(QStyledItemDelegate):
                 p.setPen(QColor(90, 95, 105)); p.drawText(th, Qt.AlignCenter, "…")
         p.setClipping(False)
         # badges
-        p.setFont(QFont("Segoe UI", 8, QFont.Bold))
+        p.setFont(QFont(UI_FONT, 8, QFont.Bold))
         fm = QFontMetrics(p.font())
         if info and kind != "image":
             txt = fmt_time(info.duration, False)
@@ -529,7 +599,7 @@ class _CardDelegate(QStyledItemDelegate):
             p.drawLine(QPointF(ur.center().x() - 1, ur.bottom() - 5), QPointF(ur.right() - 4, ur.top() + 5))
         # name (+ details in list mode)
         name = os.path.basename(path)
-        p.setFont(QFont("Segoe UI", 9))
+        p.setFont(QFont(UI_FONT, 9))
         fm = QFontMetrics(p.font())
         p.setPen(QColor(225, 228, 235))
         if self.bin.list_mode:
@@ -600,7 +670,7 @@ class MediaBin(QListWidget):
         p.setPen(QPen(QColor(ACCENT) if self._drag_over else QColor(90, 95, 108), 1.5,
                       Qt.DashLine if self._drag_over else Qt.SolidLine))
         p.drawPath(zone)
-        big = QFont("Segoe UI", 11 if compact else 13, QFont.Bold)
+        big = QFont(UI_FONT, 11 if compact else 13, QFont.Bold)
         fm = QFontMetrics(big)
         rad = 10 if compact else 12
         label = "Import"
@@ -616,7 +686,7 @@ class MediaBin(QListWidget):
         p.setFont(big); p.setPen(QColor(235, 238, 243))
         p.drawText(QRectF(cx0 + rad * 2 + 8, cy - 14, tw + 4, 28), Qt.AlignLeft | Qt.AlignVCenter, label)
         if not compact:
-            p.setFont(QFont("Segoe UI", 9)); p.setPen(QColor(150, 156, 170))
+            p.setFont(QFont(UI_FONT, 9)); p.setPen(QColor(150, 156, 170))
             p.drawText(QRectF(r.left() + 10, cy + 16, r.width() - 20, 40), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap,
                        "Drag and drop videos, photos, and audio files here")
 
@@ -759,27 +829,193 @@ class MediaBin(QListWidget):
 TRANSITION_MIME = "application/x-clipforge-transition"
 
 
+def _scene(p, w, h, which):
+    """One of the two sample shots used in transition previews (A = cool sky, B = warm sunset)."""
+    g = QLinearGradient(0, 0, 0, h)
+    if which == "A":
+        g.setColorAt(0, QColor("#3c7bd9")); g.setColorAt(1, QColor("#173a73"))
+    else:
+        g.setColorAt(0, QColor("#ffb347")); g.setColorAt(1, QColor("#c2424e"))
+    p.fillRect(QRectF(0, 0, w, h), g)
+    p.setPen(Qt.NoPen)
+    if which == "A":       # hills
+        p.setBrush(QColor("#1f5a3a")); p.drawEllipse(QRectF(-w * 0.2, h * 0.62, w * 0.9, h * 0.8))
+        p.setBrush(QColor("#2c7a4b")); p.drawEllipse(QRectF(w * 0.35, h * 0.68, w * 0.95, h * 0.8))
+    else:                  # sun over the sea
+        p.setBrush(QColor(255, 236, 170)); p.drawEllipse(QPointF(w * 0.62, h * 0.55), h * 0.2, h * 0.2)
+        p.setBrush(QColor("#5a2140")); p.drawRect(QRectF(0, h * 0.66, w, h * 0.34))
+    f = QFont(); f.setBold(True); f.setPixelSize(int(h * 0.3)); p.setFont(f)
+    p.setPen(QColor(255, 255, 255, 215))
+    p.drawText(QRectF(w * 0.06, h * 0.04, w * 0.4, h * 0.4), Qt.AlignLeft | Qt.AlignTop, which)
+
+
+def transition_frame(kind: str, t: float, w: int = 112, h: int = 64) -> QPixmap:
+    """A picture of transition `kind` at progress t (0 = shot A, 1 = shot B)."""
+    t = max(0.0, min(1.0, t))
+    a = QPixmap(w, h); pa = QPainter(a); pa.setRenderHint(QPainter.Antialiasing); _scene(pa, w, h, "A"); pa.end()
+    b = QPixmap(w, h); pb = QPainter(b); pb.setRenderHint(QPainter.Antialiasing); _scene(pb, w, h, "B"); pb.end()
+    out = QPixmap(w, h); out.fill(Qt.black)
+    p = QPainter(out); p.setRenderHint(QPainter.Antialiasing); p.setRenderHint(QPainter.SmoothPixmapTransform)
+    if kind in ("fade", "dissolve"):
+        p.drawPixmap(0, 0, a); p.setOpacity(t); p.drawPixmap(0, 0, b)
+        if kind == "dissolve" and 0 < t < 1:     # grain while dissolving
+            import random
+            r = random.Random(7); p.setOpacity(1.0); img = b.toImage()
+            for _ in range(int(w * h * 0.05)):
+                x, y = r.randrange(w), r.randrange(h)
+                if r.random() < t:
+                    p.fillRect(x, y, 2, 2, img.pixelColor(x, y))
+    elif kind in ("fadeblack", "fadewhite"):
+        p.fillRect(out.rect(), Qt.black if kind == "fadeblack" else Qt.white)
+        if t < 0.5:
+            p.setOpacity(1 - t * 2); p.drawPixmap(0, 0, a)
+        else:
+            p.setOpacity(t * 2 - 1); p.drawPixmap(0, 0, b)
+    elif kind.startswith("wipe"):
+        p.drawPixmap(0, 0, a)
+        r = {"wipeleft": QRectF(w * (1 - t), 0, w * t, h), "wiperight": QRectF(0, 0, w * t, h),
+             "wipeup": QRectF(0, h * (1 - t), w, h * t), "wipedown": QRectF(0, 0, w, h * t)}[kind]
+        p.setClipRect(r); p.drawPixmap(0, 0, b)
+    elif kind.startswith("slide"):
+        dx, dy = {"slideleft": (-1, 0), "slideright": (1, 0), "slideup": (0, -1), "slidedown": (0, 1)}[kind]
+        p.drawPixmap(QPointF(dx * w * t, dy * h * t), a)
+        p.drawPixmap(QPointF(dx * w * (t - 1), dy * h * (t - 1)), b)
+    elif kind in ("circleopen", "circleclose"):
+        rad = (w * w + h * h) ** 0.5 / 2
+        first, second, r = (a, b, rad * t) if kind == "circleopen" else (b, a, rad * (1 - t))
+        p.drawPixmap(0, 0, first)
+        path = QPainterPath(); path.addEllipse(QPointF(w / 2, h / 2), r, r)
+        p.setClipPath(path); p.drawPixmap(0, 0, second)
+    elif kind == "zoomin":
+        if t < 0.5:
+            z = 1 + t * 2
+            p.translate(w / 2, h / 2); p.scale(z, z); p.translate(-w / 2, -h / 2); p.setOpacity(1 - t); p.drawPixmap(0, 0, a)
+        else:
+            p.drawPixmap(0, 0, a); p.setOpacity(t); p.drawPixmap(0, 0, b)
+    elif kind == "pixelize":
+        src = a if t < 0.5 else b
+        k = 1 + int(14 * (1 - abs(t - 0.5) * 2))
+        small = src.scaled(max(1, w // k), max(1, h // k), Qt.IgnoreAspectRatio, Qt.FastTransformation)
+        p.drawPixmap(out.rect(), small.scaled(w, h, Qt.IgnoreAspectRatio, Qt.FastTransformation))
+    elif kind == "radial":
+        p.drawPixmap(0, 0, a)
+        path = QPainterPath(); c = QPointF(w / 2, h / 2); R = w + h
+        path.moveTo(c); path.arcTo(QRectF(c.x() - R, c.y() - R, 2 * R, 2 * R), 90, -360 * t); path.closeSubpath()
+        p.setClipPath(path); p.drawPixmap(0, 0, b)
+    else:
+        p.drawPixmap(0, 0, a if t < 0.5 else b)
+    p.end()
+    # rounded corners
+    r = QPixmap(w, h); r.fill(Qt.transparent)
+    q = QPainter(r); q.setRenderHint(QPainter.Antialiasing)
+    path = QPainterPath(); path.addRoundedRect(QRectF(0, 0, w, h), 6, 6); q.setClipPath(path); q.drawPixmap(0, 0, out); q.end()
+    return r
+
+
 class TransitionList(QListWidget):
+    """Transitions as a grid of picture cards; the card under the mouse (or the selected one) plays."""
     applyRequested = Signal(str)
+    STILL = 0.5      # the progress shown on a card at rest
 
     def __init__(self):
         super().__init__()
-        self.setDragEnabled(True)
-        self.setSpacing(2)
+        self.setViewMode(QListView.IconMode); self.setMovement(QListView.Static); self.setResizeMode(QListView.Adjust)
+        self.setIconSize(QSize(112, 64)); self.setGridSize(QSize(128, 94)); self.setWrapping(True)
+        self.setSpacing(2); self.setUniformItemSizes(True); self.setWordWrap(True)
+        self.setStyleSheet("QListWidget { background:#1b1c21; border:none; } QListWidget::item { color:#c9ceda; }"
+                           "QListWidget::item:hover { background:#2a2d35; border-radius:6px; }"
+                           "QListWidget::item:selected { background:#2b3f63; border-radius:6px; }")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setDragEnabled(True); self.setDragDropMode(QListView.DragOnly)
+        self.setMouseTracking(True)
+        self._frames = {}                   # kind -> [QIcon] for the animation
         for label, name in E.TRANSITIONS.items():
             if name == "none":
                 continue
-            it = QListWidgetItem("⇄  " + label)
+            it = QListWidgetItem(QIcon(transition_frame(name, self._still(name), 192, 108)), label)
             it.setData(Qt.UserRole, name)
-            it.setSizeHint(QSizeF(100, 36).toSize())
+            it.setToolTip(f"{label}\nDrag onto a join between two clips, or double-click to add it at the playhead")
             self.addItem(it)
         self.itemDoubleClicked.connect(lambda it: self.applyRequested.emit(it.data(Qt.UserRole)))
+        self._playing = None; self._step = 0
+        self._timer = QTimer(self); self._timer.setInterval(45); self._timer.timeout.connect(self._tick)
+
+    def _still(self, kind):
+        return 0.3 if kind in ("fadeblack", "fadewhite") else self.STILL
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        QTimer.singleShot(0, self._fit_grid)
+
+    def _fit_grid(self):
+        sb = self.verticalScrollBar().sizeHint().width()
+        avail = self.width() - sb - 8
+        cols = max(2, avail // 130)
+        cw = avail // cols
+        if self.gridSize().width() == cw:
+            return
+        self.setGridSize(QSize(cw, int(cw * 0.56) + 30))
+        self.setIconSize(QSize(cw - 14, int((cw - 14) * 0.5625)))
+
+    def _frames_for(self, kind):
+        if kind not in self._frames:
+            n = 24
+            self._frames[kind] = [QIcon(transition_frame(kind, i / (n - 1), 192, 108)) for i in range(n)]
+        return self._frames[kind]
+
+    def _play(self, it):
+        if it is self._playing:
+            return
+        self._stop()
+        self._playing = it; self._step = 0
+        if it is not None:
+            self._timer.start()
+
+    def _stop(self):
+        if self._playing is not None:
+            try:
+                self._playing.setIcon(QIcon(transition_frame(self._playing.data(Qt.UserRole), self._still(self._playing.data(Qt.UserRole)), 192, 108)))
+            except RuntimeError:
+                pass
+        self._playing = None; self._timer.stop()
+
+    def _tick(self):
+        it = self._playing
+        if it is None:
+            return
+        fr = self._frames_for(it.data(Qt.UserRole))
+        n = len(fr); hold = 6                     # hold on A and on B for a moment
+        cyc = self._step % (n + 2 * hold)
+        i = 0 if cyc < hold else min(n - 1, cyc - hold)
+        it.setIcon(fr[i]); self._step += 1
+
+    def mouseMoveEvent(self, e):
+        super().mouseMoveEvent(e)
+        self._play(self.itemAt(e.position().toPoint()) or (self.selectedItems() or [None])[0])
+
+    def leaveEvent(self, e):
+        super().leaveEvent(e)
+        sel = self.selectedItems()
+        self._play(sel[0] if sel else None)
+
+    def hideEvent(self, e):
+        super().hideEvent(e); self._stop()
 
     def mimeData(self, items):
         md = QMimeData()
         if items:
             md.setData(TRANSITION_MIME, items[0].data(Qt.UserRole).encode())
         return md
+
+    def startDrag(self, actions):
+        items = self.selectedItems()
+        if not items:
+            return
+        from PySide6.QtGui import QDrag
+        drag = QDrag(self)
+        drag.setMimeData(self.mimeData(items))
+        drag.setPixmap(transition_frame(items[0].data(Qt.UserRole), self._still(items[0].data(Qt.UserRole)), 84, 48))
+        drag.exec(Qt.CopyAction, Qt.CopyAction)
 
 
 # =========================================================================== timeline
@@ -1106,7 +1342,8 @@ class Timeline(QWidget):
                 xc = self.x_of(st[i + 1]); x0, x1 = xc - 9, xc + 9
             if x1 - x0 < 18:
                 xc = (x0 + x1) / 2; x0, x1 = xc - 9, xc + 9
-            out.append((i, QRectF(x0, r["y"] + r["h"] - 30, x1 - x0, 26)))
+            hh = 24      # centred on the join, over the middle of the clips
+            out.append((i, QRectF(x0, r["y"] + (r["h"] - hh) / 2 + 6, x1 - x0, hh)))
         return out
 
     def cut_at(self, x, y=None):
@@ -1333,7 +1570,7 @@ class Timeline(QWidget):
         band = QRectF(r.left(), r.top(), r.width(), 18)
         p.fillRect(band, base)
         p.setPen(Qt.white)
-        p.setFont(QFont("Segoe UI", 10))
+        p.setFont(QFont(UI_FONT, 10))
         label = c.name
         badges = []
         if abs(c.speed - 1) > 1e-3 and not c.still:
@@ -1346,7 +1583,7 @@ class Timeline(QWidget):
             badges.append("◀◀")
         if badges:
             label = "[" + " ".join(badges) + "] " + label
-        fm = QFontMetrics(QFont("Segoe UI", 10))
+        fm = QFontMetrics(QFont(UI_FONT, 10))
         p.drawText(band.adjusted(6, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft,
                    fm.elidedText(label, Qt.ElideRight, int(max(0, r.width() - 10))))
         p.setPen(QPen(QColor(255, 255, 255, 160), 1.5))
@@ -1413,7 +1650,7 @@ class Timeline(QWidget):
                 p.fillRect(rect, QColor(20, 20, 24, 150))
 
         # transition markers on the main track
-        fm = QFontMetrics(QFont("Segoe UI", 9, QFont.Bold))
+        fm = QFontMetrics(QFont(UI_FONT, 9, QFont.Bold))
         for i, r in self.cut_rects():
             c = self.project.clips[i]
             has = self.project.transition_length(i) > 0
@@ -1423,22 +1660,27 @@ class Timeline(QWidget):
             p.setPen(QPen(QColor("#ffd27a") if (has or hl) else QColor(120, 125, 135), 1.5))
             p.drawPath(path)
             p.setPen(QColor(20, 20, 20) if has else QColor(200, 205, 215))
-            p.setFont(QFont("Segoe UI", 9, QFont.Bold))
-            label = "⇄"
+            p.setFont(QFont(UI_FONT, 9, QFont.Bold))
+            ic = make_icon("transition", "#1b1c21" if has else ("#ffffff" if hl else "#c8cdd8")).pixmap(16, 16)
             if has and r.width() > 70:
-                label = "⇄ " + E.TRANSITION_LABEL.get(c.transition, c.transition)
-            p.drawText(r, Qt.AlignCenter, fm.elidedText(label, Qt.ElideRight, int(r.width() - 4)))
+                label = fm.elidedText(E.TRANSITION_LABEL.get(c.transition, c.transition), Qt.ElideRight,
+                                      int(r.width() - 30))
+                tw = fm.horizontalAdvance(label); x = r.center().x() - (tw + 20) / 2
+                p.drawPixmap(QPointF(x, r.center().y() - 8), ic)
+                p.drawText(QRectF(x + 20, r.y(), tw + 2, r.height()), Qt.AlignVCenter | Qt.AlignLeft, label)
+            else:
+                p.drawPixmap(QPointF(r.center().x() - 8, r.center().y() - 8), ic)
 
         main = self.row_for(-1)
         if not self.project.clips:
             p.setPen(QColor(120, 125, 135))
-            p.setFont(QFont("Segoe UI", 10))
+            p.setFont(QFont(UI_FONT, 10))
             p.drawText(QRectF(self.HEADER, main["y"], W - self.HEADER, main["h"]), Qt.AlignCenter,
                        "Drag clips here from the Media panel or Windows Explorer")
         for r in rows:
             if r["kind"] in ("video", "audio") and not self.project.tracks[r["ti"]].clips:
                 p.setPen(QColor(95, 100, 112))
-                p.setFont(QFont("Segoe UI", 9))
+                p.setFont(QFont(UI_FONT, 9))
                 p.drawText(QRectF(self.x_of(0) + 6, r["y"], 600, r["h"]), Qt.AlignVCenter,
                            "Drop media or drag a clip here")
 
@@ -1540,7 +1782,7 @@ class Timeline(QWidget):
         step = next(s for s in (0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600) if s * self.pps >= 70)
         sub = step / 5
         k = int(self.t_of(self.HEADER) / sub)
-        p.setFont(QFont("Segoe UI", 9))
+        p.setFont(QFont(UI_FONT, 9))
         while self.x_of(k * sub) < W:
             t = round(k * sub, 3)
             xx = self.x_of(t)
@@ -1583,18 +1825,18 @@ class Timeline(QWidget):
                 tr = self.project.tracks[r["ti"]]
                 name, sub = tr.name or ("Video" if tr.kind == "video" else "Audio"), ""
             p.setPen(QColor(225, 228, 235))
-            p.setFont(QFont("Segoe UI", 10, QFont.Bold))
+            p.setFont(QFont(UI_FONT, 10, QFont.Bold))
             p.drawText(QRectF(12, r["y"] + 3, self.HEADER - 18, 20), Qt.AlignLeft | Qt.AlignVCenter,
                        QFontMetrics(p.font()).elidedText(name, Qt.ElideRight, self.HEADER - 20))
             if sub:
-                p.setPen(QColor(120, 126, 138)); p.setFont(QFont("Segoe UI", 8))
+                p.setPen(QColor(120, 126, 138)); p.setFont(QFont(UI_FONT, 8))
                 p.drawText(QRectF(12, r["y"] + 22, self.HEADER - 18, 16), Qt.AlignLeft | Qt.AlignVCenter, sub)
             for action, br, label, active in self.header_buttons(r):
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(55, 59, 68) if active else QColor(90, 40, 40))
                 p.drawRoundedRect(br, 4, 4)
                 p.setPen(QColor(230, 232, 238))
-                p.setFont(QFont("Segoe UI Emoji" if action == "mute" else "Segoe UI", 9))
+                p.setFont(QFont("Segoe UI Emoji" if action == "mute" else UI_FONT, 9))
                 p.drawText(br, Qt.AlignCenter, label)
         p.restore()
 
@@ -1602,7 +1844,7 @@ class Timeline(QWidget):
         ar = self.add_track_rect()
         p.setPen(Qt.NoPen); p.setBrush(QColor(ACCENT))
         p.drawRoundedRect(ar, 5, 5)
-        p.setPen(Qt.white); p.setFont(QFont("Segoe UI", 9, QFont.Bold))
+        p.setPen(Qt.white); p.setFont(QFont(UI_FONT, 9, QFont.Bold))
         p.drawText(ar, Qt.AlignCenter, "＋ Add track")
         p.setPen(QColor(18, 19, 22))
         p.drawLine(QPointF(self.HEADER - 1, 0), QPointF(self.HEADER - 1, H))
@@ -2705,7 +2947,83 @@ class Preview(QGraphicsView):
             c.setOpacity(p)
 
 
+PROPS_STYLE = """
+QTabBar::tab { padding:8px 10px; min-width:0; color:#a9afbd; font-weight:600; background:transparent;
+               border:none; border-bottom:2px solid transparent; }
+QTabBar::tab:selected { color:{ACCENT}; border-bottom:2px solid {ACCENT}; }
+QTabBar::tab:hover { color:#ffffff; }
+QFormLayout QLabel, QLabel { color:#c9ceda; }
+QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit { min-height:28px; background:#24272e; border:1px solid #353943;
+               border-radius:6px; padding:0 6px; color:#eef0f4; }
+QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus, QLineEdit:focus { border-color:{ACCENT}; }
+QPlainTextEdit { background:#24272e; border:1px solid #353943; border-radius:6px; color:#eef0f4; }
+QSlider::groove:horizontal { height:4px; background:#3a3e48; border-radius:2px; }
+QSlider::sub-page:horizontal { background:#cfd5e1; border-radius:2px; }
+QSlider::handle:horizontal { width:14px; height:14px; margin:-6px 0; border-radius:7px; background:#ffffff; }
+QSlider::handle:horizontal:hover { background:{ACCENT}; }
+QPushButton { min-height:28px; background:#2c2f38; border:1px solid #383c47; border-radius:6px; padding:0 12px; color:#eef0f4; }
+QPushButton:hover { background:#363a45; }
+QCheckBox { color:#dfe3ea; spacing:8px; }
+""".replace("{ACCENT}", ACCENT)
+
+
 # =========================================================================== properties
+class Section(QFrame):
+    """A settings section: header (optional on/off tick, title, ↺ reset, ◇ keyframe) above a form."""
+
+    def __init__(self, title=""):
+        super().__init__()
+        self.setObjectName("section")
+        self.setStyleSheet("QFrame#section { border:none; border-bottom:1px solid #2c2f38; }")
+        v = QVBoxLayout(self); v.setContentsMargins(2, 6, 2, 12); v.setSpacing(8)
+        hw = QWidget(); h = QHBoxLayout(hw); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(4)
+        self._h = h
+        self.lbl = QLabel(); self.lbl.setStyleSheet("font-weight:700; font-size:14px; color:#eef0f4;")
+        h.addWidget(self.lbl); h.addStretch(1)
+
+        def hbtn(text, tip):
+            b = QToolButton(); b.setText(text); b.setToolTip(tip); b.setAutoRaise(True); b.setFixedSize(26, 26)
+            b.setStyleSheet("QToolButton { color:#8d93a1; font-size:15px; border-radius:5px; }"
+                            "QToolButton:hover { background:#2c2f38; color:white; }"
+                            "QToolButton:checked { color:#ffc24a; }")
+            b.setVisible(False)
+            h.addWidget(b)
+            return b
+        self.reset_b = hbtn("", "Reset this section to its defaults")
+        self.reset_b.setIcon(make_icon("reset", "#8d93a1")); self.reset_b.setIconSize(QSize(15, 15))
+        self.key_b = hbtn("◇", "Keyframe everything in this section at the playhead")
+        self.key_b.setCheckable(True)
+        v.addWidget(hw)
+        self.body = QWidget()
+        self.form = QFormLayout(self.body)
+        self.form.setContentsMargins(0, 0, 0, 0)
+        self.form.setHorizontalSpacing(12); self.form.setVerticalSpacing(8)
+        self.form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        v.addWidget(self.body)
+        self.check = None
+        self.fields, self.kf_props, self.kf_widgets = (), (), ()
+        self.setTitle(title)
+
+    def setTitle(self, t):
+        self._title = t.replace("&&", "&")
+        self.lbl.setText(self._title)
+        if self.check is not None:
+            self.check.setText(self._title)
+
+    def title(self):
+        return self._title
+
+    def set_check(self, cb):
+        """Put an on/off tick in the header (it replaces the title label)."""
+        self.check = cb
+        cb.setText(self._title)
+        cb.setStyleSheet("QCheckBox { font-weight:700; font-size:14px; color:#eef0f4; }")
+        self._h.insertWidget(0, cb)
+        self.lbl.setVisible(False)
+        cb.toggled.connect(self.body.setEnabled)
+
+
 class PropertiesPanel(QWidget):
     """Settings of the selected clip, in tabs: Edit / Audio / Look / Motion / Text."""
     changed = Signal()
@@ -2730,7 +3048,7 @@ class PropertiesPanel(QWidget):
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.setUsesScrollButtons(False)
-        self.tabs.setStyleSheet("QTabBar::tab { padding: 6px 10px; min-width: 0; }")
+        self.setStyleSheet(PROPS_STYLE)
         outer.addWidget(self.tabs, 1)
         self.pages = {}
         for name in self.TABS:
@@ -2750,6 +3068,30 @@ class PropertiesPanel(QWidget):
             s.setKeyboardTracking(False)
             return s
 
+        def slid(spin, scale=1.0):
+            """[slider ———●——] [number] for a spin box; the slider commits when let go."""
+            w = QWidget(); h = QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(8)
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(int(round(spin.minimum() * scale)), int(round(spin.maximum() * scale)))
+            spin.setFixedWidth(84); spin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+
+            def from_spin(v):
+                sl.blockSignals(True); sl.setValue(int(round(v * scale))); sl.blockSignals(False)
+
+            def from_slider(v):
+                if sl.isSliderDown():          # live number while dragging; commit on release
+                    spin.blockSignals(True); spin.setValue(v / scale); spin.blockSignals(False)
+                else:
+                    spin.setValue(v / scale)
+            spin.valueChanged.connect(from_spin)
+            sl.valueChanged.connect(from_slider)
+            sl.sliderReleased.connect(lambda: (spin.setValue(sl.value() / scale), spin.valueChanged.emit(spin.value())))
+            h.addWidget(sl, 1); h.addWidget(spin)
+            self.sliders[spin] = sl
+            return w
+        self.sliders = {}
+
         self.kf_btns = {}          # widget -> its keyframe ◆ button
         self.local_t = 0.0         # playhead time inside the selected clip
 
@@ -2768,7 +3110,7 @@ class PropertiesPanel(QWidget):
             self.kf_btns[target] = b
             return w
 
-        g = QGroupBox("Timing"); f = QFormLayout(g)
+        g = Section("Timing"); f = g.form
         self.timing_box = g
         self.timing_form = f
         self.start_s = dspin(0, 36000, 0.1, 2, " s"); f.addRow("Starts at", self.start_s)
@@ -2784,7 +3126,7 @@ class PropertiesPanel(QWidget):
         f.addRow(self.exact_b)
         lay.addWidget(g)
 
-        g = QGroupBox("Audio"); f = QFormLayout(g)
+        g = Section("Audio"); f = g.form
         self.vol = QSlider(Qt.Horizontal); self.vol.setRange(0, 200)
         self.vol_lbl = QLabel("100%")
         row = QHBoxLayout(); row.addWidget(self.vol); row.addWidget(self.vol_lbl)
@@ -2807,25 +3149,25 @@ class PropertiesPanel(QWidget):
         lay.addWidget(g)
         self.audio_box = g
 
-        g = QGroupBox("Fade"); f = QFormLayout(g)
+        g = Section("Fade"); f = g.form
         self.fade_box = g
-        self.fin = dspin(0, 30, 0.25, 2, " s"); f.addRow("Fade in", self.fin)
-        self.fout = dspin(0, 30, 0.25, 2, " s"); f.addRow("Fade out", self.fout)
+        self.fin = dspin(0, 10, 0.25, 2, " s"); f.addRow("Fade in", slid(self.fin, 100))
+        self.fout = dspin(0, 10, 0.25, 2, " s"); f.addRow("Fade out", slid(self.fout, 100))
         lay.addWidget(g)
 
-        g = QGroupBox("Transition to next clip"); f = QFormLayout(g)
+        g = Section("Transition to next clip"); f = g.form
         self.trans = QComboBox(); self.trans.addItems(E.TRANSITIONS.keys()); f.addRow("Type", self.trans)
         self.trans_d = dspin(0.1, 10, 0.25, 2, " s"); f.addRow("Length", self.trans_d)
         lay.addWidget(g)
         self.trans_box = g
 
-        g = QGroupBox("Position && size"); f = QFormLayout(g)
+        g = Section("Position && size"); f = g.form
         self.pip_form = f
-        self.pip_x = dspin(-50, 150, 1, 0, " %"); f.addRow("Horizontal", keyed(self.pip_x, "the position"))
-        self.pip_y = dspin(-50, 150, 1, 0, " %"); f.addRow("Vertical", keyed(self.pip_y, "the position"))
-        self.pip_s = dspin(2, 300, 5, 0, " %"); self._pip_s_row = keyed(self.pip_s, "the size")
+        self.pip_x = dspin(-50, 150, 1, 0, " %"); f.addRow("Horizontal", keyed(slid(self.pip_x), "the position", self.pip_x))
+        self.pip_y = dspin(-50, 150, 1, 0, " %"); f.addRow("Vertical", keyed(slid(self.pip_y), "the position", self.pip_y))
+        self.pip_s = dspin(2, 300, 5, 0, " %"); self._pip_s_row = keyed(slid(self.pip_s), "the size", self.pip_s)
         f.addRow("Size", self._pip_s_row)
-        self.opac = dspin(0, 100, 5, 0, " %"); f.addRow("Opacity", keyed(self.opac, "the opacity"))
+        self.opac = dspin(0, 100, 5, 0, " %"); f.addRow("Opacity", keyed(slid(self.opac), "the opacity", self.opac))
         presets = QWidget(); pg = QHBoxLayout(presets); pg.setContentsMargins(0, 0, 0, 0); pg.setSpacing(4)
         for label, vals, tip in (("Full", (50, 50, 100), "Fill the frame"),
                                  ("↖", (19, 20, 33), "Top-left corner"), ("↗", (81, 20, 33), "Top-right corner"),
@@ -2838,11 +3180,11 @@ class PropertiesPanel(QWidget):
         lay.addWidget(g)
         self.pip_box = g
 
-        g = QGroupBox("Zoom && pan"); f = QFormLayout(g)
+        g = Section("Zoom && pan"); f = g.form
         self.zoom_box = g
-        self.zoom_s = dspin(100, 400, 5, 0, " %"); f.addRow("Zoom", keyed(self.zoom_s, "the zoom"))
-        self.panx = dspin(0, 100, 5, 0, " %"); f.addRow("Pan left/right", keyed(self.panx, "the pan"))
-        self.pany = dspin(0, 100, 5, 0, " %"); f.addRow("Pan up/down", keyed(self.pany, "the pan"))
+        self.zoom_s = dspin(100, 400, 5, 0, " %"); f.addRow("Zoom", keyed(slid(self.zoom_s), "the zoom", self.zoom_s))
+        self.panx = dspin(0, 100, 5, 0, " %"); f.addRow("Pan left/right", keyed(slid(self.panx), "the pan", self.panx))
+        self.pany = dspin(0, 100, 5, 0, " %"); f.addRow("Pan up/down", keyed(slid(self.pany), "the pan", self.pany))
         zr = QWidget(); zh = QHBoxLayout(zr); zh.setContentsMargins(0, 0, 0, 0); zh.setSpacing(4)
         self.kenburns_b = QPushButton("Ken Burns"); self.kenburns_b.setToolTip("Slow zoom-in with a gentle drift across the whole clip")
         self.kenburns_b.clicked.connect(self._ken_burns)
@@ -2855,7 +3197,7 @@ class PropertiesPanel(QWidget):
         f.addRow(self.clear_kf_b)
         lay.addWidget(g)
 
-        g = QGroupBox("Look"); f = QFormLayout(g)
+        g = Section("Look"); f = g.form
         self.look_box = g
         self.looks = QListWidget()
         self.looks.setViewMode(QListView.IconMode)
@@ -2889,11 +3231,11 @@ class PropertiesPanel(QWidget):
         self._look_queue = []
         self._look_proc = None
 
-        g = QGroupBox("Green screen"); f = QFormLayout(g)
+        g = Section("Green screen"); f = g.form
         self.key_box = g
-        self.key_on = QCheckBox("Remove background colour")
-        self.key_on.setToolTip("Makes one colour transparent so the track below shows through")
-        f.addRow(self.key_on)
+        self.key_on = QCheckBox("Green screen")
+        self.key_on.setToolTip("Remove a background colour: makes it transparent so the track below shows through")
+        g.set_check(self.key_on)
         kr = QWidget(); kh = QHBoxLayout(kr); kh.setContentsMargins(0, 0, 0, 0); kh.setSpacing(4)
         self.key_col = QPushButton(); self.key_col.clicked.connect(self._pick_key_color)
         kh.addWidget(self.key_col, 1)
@@ -2909,15 +3251,15 @@ class PropertiesPanel(QWidget):
         f.addRow("Smoothness", self.key_blend)
         lay.addWidget(g)
 
-        g = QGroupBox("Adjust colour"); f = QFormLayout(g)
+        g = Section("Adjust colour"); f = g.form
         self.color_box = g
-        self.bright = dspin(-1, 1, 0.05); f.addRow("Brightness", self.bright)
-        self.contrast = dspin(0, 3, 0.05); f.addRow("Contrast", self.contrast)
-        self.sat = dspin(0, 3, 0.05); f.addRow("Saturation", self.sat)
+        self.bright = dspin(-1, 1, 0.05); f.addRow("Brightness", slid(self.bright, 100))
+        self.contrast = dspin(0, 3, 0.05); f.addRow("Contrast", slid(self.contrast, 100))
+        self.sat = dspin(0, 3, 0.05); f.addRow("Saturation", slid(self.sat, 100))
         self.gray = QCheckBox("Black && white"); f.addRow("", self.gray)
         lay.addWidget(g)
 
-        g = QGroupBox("Rotate && crop"); f = QFormLayout(g)
+        g = Section("Rotate && crop"); f = g.form
         self.transform_box = g
         self.rot = QComboBox(); self.rot.addItems(["0°", "90°", "180°", "270°"]); f.addRow("Rotate", self.rot)
         self.flip = QCheckBox("Mirror horizontally"); f.addRow("", self.flip)
@@ -2928,7 +3270,7 @@ class PropertiesPanel(QWidget):
         f.addRow("Crop", crow)
         lay.addWidget(g)
 
-        g = QGroupBox("Title / caption"); f = QFormLayout(g)
+        g = Section("Title / caption"); f = g.form
         self.title_box = g
         self.title_form = f
         self.text = QPlainTextEdit(); self.text.setPlaceholderText("Type text to overlay…")
@@ -2959,9 +3301,31 @@ class PropertiesPanel(QWidget):
             for g in groups:
                 self.pages[tab].addWidget(g)
             self.pages[tab].addStretch(1)
-        self.audio_box.setTitle("")
-        self.look_box.setTitle("")
-        self.title_box.setTitle("")
+        self.audio_box.setTitle("Sound")
+        self.look_box.setTitle("Look")
+        self.title_box.setTitle("Text style")
+        # what each section's ↺ resets and which keyframes its ◇ sets
+        S_ = {self.timing_box: (("speed",), (), ()),
+              self.audio_box: (("volume", "muted", "denoise", "voice_enhance"), ("volume",), (self.vol,)),
+              self.fade_box: (("fade_in", "fade_out"), (), ()),
+              self.trans_box: (("transition", "transition_duration"), (), ()),
+              self.pip_box: (("pip_x", "pip_y", "pip_scale", "opacity"), ("x", "y", "scale", "opacity"),
+                             (self.pip_x, self.pip_y, self.pip_s, self.opac)),
+              self.zoom_box: (("zoom", "pan_x", "pan_y"), ("scale", "x", "y"), (self.zoom_s, self.panx, self.pany)),
+              self.look_box: (("filter", "filter_strength", "lut_path"), (), ()),
+              self.key_box: (("chroma_key", "key_color", "key_similarity", "key_blend"), (), ()),
+              self.color_box: (("brightness", "contrast", "saturation", "grayscale"), (), ()),
+              self.transform_box: (("rotation", "flip_h", "crop_l", "crop_r", "crop_t", "crop_b"), (), ()),
+              self.title_box: (("font", "bold", "outline", "shadow", "text_anim", "text_size", "text_color", "text_box"),
+                               (), ())}
+        for sec, (fields, props, widgets) in S_.items():
+            sec.fields, sec.kf_props, sec.kf_widgets = fields, props, widgets
+            sec.reset_b.setVisible(True)
+            sec.reset_b.clicked.connect(lambda _=False, x=sec: self._reset_section(x))
+            if widgets:
+                sec.key_b.setVisible(True)
+                sec.key_b.clicked.connect(lambda _=False, x=sec: self._section_key(x))
+        self.sections = list(S_)
 
         for s in (self.in_s, self.out_s, self.speed, self.fin, self.fout, self.bright, self.contrast, self.sat,
                   self.start_s, self.pip_x, self.pip_y, self.pip_s, self.opac):
@@ -3167,6 +3531,7 @@ class PropertiesPanel(QWidget):
     def set_time(self, local: float):
         """Playhead moved: show animated values and which ◆ are on a keyframe."""
         self.local_t = max(0.0, local)
+        self._sync_section_keys()
         m = self._kf_map() if self.clip else {}
         for w, b in self.kf_btns.items():
             b.setVisible(w in m)
@@ -3222,6 +3587,63 @@ class PropertiesPanel(QWidget):
             keys.sort()
         self.set_time(self.local_t)
         self.changed.emit()
+
+    def _reset_section(self, sec):
+        c = self.clip
+        if c is None:
+            return
+        d = E.Clip.text_clip() if c.kind == "text" else E.Clip(path="", kind=c.kind)
+        props = set(sec.kf_props) if c.kind != "text" or sec is not self.pip_box else {"x", "y", "opacity"}
+        if all(getattr(c, f) == getattr(d, f) for f in sec.fields) and not any(E.has_kf(c, p) for p in props):
+            return
+        self.aboutToChange.emit()
+        for f in sec.fields:
+            setattr(c, f, copy.deepcopy(getattr(d, f)))
+        if sec is self.pip_box and self.where == "text":
+            c.text_size = d.text_size
+        for p in props:
+            (c.keyframes or {}).pop(p, None)
+        self.set_clip(c, self.where)
+        self.changed.emit()
+
+    def _section_key(self, sec):
+        """◇ in a section header: keyframe every animatable value of the section at the playhead (or remove)."""
+        m = self._kf_map()
+        ws = [w for w in sec.kf_widgets if w in m]
+        if not self.clip or not ws:
+            return
+        all_on = all(E.has_kf(self.clip, m[w][0]) and self._key_at(m[w][0]) >= 0 for w in ws)
+        self.aboutToChange.emit()
+        c = self.clip
+        if c.keyframes is None:
+            c.keyframes = {}
+        for w in ws:
+            prop, to, _frm = m[w]
+            keys = c.keyframes.setdefault(prop, [])
+            i = self._key_at(prop)
+            if all_on:
+                if i >= 0:
+                    keys.pop(i)
+                if not keys:
+                    c.keyframes.pop(prop, None)
+            elif i < 0:
+                if not keys:
+                    keys.append([0.0, self._base_value(prop)])
+                keys[:] = [k for k in keys if abs(k[0] - self.local_t) >= 0.04]
+                keys.append([round(self.local_t, 3), to(w.value())])
+                keys.sort()
+        self.set_time(self.local_t)
+        self.changed.emit()
+
+    def _sync_section_keys(self):
+        m = self._kf_map() if self.clip else {}
+        for sec in getattr(self, "sections", []):
+            ws = [w for w in sec.kf_widgets if w in m]
+            sec.key_b.setVisible(bool(ws))
+            on = bool(ws) and all(E.has_kf(self.clip, m[w][0]) and self._key_at(m[w][0]) >= 0 for w in ws)
+            any_k = bool(ws) and any(E.has_kf(self.clip, m[w][0]) for w in ws)
+            sec.key_b.setChecked(on)
+            sec.key_b.setText("◆" if any_k else "◇")
 
     def _clear_keys(self):
         if self.clip and self.clip.keyframes:
@@ -4051,12 +4473,11 @@ class MainWindow(QMainWindow):
         trw = QWidget(); tl_ = QVBoxLayout(trw); tl_.setContentsMargins(0, 6, 0, 0)
         self.transitions = TransitionList()
         self.transitions.applyRequested.connect(self.apply_transition_here)
-        tl_.addWidget(self.transitions, 1)
-        th = QLabel("Drag a transition onto the join between two clips,\n"
-                    "or double-click to add it at the playhead.\n"
-                    "Click a ⇄ marker on the timeline to change it.")
-        th.setStyleSheet("color:#6c7385; font-size:13px;")
+        th = QLabel("Drag onto the join between two clips, or double-click to add at the playhead. "
+                    "Hover a card to preview it.")
+        th.setWordWrap(True); th.setStyleSheet("color:#8d93a1; font-size:12px; padding:2px 6px 6px 6px;")
         tl_.addWidget(th)
+        tl_.addWidget(self.transitions, 1)
         top.addWidget(self._build_side_panel(left, trw))
 
         # preview + transport
@@ -4094,18 +4515,18 @@ class MainWindow(QMainWindow):
         tr = QHBoxLayout()
 
         def tb(icon, tip, slot):
-            btn = QToolButton(); btn.setIcon(self.style().standardIcon(icon)); btn.setToolTip(tip)
+            btn = QToolButton(); btn.setIcon(make_icon(icon)); btn.setToolTip(tip)
             btn.setIconSize(QSizeF(26, 26).toSize()); btn.setMinimumSize(44, 40)
             btn.clicked.connect(slot); btn.setAutoRaise(True); tr.addWidget(btn); return btn
 
-        tb(QStyle.SP_MediaSkipBackward, "Go to start (Home)", lambda: self.seek(0))
-        tb(QStyle.SP_MediaSeekBackward, "Previous frame (←)", lambda: self.step(-1))
-        self.play_btn = tb(QStyle.SP_MediaPlay, "Play / Pause (Space)", self.toggle_play)
+        tb("start", "Go to start (Home)", lambda: self.seek(0))
+        tb("prev", "Previous frame (←)", lambda: self.step(-1))
+        self.play_btn = tb("play", "Play / Pause (Space)", self.toggle_play)
         self.play_btn.setIconSize(QSizeF(34, 34).toSize()); self.play_btn.setMinimumSize(56, 46)
         self.play_btn.setStyleSheet(f"QToolButton {{ background:{ACCENT}; border-radius:23px; }}"
                                     "QToolButton:hover { background:#6a9dff; }")
-        tb(QStyle.SP_MediaSeekForward, "Next frame (→)", lambda: self.step(1))
-        tb(QStyle.SP_MediaSkipForward, "Go to end (End)", lambda: self.seek(self.project.duration))
+        tb("next", "Next frame (→)", lambda: self.step(1))
+        tb("end", "Go to end (End)", lambda: self.seek(self.project.duration))
         self.time_lbl = QLabel("00:00.00 / 00:00.00")
         self.time_lbl.setStyleSheet("font-family:Consolas,monospace; font-size:17px; padding-left:6px;")
         self.canvas_combo = QComboBox(); self.canvas_combo.addItems(RESOLUTIONS.keys())
@@ -4301,8 +4722,11 @@ class MainWindow(QMainWindow):
         tool("fit", "Fit", "Zoom to fit the whole video  (Ctrl+0)", lambda: self.timeline.zoom_to_fit())
 
         # Export + auto-save time in the top-right corner of the window
-        self.export_btn = QPushButton("⇪  Export")
-        self.export_btn.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; font-size:14px; padding:5px 24px; border-radius:6px;")
+        self.export_btn = QPushButton(make_icon("export", "#ffffff"), " Export")
+        self.export_btn.setIconSize(QSize(18, 18))
+        self.export_btn.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; font-weight:600; font-size:14px;"
+                                      " padding:5px 22px; border-radius:7px; border:none; }"
+                                      "QPushButton:hover { background:#6a9dff; } QPushButton:pressed { background:#3f74d6; }")
         self.export_btn.clicked.connect(self.export)
         self.export_btn.setMinimumWidth(120)
         self.export_btn.setToolTip("Export the video (Ctrl+E)")
@@ -5021,7 +5445,6 @@ class MainWindow(QMainWindow):
             self.project.tracks.pop(ti)
             self.timeline.sel = None
         elif action == "rename":
-            from PySide6.QtWidgets import QInputDialog
             name, ok = QInputDialog.getText(self, "Rename track", "Track name:", text=tr.name)
             if not ok or not name.strip():
                 return
@@ -6648,7 +7071,7 @@ class MainWindow(QMainWindow):
         if self.t >= self.project.duration - 0.05:
             self.t = 0.0
         self.playing = True
-        self.play_btn.setIcon(self.style().standardIcon(QStyle.SP_MediaPause))
+        self.play_btn.setIcon(make_icon("pause"))
         self._clock_ref = (time.monotonic(), self.t)
         self.render(self.t, True, exact=True)
         self.tick.start()
@@ -6656,7 +7079,7 @@ class MainWindow(QMainWindow):
     def pause(self):
         was = self.playing
         self.playing = False
-        self.play_btn.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay))
+        self.play_btn.setIcon(make_icon("play"))
         self.tick.stop()
         if was:
             self.render(self.t, False)
@@ -7071,8 +7494,29 @@ def apply_dark_theme(app: QApplication):
     pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(110, 114, 124))
     pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(110, 114, 124))
     app.setPalette(pal)
-    app.setFont(QFont("Segoe UI", 11))
+    load_fonts()
+    f = QFont(UI_FONT); f.setPointSizeF(10.5 if UI_FONT == "Inter" else 11)
+    if UI_FONT == "Inter":
+        f.setHintingPreference(QFont.PreferNoHinting)
+    app.setFont(f)
     app.setStyleSheet("""
+        QToolTip { background: #2c2f38; color: #eef0f4; border: 1px solid #3d424e; border-radius: 6px; padding: 6px 9px; }
+        QMenu { background: #24262d; border: 1px solid #353943; border-radius: 8px; padding: 5px; }
+        QMenu::item { border-radius: 5px; }
+        QMenu::item:selected { background: #2f4a78; }
+        QMenu::separator { height: 1px; background: #353943; margin: 5px 8px; }
+        QMenuBar { background: #1b1c21; }
+        QMenuBar::item { border-radius: 5px; }
+        QMenuBar::item:selected { background: #2c2f38; }
+        QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+        QScrollBar::handle:vertical { background: #3a3e48; border-radius: 3px; min-height: 30px; }
+        QScrollBar::handle:vertical:hover { background: #4a4f5c; }
+        QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+        QScrollBar::handle:horizontal { background: #3a3e48; border-radius: 3px; min-width: 30px; }
+        QScrollBar::handle:horizontal:hover { background: #4a4f5c; }
+        QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+        QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+        QPushButton:disabled { color: #6e7280; background: #25272d; border-color: #2e3138; }
         QPushButton { padding: 7px 14px; min-height: 24px; border: 1px solid #3a3e48; border-radius: 6px; background: #2c2f36; }
         QAbstractSpinBox, QComboBox, QLineEdit { min-height: 28px; padding: 0 6px; }
         QCheckBox { min-height: 26px; }

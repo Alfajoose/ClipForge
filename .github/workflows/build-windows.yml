@@ -26,7 +26,7 @@ jobs:
         run: Set-Content -Path _version.py -Value 'VERSION = "1.0.${{ github.run_number }}"'
 
       - name: Build ClipForge.exe
-        run: python -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-data tokenizers clipforge.py
+        run: python -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-data tokenizers --add-data "assets;assets" clipforge.py
 
       - name: Bundle ffmpeg.exe
         shell: pwsh

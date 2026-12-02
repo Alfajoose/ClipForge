@@ -738,6 +738,22 @@ def run_selftest(app, win, app_module) -> None:
             win.timeline.sel = (-1, 0); win._selection_changed()
             win.apply_look("Vintage")
             check(win.project.clips[0].filter == "Vintage", "filters panel applies a look to the selected clip")
+            # --- look & feel: bundled icons/font, transition cards, clip-settings sections
+            ic = make_icon("split")
+            check(not ic.isNull() and os.path.isfile(os.path.join(ASSETS, "icons", "scissors.svg")),
+                  "icon set is bundled and loads")
+            check(UI_FONT == "Inter", f"bundled Inter font is the UI font (got {UI_FONT})")
+            tl_ = win.transitions
+            check(tl_.count() == len(E.TRANSITIONS) - 1 and not transition_frame("wipeleft", 0.5).isNull(),
+                  "transitions panel shows a preview card for every transition")
+            md = tl_.mimeData([tl_.item(0)])
+            check(md.hasFormat(TRANSITION_MIME), "transition cards can be dragged onto the timeline")
+            win.timeline.sel = (-1, 0); win._selection_changed()
+            pp = win.props
+            pp.bright.setValue(0.4); pp.bright.editingFinished.emit()
+            pp._reset_section(pp.color_box)
+            check(abs(win.project.clips[0].brightness) < 1e-9 and abs(pp.bright.value()) < 1e-9,
+                  "section ↺ resets its settings")
             # --- updates
             check(U.is_newer("v1.0.99", "1.0.12") and not U.is_newer("v1.0.12", "1.0.12")
                   and not U.is_newer("v1.0.9", "1.0.12"), "version comparison")

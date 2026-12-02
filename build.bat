@@ -11,7 +11,7 @@ set PY=.venv\Scripts\python.exe
 %PY% -m pip install --upgrade pip
 %PY% -m pip install -r requirements.txt pyinstaller || (pause & exit /b 1)
 
-%PY% -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-data tokenizers clipforge.py || (pause & exit /b 1)
+%PY% -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-data tokenizers --add-data "assets;assets" clipforge.py || (pause & exit /b 1)
 
 rem Put ffmpeg.exe next to ClipForge.exe so the app is fully self-contained
 for /f "delims=" %%i in ('%PY% -c "import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())"') do copy /y "%%i" "dist\ClipForge\ffmpeg.exe" >nul
