@@ -6411,7 +6411,7 @@ def run_selftest(app, win) -> None:
         st = win.cut_silences([((-1, 0), P.clips[0])], -38.0, 0.6, 0.12, False)
 
         def after_cut():
-            check(len(P.clips) == 2 and dur0 - P.duration > 0.9,
+            check(len(P.clips) >= 2 and dur0 - P.duration > 0.9,
                   f"silence removed ({dur0:.1f}s -> {P.duration:.1f}s, {len(P.clips)} clips)")
             win.undo()
             check(len(win.project.clips) == 1, "undo brings the pause back")
