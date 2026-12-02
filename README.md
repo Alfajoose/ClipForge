@@ -44,6 +44,14 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Export presets**: YouTube 1080p / 4K, TikTok / Reels / Shorts, Instagram post and square, WhatsApp small file, GIF, MP3
 - **Graphics-card export** (NVIDIA NVENC, AMD AMF, Intel Quick Sync) is detected automatically and is several times faster;
   if it fails, ClipForge retries on the CPU by itself
+- **Auto captions** (CC button, Ctrl+Shift+C): ClipForge listens to the speech and writes timed captions on a
+  *Captions* track, in 4 styles (Classic, Bold yellow, Boxed, Word-by-word TikTok style), 20+ languages.
+  Runs offline on your PC (the speech model downloads once, 75–460 MB). File → Export captions as .srt
+- **Remove silences & filler words** (Ctrl+Shift+X): cuts the quiet pauses out of talking clips and, optionally,
+  "um" / "uh"; everything after moves up. Adjust how quiet, how long a pause, and how much breathing room to keep
+- **Audio clean-up** per clip: noise reduction (hum, hiss, fans, wind) and Enhance voice, with *Listen* to hear the result
+- **Volume line**: select a clip and drag its yellow volume line; double-click to add points, right-click a point to remove it
+- **Loudness** on export: −14 LUFS for YouTube / TikTok / Instagram, −16 for podcasts, −23 for TV
 - **Export** to MP4, MOV, MKV (H.264), WebM (VP9), GIF, or MP3 audio, with a progress bar and cancel
 - Save a still frame as PNG/JPG; save and open projects (`.cfproj`)
 
@@ -69,6 +77,7 @@ Double-click **`build.bat`**. It creates:
 | V / B | Select / blade tool | M | Add / remove marker |
 | C | Crop clip | N | Toggle snapping |
 | Ctrl+R | Record voice-over | Ctrl+Shift+V / A | Add video / audio track |
+| Ctrl+Shift+C | Auto captions | Ctrl+Shift+X | Remove silences & filler words |
 | Ctrl+T | Add text | Ctrl+C / X / V | Copy / cut / paste at playhead |
 | Ctrl+Shift+D | Detach audio | Shift+F | Freeze frame |
 | Ctrl+Shift+R | Reverse clip | Ctrl+A | Select all clips |

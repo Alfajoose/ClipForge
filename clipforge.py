@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import shutil
+import traceback
 import os
 import sys
 import tempfile
@@ -30,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidgetAction, QInputDialog, QListView)
 
 import engine as E
+import speech as S
 
 APP_NAME = "ClipForge"
 THUMB_DIR = os.path.join(tempfile.gettempdir(), "clipforge_thumbs")
@@ -163,6 +166,16 @@ def make_icon(name: str, color: str = "#dfe3ea") -> QIcon:
     elif name == "music":
         p.drawLine(24, 46, 24, 12); p.drawLine(24, 12, 50, 6); p.drawLine(50, 6, 50, 40)
         p.setBrush(col); p.drawEllipse(QPointF(17, 46), 8, 6); p.drawEllipse(QPointF(43, 40), 8, 6)
+    elif name == "cc":
+        p.drawRoundedRect(QRectF(6, 14, 52, 36), 7, 7)
+        f = QFont("Arial"); f.setBold(True); f.setPixelSize(20); p.setFont(f)
+        p.drawText(QRectF(6, 14, 52, 36), Qt.AlignCenter, "CC")
+    elif name == "silence":
+        for x, h in ((8, 14), (14, 26), (20, 18), (44, 22), (50, 30), (56, 12)):
+            p.drawLine(x, 32 - h // 2, x, 32 + h // 2)
+        pen2 = QPen(col, 3, Qt.DashLine); p.setPen(pen2)
+        p.drawLine(27, 32, 37, 32)
+        p.setPen(QPen(col, 4)); p.drawLine(27, 12, 37, 52); p.drawLine(37, 12, 27, 52)
     elif name == "duck":
         # a note with a down arrow: music dips under the voice
         p.drawLine(20, 42, 20, 12); p.drawLine(20, 12, 38, 8); p.drawLine(38, 8, 38, 36)
@@ -833,6 +846,54 @@ class Timeline(QWidget):
     def rect_of(self, ref):
         return next((rect for rf, rect, _c in self.items() if rf == ref), None)
 
+    # ---------- volume line (drag the selected clip's volume, or its volume keyframes)
+    def _vol_geom(self):
+        """(ref, rect, clip, top, bottom) of the selected clip when its volume line is editable."""
+        if self.sel is None or len(self.multi) > 1 or self.tool == "blade":
+            return None
+        for ref, rect, c in self.items():
+            if ref == self.sel:
+                if c.still or not c.has_audio or c.kind == "text":
+                    return None
+                return ref, rect, c, rect.top() + 22, rect.bottom() - 4
+        return None
+
+    @staticmethod
+    def _vol_y(top, bot, v):
+        return bot - max(0.0, min(2.0, v)) / 2.0 * (bot - top)
+
+    @staticmethod
+    def _vol_v(top, bot, y):
+        return max(0.0, min(2.0, (bot - y) / max(1.0, bot - top) * 2.0))
+
+    def vol_hit(self, pos):
+        """("key", index) on a volume point, ("line", None) on the line, or None."""
+        g = self._vol_geom()
+        if g is None:
+            return None
+        _ref, r, c, top, bot = g
+        if not r.adjusted(-4, 0, 4, 0).contains(pos) or pos.y() < top - 6:
+            return None
+        keys = sorted((c.keyframes or {}).get("volume") or [])
+        for i, (kt, kv) in enumerate(keys):
+            if abs(r.left() + kt * self.pps - pos.x()) <= 6 and abs(self._vol_y(top, bot, kv) - pos.y()) <= 6:
+                return ("key", i)
+        v = E.kf_value(c, "volume", (pos.x() - r.left()) / self.pps, c.volume)
+        if abs(self._vol_y(top, bot, v) - pos.y()) <= 5:
+            return ("line", None)
+        return None
+
+    def _vol_add_point(self, pos):
+        _ref, r, c, top, bot = self._vol_geom()
+        local = max(0.0, min(c.duration, (pos.x() - r.left()) / self.pps))
+        if c.keyframes is None:
+            c.keyframes = {}
+        keys = c.keyframes.setdefault("volume", [])
+        v = E.kf_value(c, "volume", local, c.volume)
+        keys.append([round(local, 3), round(v, 3)])
+        keys.sort()
+        return next(i for i, k in enumerate(keys) if abs(k[0] - round(local, 3)) < 1e-9)
+
     @staticmethod
     def key_times(c):
         """Distinct keyframe times inside a clip (drawn as ◆ on it)."""
@@ -1144,6 +1205,19 @@ class Timeline(QWidget):
                 x = r.left() + kt * self.pps
                 if r.left() - 1 <= x <= r.right() + 1:
                     p.drawPolygon([QPointF(x, yb - 5), QPointF(x + 5, yb), QPointF(x, yb + 5), QPointF(x - 5, yb)])
+        if selected and not ghost and not c.still and c.has_audio and c.kind != "text":
+            top, bot = r.top() + 22, r.bottom() - 4
+            keys = sorted((c.keyframes or {}).get("volume") or [])
+            pts = [QPointF(r.left(), self._vol_y(top, bot, E.kf_value(c, "volume", 0.0, c.volume)))]
+            pts += [QPointF(r.left() + kt * self.pps, self._vol_y(top, bot, kv)) for kt, kv in keys]
+            pts.append(QPointF(r.right(), self._vol_y(top, bot, E.kf_value(c, "volume", c.duration, c.volume))))
+            p.setPen(QPen(QColor(0, 0, 0, 150), 4))
+            p.drawPolyline(pts)
+            p.setPen(QPen(QColor(255, 214, 90), 2))
+            p.drawPolyline(pts)
+            p.setBrush(QColor(255, 214, 90)); p.setPen(QPen(QColor(0, 0, 0), 1))
+            for pt in pts[1:-1]:
+                p.drawEllipse(pt, 4.5, 4.5)
         p.restore()
         pen = QPen(QColor(ACCENT) if selected else QColor(0, 0, 0, 120), 2.5 if selected else 1)
         p.setPen(pen)
@@ -1413,6 +1487,31 @@ class Timeline(QWidget):
                         self.trackAction.emit(row["ti"], action)
                         return
             return
+        vh = self.vol_hit(pos) if not e.modifiers() else None
+        if vh is not None:
+            g = self._vol_geom()
+            c = g[2]
+            if e.button() == Qt.RightButton:
+                if vh[0] == "key":
+                    self.aboutToEdit.emit()
+                    keys = sorted(c.keyframes["volume"])
+                    kt, kv = keys.pop(vh[1])
+                    if keys:
+                        c.keyframes["volume"] = keys
+                    else:
+                        c.keyframes.pop("volume", None)
+                        c.volume = kv
+                    self.edited.emit(); self.update()
+                return
+            self.aboutToEdit.emit()
+            if vh[0] == "key":
+                self._drag = {"mode": "vol", "i": vh[1]}
+            elif E.has_kf(c, "volume"):
+                self._drag = {"mode": "vol", "i": self._vol_add_point(pos)}
+            else:
+                self._drag = {"mode": "vol", "i": None}
+            self.setCursor(Qt.SizeVerCursor)
+            return
         if e.button() == Qt.LeftButton and self.tool != "blade" and not e.modifiers():
             hit = self.key_hit(pos)
             if hit is not None:
@@ -1513,6 +1612,17 @@ class Timeline(QWidget):
                 if not any(br.contains(pos) for _a, br, _l, _x in self.header_buttons(row)):
                     self.trackAction.emit(row["ti"], "rename")
                 return
+        vh = self.vol_hit(pos)
+        if vh is not None and vh[0] == "line":
+            self.aboutToEdit.emit()
+            g = self._vol_geom()
+            c = g[2]
+            if not E.has_kf(c, "volume"):
+                c.keyframes = dict(c.keyframes or {})
+                c.keyframes["volume"] = []
+            self._drag = {"mode": "vol", "i": self._vol_add_point(pos)}
+            self.edited.emit(); self.update()
+            return
         self.mousePressEvent(e)
 
     def _move_target(self, pos, ref):
@@ -1548,6 +1658,29 @@ class Timeline(QWidget):
     def mouseMoveEvent(self, e):
         pos = e.position()
         d = self._drag
+        if d and d["mode"] == "vol":
+            g = self._vol_geom()
+            if g is None:
+                return
+            _ref, r, c, top, bot = g
+            v = round(self._vol_v(top, bot, pos.y()), 3)
+            if abs(v - 1.0) < 0.04:
+                v = 1.0                    # snap to 100%
+            if d["i"] is None:
+                c.volume = v
+            else:
+                keys = sorted(c.keyframes["volume"])
+                i = min(d["i"], len(keys) - 1)
+                lo = keys[i - 1][0] + 0.02 if i > 0 else 0.0
+                hi = keys[i + 1][0] - 0.02 if i < len(keys) - 1 else c.duration
+                kt = max(lo, min(hi, (pos.x() - r.left()) / self.pps))
+                keys[i] = [round(kt, 3), v]
+                c.keyframes["volume"] = keys
+            from PySide6.QtWidgets import QToolTip
+            QToolTip.showText(e.globalPosition().toPoint(), f"Volume {int(round(v * 100))}%", self)
+            self.edited.emit()
+            self.update()
+            return
         if not d:
             edge = self._hit_edge(pos)
             hov = next((i for i, r in self.cut_rects() if r.contains(pos)), None) if pos.x() > self.HEADER else None
@@ -1565,6 +1698,10 @@ class Timeline(QWidget):
             else:
                 self.setToolTip("Click to choose a transition" if hov is not None else
                                 "Drag to move (to another track too)" if over_clip else "")
+                if over_clip and not edge and self.vol_hit(pos) is not None:
+                    self.setCursor(Qt.SizeVerCursor)
+                    self.setToolTip("Volume: drag up/down · double-click to add a point · "
+                                    "right-click a point to remove it")
             hx = None
             if pos.x() > self.HEADER and pos.y() > self.RULER_H and (
                     self.hover_preview or (self.tool == "blade" and over_clip)):
@@ -2328,6 +2465,19 @@ class PropertiesPanel(QScrollArea):
         w = QWidget(); w.setLayout(row); row.setContentsMargins(0, 0, 0, 0)
         f.addRow("Volume", keyed(w, "the volume", self.vol))
         self.mute = QCheckBox("Mute clip"); f.addRow("", self.mute)
+        self.denoise = QSlider(Qt.Horizontal); self.denoise.setRange(0, 100)
+        self.denoise.setToolTip("Removes steady background noise: hum, hiss, fans, wind")
+        self.denoise_lbl = QLabel("Off")
+        row = QHBoxLayout(); row.setContentsMargins(0, 0, 0, 0); row.addWidget(self.denoise); row.addWidget(self.denoise_lbl)
+        w = QWidget(); w.setLayout(row)
+        f.addRow("Noise reduction", w)
+        self.enhance = QCheckBox("Enhance voice (clearer, more even)")
+        self.enhance.setToolTip("Cuts low rumble, evens out loud and quiet words, adds clarity")
+        f.addRow("", self.enhance)
+        self.listen_b = QPushButton("▶  Listen to the result (8 s)")
+        self.listen_b.setToolTip("Plays 8 seconds from the playhead with the clean-up applied")
+        self.listen_b.clicked.connect(lambda: self.window().listen_clean())
+        f.addRow("", self.listen_b)
         lay.addWidget(g)
         self.audio_box = g
 
@@ -2475,6 +2625,8 @@ class PropertiesPanel(QScrollArea):
         for w in (self.zoom_s, self.panx, self.pany):
             w.valueChanged.connect(self._commit)
         self.fstrength.valueChanged.connect(self._commit)
+        self.denoise.valueChanged.connect(self._commit)
+        self.enhance.toggled.connect(self._commit)
         self.key_on.toggled.connect(self._commit)
         self.key_sim.valueChanged.connect(self._commit)
         self.key_blend.valueChanged.connect(self._commit)
@@ -2584,6 +2736,9 @@ class PropertiesPanel(QScrollArea):
         self.tanim.setCurrentText(next((k for k, v in E.TEXT_ANIMS.items() if v == clip.text_anim), "None"))
         self._style_color()
         self.len_lbl.setText(fmt_time(clip.duration) if self.clip else "-")
+        self.denoise.setValue(int(round(clip.denoise * 100)))
+        self.denoise_lbl.setText("Off" if clip.denoise <= 0 else f"{int(round(clip.denoise * 100))}%")
+        self.enhance.setChecked(clip.voice_enhance)
         self.zoom_s.setValue(clip.zoom * 100); self.panx.setValue(clip.pan_x * 100); self.pany.setValue(clip.pan_y * 100)
         for i in range(self.looks.count()):
             if self.looks.item(i).data(Qt.UserRole) == (clip.filter or "None"):
@@ -2814,6 +2969,9 @@ class PropertiesPanel(QScrollArea):
             c.volume = self.vol.value() / 100.0
         self.vol_lbl.setText(f"{self.vol.value()}%")
         c.muted = self.mute.isChecked()
+        c.denoise = self.denoise.value() / 100.0
+        c.voice_enhance = self.enhance.isChecked()
+        self.denoise_lbl.setText("Off" if c.denoise <= 0 else f"{self.denoise.value()}%")
         c.fade_in, c.fade_out = self.fin.value(), self.fout.value()
         c.brightness, c.contrast, c.saturation = self.bright.value(), self.contrast.value(), self.sat.value()
         c.grayscale = self.gray.isChecked()
@@ -2878,6 +3036,81 @@ RESOLUTIONS = {
 }
 
 
+class CaptionsDialog(QDialog):
+    def __init__(self, win):
+        super().__init__(win)
+        self.setWindowTitle("Auto captions")
+        self.setMinimumWidth(440)
+        f = QFormLayout(self)
+        intro = QLabel("ClipForge listens to the speech in your timeline and writes captions on a new "
+                       "<b>Captions</b> track. Everything runs on your PC — nothing is uploaded.")
+        intro.setWordWrap(True)
+        f.addRow(intro)
+        self.style = QComboBox(); self.style.addItems(S.CAPTION_STYLES.keys())
+        last = win.settings.value("caption_style", "")
+        if last in S.CAPTION_STYLES:
+            self.style.setCurrentText(last)
+        f.addRow("Style", self.style)
+        self.lang = QComboBox(); self.lang.addItems(S.LANGUAGES.keys()); f.addRow("Language", self.lang)
+        self.model = QComboBox(); self.model.addItems(S.MODELS.keys()); f.addRow("Speed", self.model)
+        self.note = QLabel(); self.note.setWordWrap(True); self.note.setStyleSheet("color:#8a93a6;")
+        f.addRow(self.note)
+        self.model.currentTextChanged.connect(self._note)
+        self._note()
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Create captions")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def _note(self, *_):
+        name = S.MODELS[self.model.currentText()]
+        if S.model_ready(name):
+            self.note.setText("Speech model is installed. Music on the background-music bed is ignored.")
+        else:
+            self.note.setText("The first time, the speech model is downloaded once "
+                              f"({self.model.currentText().split(', ')[-1].rstrip(')')}). After that it works offline.")
+
+    def values(self):
+        return self.style.currentText(), S.LANGUAGES[self.lang.currentText()], S.MODELS[self.model.currentText()]
+
+
+class SilenceDialog(QDialog):
+    def __init__(self, win, n):
+        super().__init__(win)
+        self.setWindowTitle("Remove silences & filler words")
+        self.setMinimumWidth(440)
+        f = QFormLayout(self)
+        intro = QLabel(f"Cuts the quiet pauses out of {'the selected clip' if n == 1 else f'{n} clips'}. "
+                       "Everything after moves up so there are no gaps. Ctrl+Z undoes it.")
+        intro.setWordWrap(True)
+        f.addRow(intro)
+        self.db = QSlider(Qt.Horizontal); self.db.setRange(-60, -20); self.db.setValue(-38)
+        self.db_lbl = QLabel()
+        row = QHBoxLayout(); row.setContentsMargins(0, 0, 0, 0); row.addWidget(self.db); row.addWidget(self.db_lbl)
+        w = QWidget(); w.setLayout(row)
+        self.db.setToolTip("Sounds quieter than this count as silence. Raise it if there is background noise.")
+        f.addRow("Quieter than", w)
+        self.db.valueChanged.connect(lambda v: self.db_lbl.setText(f"{v} dB"))
+        self.db_lbl.setText(f"{self.db.value()} dB")
+        self.minlen = QDoubleSpinBox(); self.minlen.setRange(0.2, 5); self.minlen.setSingleStep(0.1)
+        self.minlen.setValue(0.6); self.minlen.setSuffix(" s")
+        f.addRow("Pause longer than", self.minlen)
+        self.pad = QDoubleSpinBox(); self.pad.setRange(0, 0.5); self.pad.setSingleStep(0.05)
+        self.pad.setValue(0.12); self.pad.setSuffix(" s")
+        self.pad.setToolTip("Breathing room kept around speech so words aren't clipped")
+        f.addRow("Keep around speech", self.pad)
+        self.fillers = QCheckBox("Also cut filler words (um, uh, erm…)")
+        self.fillers.setToolTip("Uses offline speech recognition (downloads a 140 MB model the first time)")
+        f.addRow(self.fillers)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Remove")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def values(self):
+        return float(self.db.value()), self.minlen.value(), self.pad.value(), self.fillers.isChecked()
+
+
 EXPORT_PRESETS = {
     # name: (format, resolution key or None = keep canvas, fps or None, quality)
     "Custom": None,
@@ -2911,6 +3144,12 @@ class ExportDialog(QDialog):
         self.fps.setCurrentText(str(project.fps)); f.addRow("Frame rate", self.fps)
         self.q = QComboBox(); self.q.addItems(E.QUALITY.keys()); self.q.setCurrentText("Balanced")
         f.addRow("Quality", self.q)
+        self.loud = QComboBox(); self.loud.addItems(E.LOUDNESS.keys())
+        cur_l = next((k for k, v in E.LOUDNESS.items() if abs(v - project.loudness) < 0.05), "Off")
+        self.loud.setCurrentText(cur_l)
+        self.loud.setToolTip("Makes the whole video as loud as the platform expects, so it isn't quiet "
+                             "next to other videos (and isn't turned down by YouTube / TikTok)")
+        f.addRow("Loudness", self.loud)
         self.enc = QComboBox()
         gpus = list(gpus or [])
         self.enc.addItem("Auto (fastest available)" if gpus else "CPU (x264)")
@@ -2951,6 +3190,8 @@ class ExportDialog(QDialog):
         if fps:
             self.fps.setCurrentText(str(fps))
         self.q.setCurrentText(q)
+        if name.startswith(("YouTube", "TikTok", "Instagram", "WhatsApp")):
+            self.loud.setCurrentText("YouTube / TikTok / Instagram (−14 LUFS)")
         self._applying = False
         self._info()
 
@@ -2963,6 +3204,9 @@ class ExportDialog(QDialog):
         audio = self.fmt.currentText() == "MP3 (audio)"
         for wdg in (self.res, self.fps, self.q, self.enc):
             wdg.setEnabled(not audio)
+
+    def loudness(self) -> float:
+        return E.LOUDNESS.get(self.loud.currentText(), 0.0)
 
     def encoder(self) -> str:
         t = self.enc.currentText()
@@ -3470,6 +3714,8 @@ class MainWindow(QMainWindow):
         tbtn("mirror", "Mirror the selected clip", self.mirror_clip)
         bar.addStretch(1)
         tbtn("mic", "Record voice-over (Ctrl+R)", self.record_voice)
+        tbtn("cc", "Auto captions: turn speech into subtitles (works offline)", self.auto_captions)
+        tbtn("silence", "Remove silences and filler words (um, uh) from the selected clip(s)", self.remove_silences)
         sep()
         self.magnet_btn = tbtn("magnet", "Magnetic main track: clips stay joined. Turn off to leave gaps",
                                self.set_magnet, checkable=True, checked=True)
@@ -3571,6 +3817,7 @@ class MainWindow(QMainWindow):
         act(m, "&Import media…", self.import_dialog, "Ctrl+I")
         act(m, "&Export video…", self.export, "Ctrl+E")
         act(m, "Save current &frame as image…", self.save_frame, "Ctrl+Shift+F")
+        act(m, "Export captions as subtitles (.srt)…", self.export_srt)
         m.addSeparator()
         act(m, "E&xit", self.close, "Alt+F4")
 
@@ -3598,6 +3845,8 @@ class MainWindow(QMainWindow):
         act(m, "Crop clip…", self.crop_clip, "C")
         act(m, "Mirror clip", self.mirror_clip)
         act(m, "Record voice-over…", self.record_voice, "Ctrl+R")
+        act(m, "Auto captions…", self.auto_captions, "Ctrl+Shift+C")
+        act(m, "Remove silences && filler words…", self.remove_silences, "Ctrl+Shift+X")
         m.addSeparator()
         act(m, "Select tool", lambda: self.set_tool("select"), "V")
         act(m, "Split (blade) tool", lambda: self.set_tool("blade"), "B")
@@ -4298,6 +4547,288 @@ class MainWindow(QMainWindow):
                 tr.clips.sort(key=lambda x: x.start)
                 if sel is not None and self.timeline.sel[0] == ti and sel in tr.clips:
                     self.timeline.sel = (ti, tr.clips.index(sel))
+
+    # ---------------------------------------------------------------- background jobs
+    def run_bg(self, title, fn, on_done):
+        """Run fn(progress, cancel) on a worker thread with a progress dialog, then on_done(result)."""
+        import threading
+        st = {"f": 0.0, "msg": "Starting…", "done": False, "res": None, "err": None, "cancel": False}
+        self._bg_state = st
+
+        def progress(f, msg):
+            st["f"], st["msg"] = f, msg
+
+        def work():
+            try:
+                st["res"] = fn(progress, lambda: st["cancel"])
+            except S.Cancelled:
+                st["err"] = "cancelled"
+            except Exception as ex:
+                log(f"{title} failed:\n" + traceback.format_exc())
+                st["err"] = str(ex) or ex.__class__.__name__
+            st["done"] = True
+        prog = QProgressDialog(title + "…", "Cancel", 0, 1000, self)
+        prog.setWindowTitle(title)
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setMinimumWidth(420)
+        prog.setValue(0)
+        prog.canceled.connect(lambda: st.__setitem__("cancel", True))
+        timer = QTimer(self, interval=120)
+
+        def poll():
+            prog.setValue(int(max(0.0, min(1.0, st["f"])) * 1000))
+            prog.setLabelText(st["msg"])
+            if not st["done"]:
+                return
+            timer.stop()
+            prog.canceled.disconnect()
+            prog.close()
+            if st["err"] == "cancelled":
+                self.statusBar().showMessage(f"{title} cancelled", 3000)
+            elif st["err"]:
+                QMessageBox.critical(self, title, f"{title} failed:\n\n{st['err']}\n\n"
+                                     "If it was downloading the speech model, check your internet connection "
+                                     "(it is only needed the first time).")
+            else:
+                on_done(st["res"])
+            st["handled"] = True
+        timer.timeout.connect(poll)
+        timer.start()
+        threading.Thread(target=work, daemon=True).start()
+        return st
+
+    # ---------------------------------------------------------------- captions
+    def auto_captions(self):
+        if self.project.duration <= 0:
+            QMessageBox.information(self, APP_NAME, "Add a clip with speech to the timeline first.")
+            return
+        dlg = CaptionsDialog(self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        style, lang, model = dlg.values()
+        self.settings.setValue("caption_style", style)
+        self.make_captions(style, lang, model)
+
+    def make_captions(self, style, lang, model):
+        self.pause()
+        proj = copy.deepcopy(self.project)
+
+        def work(progress, cancel):
+            progress(0.0, "Collecting the speech from your timeline…")
+            path = S.voice_mix(proj, cancel)
+            samples = S.load_audio(path)
+            try:
+                shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+            except Exception:
+                pass
+            return S.transcribe(samples, model, lang, progress, cancel)
+        return self.run_bg("Auto captions", work, lambda r: self.place_captions(r[0], style, r[1]))
+
+    def place_captions(self, words, style, lang=""):
+        col, size, ypos, outline, box, anim, per, upper = S.CAPTION_STYLES.get(
+            style, next(iter(S.CAPTION_STYLES.values())))
+        W, H = self.project.width, self.project.height
+        px = max(16, int(min(W, H) * size))
+        max_chars = max(10, int(W * 0.88 / (px * 0.56)))
+        caps = S.make_captions(words, max_chars=max_chars, per_caption=per, upper=upper)
+        if not caps:
+            QMessageBox.information(self, "Auto captions", "No speech was found in the timeline's audio.")
+            return
+        self.snapshot()
+        tracks = self.project.tracks
+        ti = next((i for i, t in enumerate(tracks) if t.kind == "video" and t.name == "Captions"), None)
+        if ti is None:
+            ti = self.add_track("video", snapshot=False)
+            tracks[ti].name = "Captions"
+        else:
+            tracks[ti].clips.clear()
+        for a, b, text in caps:
+            c = E.Clip.text_clip(text, max(0.2, b - a))
+            c.start = a
+            c.text_color, c.text_size, c.pip_y = col, px, ypos
+            c.outline, c.text_box, c.text_anim = outline, box, anim
+            c.shadow, c.bold = not box, True
+            tracks[ti].clips.append(c)
+        self.dirty = True
+        self._refresh_all()
+        self.statusBar().showMessage(
+            f"Added {len(caps)} captions" + (f" ({lang})" if lang else "") +
+            " on the “Captions” track — click one to fix a word or restyle it", 6000)
+
+    def caption_list(self):
+        """[(start, end, text)] from the Captions track (or every text clip)."""
+        tr = [t for t in self.project.tracks if t.kind == "video" and t.name == "Captions"] or \
+             [t for t in self.project.tracks if t.kind == "video"]
+        caps = [(c.start, c.start + c.duration, c.text) for t in tr for c in t.clips if c.kind == "text" and c.text.strip()]
+        return sorted(caps)
+
+    def export_srt(self):
+        caps = self.caption_list()
+        if not caps:
+            QMessageBox.information(self, APP_NAME, "There are no captions yet — use Auto captions (CC) first.")
+            return
+        base = os.path.splitext(os.path.basename(self.project_path or "my_video"))[0]
+        default = os.path.join(self.settings.value("export_dir", os.path.expanduser("~/Videos")), base + ".srt")
+        out, _ = QFileDialog.getSaveFileName(self, "Save subtitles", default, "SubRip subtitles (*.srt)")
+        if not out:
+            return
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(S.to_srt(caps))
+        self.statusBar().showMessage(f"Saved {len(caps)} subtitles to {out}", 4000)
+
+    # ---------------------------------------------------------------- silences & fillers
+    def _silence_targets(self):
+        refs = [r for r in self.timeline.selection() if r is not None]
+        if not refs:
+            refs = [(-1, i) for i in range(len(self.project.clips))]
+        out = []
+        for r in refs:
+            c = self.timeline.clip_of(r)
+            if c is not None and not c.still and c.has_audio and c.kind in ("video", "audio"):
+                out.append((r, c))
+        return out
+
+    def remove_silences(self):
+        items = self._silence_targets()
+        if not items:
+            QMessageBox.information(self, APP_NAME, "Select a video or audio clip with sound first.")
+            return
+        dlg = SilenceDialog(self, len(items))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self.cut_silences(items, *dlg.values())
+
+    def cut_silences(self, items, noise_db, min_len, pad, fillers):
+        self.pause()
+        jobs = [(r, c.path, c.in_point, c.out_point, c.speed, c.name) for r, c in items]
+
+        def work(progress, cancel):
+            res = []
+            n = len(jobs)
+            for k, (r, path, a, b, sp, name) in enumerate(jobs):
+                if cancel():
+                    raise S.Cancelled()
+                progress(k / n, f"Finding pauses in {name}…")
+                cuts = S.detect_silence(path, a, b, noise_db, min_len)
+                nf = 0
+                if fillers:
+                    samples = S.load_audio(path, a, b - a)
+                    words, _l = S.transcribe(
+                        samples, "base", None,
+                        lambda f, m, k=k: progress((k + 0.1 + 0.9 * f) / n, f"Listening for um / uh… ({name})"),
+                        cancel, fillers=True)
+                    fs = [(a + x, a + y) for x, y in S.filler_spans(words)]
+                    nf = len(fs)
+                    cuts += fs
+                res.append((r, S.keep_ranges(a, b, cuts, pad), len(cuts), nf))
+            return res
+        return self.run_bg("Remove silences", work, self.apply_silence_cuts)
+
+    def apply_silence_cuts(self, results):
+        proj = self.project
+        self.snapshot()
+        removed_total, cuts_total, fill_total = 0.0, 0, 0
+        # back to front so earlier indices stay valid
+        for ref, keep, ncuts, nfill in sorted(results, key=lambda x: (x[0][0], x[0][1]), reverse=True):
+            c = self.timeline.clip_of(ref)
+            if c is None or not keep:
+                continue
+            if len(keep) == 1 and abs(keep[0][0] - c.in_point) < 1e-3 and abs(keep[0][1] - c.out_point) < 1e-3:
+                continue
+            sp = max(0.01, c.speed)
+            old_dur = c.duration
+            pieces = []
+            for j, (a, b) in enumerate(keep):
+                pc = c.copy()
+                pc.in_point, pc.out_point = a, b
+                E.shift_keyframes(pc, -(a - c.in_point) / sp)
+                if j > 0:
+                    pc.fade_in = 0.0; pc.gap_before = 0.0
+                if j < len(keep) - 1:
+                    pc.fade_out = 0.0; pc.transition = "none"
+                pieces.append(pc)
+            removed = old_dur - sum(pc.duration for pc in pieces)
+
+            def remap(local):
+                """old local time in the clip -> new local time after the cuts"""
+                s = c.in_point + local * sp
+                acc = 0.0
+                for a, b in keep:
+                    if s < a:
+                        return acc
+                    if s <= b:
+                        return acc + (s - a) / sp
+                    acc += (b - a) / sp
+                return acc
+            if ref[0] == -1:
+                s0 = proj.start_of(ref[1])
+                proj.clips[ref[1]:ref[1] + 1] = pieces
+                # keep the other tracks in sync with the shortened main track
+                for tr in proj.tracks:
+                    for oc in tr.clips:
+                        if oc.start >= s0 + old_dur - 1e-6:
+                            oc.start = max(0.0, oc.start - removed)
+                        elif oc.start > s0:
+                            oc.start = s0 + remap(oc.start - s0)
+                proj.markers = [m - removed if m >= s0 + old_dur else (s0 + remap(m - s0) if m > s0 else m)
+                                for m in proj.markers]
+            else:
+                lst = proj.tracks[ref[0]].clips
+                t = c.start
+                for pc in pieces:
+                    pc.start = t; t += pc.duration
+                end_old = c.start + old_dur
+                lst[ref[1]:ref[1] + 1] = pieces
+                for oc in lst:
+                    if all(oc is not pc for pc in pieces) and oc.start >= end_old - 1e-6:
+                        oc.start -= removed
+            removed_total += removed
+            cuts_total += len(keep) - 1 + (1 if keep[0][0] > c.in_point + 1e-3 else 0)
+            fill_total += nfill
+        self.timeline.sel = None
+        self.dirty = True
+        self._refresh_all()
+        if removed_total < 0.05:
+            self.statusBar().showMessage("No pauses long enough to cut were found — try a lower “Pause longer than”", 6000)
+        else:
+            self.statusBar().showMessage(
+                f"Removed {removed_total:.1f} s: {cuts_total} cut(s)"
+                + (f", including {fill_total} filler word(s)" if fill_total else "") + ". Ctrl+Z to undo.", 8000)
+        self._last_silence = (removed_total, cuts_total, fill_total)
+
+    # ---------------------------------------------------------------- audio clean-up preview
+    def listen_clean(self):
+        c = self.props.clip
+        if c is None or c.still or not c.has_audio:
+            return
+        self.pause()
+        local = max(0.0, self.t - self.clip_start(self.timeline.sel))
+        if local >= c.duration - 0.2:
+            local = 0.0
+        src_t = c.in_point + local * c.speed
+        out = os.path.join(tempfile.gettempdir(), f"clipforge_listen_{os.getpid()}.wav")
+        args = E.listen_command(c, src_t, out, min(8.0, max(0.5, c.out_point - src_t)))
+        proc = QProcess(self)
+        self.statusBar().showMessage("Preparing the cleaned-up audio…")
+
+        def done(code, _s):
+            if code != 0 or not os.path.isfile(out):
+                self.statusBar().showMessage("Could not render the audio preview", 4000)
+                return
+            if not hasattr(self, "_listen_player"):
+                self._listen_player = QMediaPlayer(self)
+                self._listen_out = QAudioOutput(self)
+                self._listen_player.setAudioOutput(self._listen_out)
+            self._listen_player.stop()
+            self._listen_player.setSource(QUrl())
+            self._listen_player.setSource(QUrl.fromLocalFile(out))
+            self._listen_out.setVolume(1.0)
+            self._listen_player.play()
+            self.statusBar().showMessage("Playing 8 seconds of the cleaned-up audio", 4000)
+            self._listen_done = True
+        proc.finished.connect(done)
+        proc.start(args[0], args[1:])
 
     def set_tool(self, tool):
         self.timeline.tool = tool
@@ -5106,6 +5637,8 @@ class MainWindow(QMainWindow):
             return
         fmt, w, h, fps, quality = dlg.values()
         encoder = dlg.encoder()
+        if abs(dlg.loudness() - self.project.loudness) > 0.01:
+            self.project.loudness = dlg.loudness(); self.dirty = True
         ext = E.FORMATS[fmt]["ext"]
         base = os.path.splitext(os.path.basename(self.project_path or "my_video"))[0]
         default = os.path.join(self.settings.value("export_dir", os.path.expanduser("~/Videos")), base + ext)
@@ -5222,6 +5755,8 @@ M — Add or remove a marker
 C — Crop clip
 N — Toggle snapping
 Ctrl+R — Record voice-over
+Ctrl+Shift+C — Auto captions
+Ctrl+Shift+X — Remove silences & filler words
 Ctrl+Shift+V / A — Add video / audio track
 Ctrl+T — Add text
 Ctrl+C / Ctrl+X / Ctrl+V — Copy / cut / paste at the playhead
@@ -5823,8 +6358,121 @@ def run_selftest(app, win) -> None:
             info = E.probe(out) if ok else None
             check(info is not None and abs(info.duration - proj.duration) < 0.6,
                   f"export with keyframes, look, LUT, key, ducking ({info.duration if info else 0:.1f}s)")
-            shot_and_finish()
+            batch4_test()
         win.run_export(proj, out, "MP4 (H.264)", "Small file", fake, on_finished=guarded_cb(done))
+
+    def make_speech(path, text):
+        """Synthesize speech with the OS voice (Windows SAPI / espeak-ng). False if unavailable."""
+        import subprocess
+        try:
+            if sys.platform == "win32":
+                ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                      f"$s.Rate = 0; $s.SetOutputToWaveFile('{path}'); $s.Speak('{text}'); $s.Dispose()")
+                subprocess.run(["powershell", "-NoProfile", "-Command", ps], timeout=60,
+                               creationflags=E._NO_WINDOW, capture_output=True)
+            elif shutil.which("espeak-ng"):
+                subprocess.run(["espeak-ng", "-w", path, text], timeout=60, capture_output=True)
+        except Exception as ex:
+            log(f"speech synthesis unavailable: {ex}")
+        return os.path.isfile(path) and os.path.getsize(path) > 10000
+
+    def wait_bg(st, then):
+        if st is None:
+            check(False, "background task started"); return finish()
+        if st.get("handled"):
+            then(); return
+        QTimer.singleShot(200, guarded(lambda: wait_bg(st, then)))
+
+    def batch4_test():
+        """Auto captions, silence / filler removal, audio clean-up, loudness, volume line."""
+        import subprocess
+        P = win.project
+        tl = win.timeline
+        w1, w2 = os.path.join(work, "say1.wav"), os.path.join(work, "say2.wav")
+        have_tts = (make_speech(w1, "Hello everyone. Welcome to my channel.") and
+                    make_speech(w2, "Today we are going to edit a video."))
+        if not have_tts:
+            log("SKIP  no text-to-speech here: using tones instead of speech")
+            for w_, f_ in ((w1, 440), (w2, 660)):
+                subprocess.run([E.find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i",
+                                f"sine=frequency={f_}:duration=2", w_], creationflags=E._NO_WINDOW)
+        talk = os.path.join(work, "talk.mp4")
+        r = subprocess.run([E.find_ffmpeg(), "-v", "error", "-y", "-i", w1, "-i", w2, "-f", "lavfi",
+                            "-i", "color=c=0x334455:s=640x360:r=25", "-filter_complex",
+                            "[0:a]aresample=48000,apad=pad_dur=1.6[a0];[1:a]aresample=48000[a1];"
+                            "[a0][a1]concat=n=2:v=0:a=1[a]", "-map", "2:v", "-map", "[a]", "-shortest",
+                            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", talk],
+                           capture_output=True, creationflags=E._NO_WINDOW)
+        check(r.returncode == 0 and os.path.isfile(talk), "make a talking clip with a pause")
+        P.clips.clear(); P.tracks.clear(); P.markers.clear(); P.music_path = ""; P.duck = "off"
+        win._refresh_all()
+        win.add_to_timeline([talk])
+        dur0 = P.duration
+        st = win.cut_silences([((-1, 0), P.clips[0])], -38.0, 0.6, 0.12, False)
+
+        def after_cut():
+            check(len(P.clips) == 2 and dur0 - P.duration > 0.9,
+                  f"silence removed ({dur0:.1f}s -> {P.duration:.1f}s, {len(P.clips)} clips)")
+            win.undo()
+            check(len(win.project.clips) == 1, "undo brings the pause back")
+            if have_tts:
+                wait_bg(win.make_captions("Classic (white, outlined)", "en", "base"), after_caps)
+            else:
+                after_caps()
+
+        def after_caps():
+            if have_tts:
+                tr = [t for t in win.project.tracks if t.name == "Captions"]
+                txt = " ".join(c.text for t in tr for c in t.clips).lower()
+                check(tr and len(tr[0].clips) >= 2 and ("channel" in txt or "video" in txt),
+                      f"auto captions ({len(tr[0].clips) if tr else 0}: {txt[:80]!r})")
+                if tr and tr[0].clips:
+                    c0 = tr[0].clips[0]
+                    check(c0.start < 1.5 and c0.kind == "text", f"caption timing ({c0.start:.2f}s)")
+                check("-->" in S.to_srt(win.caption_list()), "captions export as .srt")
+            # audio clean-up
+            c = win.project.clips[0]
+            c.denoise, c.voice_enhance = 0.6, True
+            lp = os.path.join(work, "listen.wav")
+            r2 = subprocess.run(E.listen_command(c, c.in_point, lp, 3.0), capture_output=True,
+                                creationflags=E._NO_WINDOW)
+            check(r2.returncode == 0 and os.path.isfile(lp), "noise reduction + voice enhance render")
+            # loudness normalisation on export
+            proj = copy.deepcopy(win.project)
+            proj.loudness = -14.0
+            mp3 = os.path.join(work, "loud.mp3")
+            args, wd = E.build_export_command(proj, mp3, "MP3 (audio)", "Balanced")
+            r3 = subprocess.run(args, cwd=wd, capture_output=True, creationflags=E._NO_WINDOW)
+            lufs = None
+            if r3.returncode == 0:
+                r4 = subprocess.run([E.find_ffmpeg(), "-hide_banner", "-nostats", "-i", mp3, "-af", "ebur128",
+                                     "-f", "null", "-"], capture_output=True, creationflags=E._NO_WINDOW)
+                import re as _re
+                m_ = _re.findall(r"I:\s*(-?[\d.]+) LUFS", r4.stderr.decode("utf-8", "replace"))
+                lufs = float(m_[-1]) if m_ else None
+            else:
+                log(r3.stderr.decode("utf-8", "replace")[-1500:])
+            check(lufs is not None and abs(lufs + 14) < 2.5, f"export loudness normalised to -14 LUFS ({lufs})")
+            # volume line on the timeline
+            from PySide6.QtTest import QTest
+            from PySide6.QtCore import QPoint
+            tl.zoom_to_fit()
+            tl.sel = (-1, 0); win._show_props(); tl.update(); QApplication.processEvents()
+            g = tl._vol_geom()
+            check(g is not None, "volume line on the selected clip")
+            if g:
+                _ref, r_, c_, top, bot = g
+                c_.volume = 1.0
+                x = int(r_.left() + r_.width() * 0.3); y = int(tl._vol_y(top, bot, 1.0))
+                QTest.mousePress(tl, Qt.LeftButton, Qt.NoModifier, QPoint(x, y))
+                QTest.mouseMove(tl, QPoint(x, int(bot - (bot - top) * 0.25)))
+                QTest.mouseRelease(tl, Qt.LeftButton, Qt.NoModifier, QPoint(x, int(bot - (bot - top) * 0.25)))
+                check(0.3 < c_.volume < 0.7, f"drag the volume line down ({c_.volume:.2f})")
+                y2 = int(tl._vol_y(top, bot, c_.volume))
+                QTest.mouseDClick(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(r_.left() + r_.width() * 0.6), y2))
+                check(E.has_kf(c_, "volume"), "double-click adds a volume point")
+            shot_and_finish()
+        wait_bg(st, after_cut)
 
     def guarded_cb(fn):
         def run(*a):
@@ -5879,7 +6527,7 @@ def run_selftest(app, win) -> None:
     after_transition_play = guarded(after_transition_play)
     tools_test = guarded(tools_test)
     QTimer.singleShot(500, guarded(step1))
-    QTimer.singleShot(240000, lambda: (_SELFTEST_FAILURES.append("timeout"), finish()))
+    QTimer.singleShot(480000, lambda: (_SELFTEST_FAILURES.append("timeout"), finish()))
 
 
 def main():

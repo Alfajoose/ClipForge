@@ -1,0 +1,217 @@
+"""Speech and silence analysis for ClipForge: auto captions (offline Whisper),
+filler-word detection and silence detection. No Qt in here."""
+from __future__ import annotations
+
+import copy
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+
+import engine as E
+
+# shown name -> faster-whisper model name (downloaded once, then works offline)
+MODELS = {
+    "Fast (base, 140 MB)": "base",
+    "Fastest (tiny, 75 MB)": "tiny",
+    "Accurate (small, 460 MB)": "small",
+}
+LANGUAGES = {
+    "Detect automatically": None, "English": "en", "Spanish": "es", "French": "fr", "German": "de",
+    "Italian": "it", "Portuguese": "pt", "Dutch": "nl", "Polish": "pl", "Turkish": "tr", "Russian": "ru",
+    "Ukrainian": "uk", "Arabic": "ar", "Hindi": "hi", "Indonesian": "id", "Japanese": "ja",
+    "Korean": "ko", "Chinese": "zh", "Vietnamese": "vi", "Swedish": "sv", "Greek": "el",
+}
+FILLERS = {"um", "umm", "uh", "uhh", "uhm", "erm", "er", "ah", "hmm", "hm", "mm", "mhm", "eh"}
+
+# caption looks: (text colour, size as fraction of canvas height, vertical position, outline,
+#                 box, animation, words per caption (0 = by length), uppercase)
+CAPTION_STYLES = {
+    "Classic (white, outlined)": ("#ffffff", 0.055, 0.86, 3, False, "none", 0, False),
+    "Bold yellow": ("#ffd84a", 0.065, 0.80, 5, False, "pop", 0, False),
+    "Boxed": ("#ffffff", 0.05, 0.86, 0, True, "fade", 0, False),
+    "Word by word (TikTok)": ("#ffffff", 0.085, 0.70, 6, False, "pop", 2, True),
+}
+
+
+class Cancelled(Exception):
+    pass
+
+
+def model_dir() -> str:
+    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    d = os.path.join(base, "ClipForge", "models")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def model_ready(name: str) -> bool:
+    """Is this model already downloaded?"""
+    import glob
+    return bool(glob.glob(os.path.join(model_dir(), f"models--Systran--faster-whisper-{name}", "snapshots", "*", "model.bin")))
+
+
+def load_audio(path: str, start: float | None = None, dur: float | None = None):
+    """16 kHz mono float32 samples of a file (what Whisper wants)."""
+    import numpy as np
+    args = [E.find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error"]
+    if start is not None:
+        args += ["-ss", f"{max(0.0, start):.3f}"]
+    if dur is not None:
+        args += ["-t", f"{max(0.01, dur):.3f}"]
+    args += ["-i", os.path.abspath(path), "-vn", "-f", "f32le", "-ac", "1", "-ar", "16000", "-"]
+    r = E.run_quiet(args, timeout=3600)
+    if r.returncode != 0:
+        raise RuntimeError("Could not read the audio:\n" + r.stderr.decode("utf-8", "replace")[-800:])
+    return np.frombuffer(r.stdout, np.float32).copy()
+
+
+def voice_mix(project, cancel=lambda: False) -> str:
+    """Render the timeline's speech (no music bed, no ducked music tracks) to a temp audio file."""
+    p = copy.deepcopy(project)
+    p.music_path = ""
+    p.loudness = 0.0
+    p.tracks = [t for t in p.tracks if not (t.kind == "audio" and t.duck)]
+    wd = tempfile.mkdtemp(prefix="clipforge_voice_")
+    out = os.path.join(wd, "voice.mp3")
+    args, workdir = E.build_export_command(p, out, "MP3 (audio)", "Balanced")
+    proc = subprocess.Popen(args, cwd=workdir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            creationflags=E._NO_WINDOW)
+    while True:
+        try:
+            _o, err = proc.communicate(timeout=0.3)
+            break
+        except subprocess.TimeoutExpired:
+            if cancel():
+                proc.kill()
+                raise Cancelled()
+    if proc.returncode != 0 or not os.path.isfile(out):
+        raise RuntimeError("Could not mix the timeline audio:\n" + err.decode("utf-8", "replace")[-800:])
+    return out
+
+
+def transcribe(samples, model: str = "base", language: str | None = None,
+               progress=lambda f, msg: None, cancel=lambda: False, fillers: bool = False) -> tuple[list, str]:
+    """Words [(start, end, text)] spoken in the samples, and the detected language.
+    Downloads the model the first time (needs internet once)."""
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    from faster_whisper import WhisperModel
+    progress(0.0, "Loading the speech model (first time: downloading it)…")
+    m = WhisperModel(model, device="cpu", compute_type="int8", download_root=model_dir(),
+                     cpu_threads=max(1, min(8, (os.cpu_count() or 4))))
+    total = max(0.01, len(samples) / 16000.0)
+    progress(0.02, "Listening…")
+    segs, info = m.transcribe(samples, language=language, word_timestamps=True, vad_filter=False,
+                              beam_size=5, condition_on_previous_text=False,
+                              # Whisper leaves out "um"/"uh" unless primed to write them down
+                              initial_prompt=("Umm, let me think, uh... like, hmm. Okay, so, um, here's what I was, "
+                                              "uh, thinking." if fillers else None))
+    words = []
+    for s in segs:
+        if cancel():
+            raise Cancelled()
+        for w in (s.words or []):
+            t = w.word.strip()
+            if t:
+                words.append((float(w.start), float(w.end), t))
+        progress(min(0.99, s.end / total), f"Listening… {int(s.end)} / {int(total)} s")
+    return words, info.language
+
+
+def _bare(word: str) -> str:
+    return re.sub(r"[^\w']", "", word.lower())
+
+
+def make_captions(words, max_chars: int = 32, max_dur: float = 4.0, max_gap: float = 0.7,
+                  per_caption: int = 0, upper: bool = False) -> list:
+    """Group words into captions [(start, end, text)]. per_caption>0 = that many words each."""
+    caps, cur = [], []
+
+    def flush():
+        if cur:
+            text = " ".join(w[2] for w in cur)
+            caps.append([cur[0][0], cur[-1][1], text.upper() if upper else text])
+            cur.clear()
+    for w in words:
+        if per_caption and _bare(w[2]) in FILLERS:
+            continue
+        if cur:
+            text_len = len(" ".join(x[2] for x in cur)) + 1 + len(w[2])
+            if (per_caption and len(cur) >= per_caption) or (not per_caption and (
+                    text_len > max_chars or w[1] - cur[0][0] > max_dur)) or w[0] - cur[-1][1] > max_gap:
+                flush()
+            elif not per_caption and cur[-1][2][-1:] in ".?!" and len(" ".join(x[2] for x in cur)) > max_chars * 0.4:
+                flush()
+        cur.append(w)
+    flush()
+    # captions stay up until the next one starts (if close), and at least 0.4 s
+    for i, c in enumerate(caps):
+        nxt = caps[i + 1][0] if i + 1 < len(caps) else c[1] + 0.6
+        c[1] = max(c[1], min(nxt, c[1] + 0.5), c[0] + 0.4)
+        if i + 1 < len(caps):
+            c[1] = min(c[1], nxt)
+    return [tuple(c) for c in caps]
+
+
+def _ts(t: float) -> str:
+    ms = int(round(max(0.0, t) * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def to_srt(caps) -> str:
+    out = []
+    for i, (a, b, t) in enumerate(caps, 1):
+        out.append(f"{i}\n{_ts(a)} --> {_ts(b)}\n{t}\n")
+    return "\n".join(out)
+
+
+def filler_spans(words) -> list:
+    """[(start, end)] of um / uh / erm… in a word list."""
+    return [(a, b) for a, b, t in words if _bare(t) in FILLERS]
+
+
+def detect_silence(path: str, start: float, end: float, noise_db: float = -35.0,
+                   min_len: float = 0.6) -> list:
+    """Silent spans [(s, e)] in source time between start and end (ffmpeg silencedetect)."""
+    args = [E.find_ffmpeg(), "-hide_banner", "-nostdin", "-ss", f"{max(0.0, start):.3f}",
+            "-t", f"{max(0.05, end - start):.3f}", "-i", os.path.abspath(path), "-vn",
+            "-af", f"silencedetect=noise={noise_db:.1f}dB:d={min_len:.2f}", "-f", "null", "-"]
+    r = E.run_quiet(args, timeout=3600)
+    log = r.stderr.decode("utf-8", "replace")
+    spans, s0 = [], None
+    for line in log.splitlines():
+        m = re.search(r"silence_start:\s*(-?[\d.]+)", line)
+        if m:
+            s0 = max(0.0, float(m.group(1)))
+        m = re.search(r"silence_end:\s*([\d.]+)", line)
+        if m and s0 is not None:
+            spans.append((start + s0, start + float(m.group(1))))
+            s0 = None
+    if s0 is not None:
+        spans.append((start + s0, end))
+    return spans
+
+
+def keep_ranges(start: float, end: float, cuts, pad: float = 0.12, min_keep: float = 0.15) -> list:
+    """Source ranges to keep after removing `cuts` (each shrunk by `pad` so speech isn't clipped)."""
+    cs = []
+    for a, b in sorted(cuts):
+        a2, b2 = (a + pad if a > start + 0.01 else a), (b - pad if b < end - 0.01 else b)
+        if b2 - a2 > 0.05:
+            cs.append([max(start, a2), min(end, b2)])
+    merged = []
+    for a, b in cs:
+        if merged and a <= merged[-1][1] + 0.02:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    keep, t = [], start
+    for a, b in merged:
+        if a - t >= min_keep:
+            keep.append((t, a))
+        t = max(t, b)
+    if end - t >= min_keep:
+        keep.append((t, end))
+    return keep

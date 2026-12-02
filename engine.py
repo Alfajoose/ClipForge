@@ -487,6 +487,9 @@ class Clip:
     key_color: str = "#00ff00"
     key_similarity: float = 0.15
     key_blend: float = 0.08
+    # audio clean-up
+    denoise: float = 0.0          # 0 = off .. 1 = strongest background-noise reduction
+    voice_enhance: bool = False   # rumble filter + gentle compression + presence boost
 
     @classmethod
     def from_media(cls, info: MediaInfo) -> "Clip":
@@ -555,6 +558,7 @@ class Project:
     bg_fill: str = "black"                          # black | blur: what fills letterbox bars
     duck: str = "off"                               # off | voice | all: lower music under speech
     duck_level: float = 0.3                         # music volume while ducked (fraction)
+    loudness: float = 0.0                           # export loudness target in LUFS (0 = off)
 
     def transition_length(self, i: int) -> float:
         """Effective overlap between clip i and clip i+1 (0 for a cut)."""
@@ -644,7 +648,7 @@ class Project:
                                 muted=t.get("muted", False), hidden=t.get("hidden", False),
                                 duck=t.get("duck", False)))
         p = cls(clips=clips, tracks=tracks)
-        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level"):
+        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness"):
             if k in d:
                 setattr(p, k, d[k])
         return p
@@ -883,6 +887,7 @@ def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0,
     if abs(sp - 1.0) > 1e-3:
         a += _atempo_chain(sp)
     a.append("aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo")
+    a += clean_chain(c)
     vol = c.volume * volume_mult
     if has_kf(c, "volume"):
         a.append(f"volume='max(0,{kf_expr(c, 'volume', c.volume)})*{volume_mult:.3f}':eval=frame")
@@ -899,6 +904,36 @@ def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0,
     if delay > 0:
         a.append(f"adelay={int(round(delay * 1000))}:all=1")
     return ",".join(a)
+
+
+LOUDNESS = {"Off": 0.0, "YouTube / TikTok / Instagram (−14 LUFS)": -14.0,
+            "Podcast / voice (−16 LUFS)": -16.0, "TV broadcast (−23 LUFS)": -23.0}
+
+
+def clean_chain(c) -> list:
+    """Noise reduction / voice enhancement filters for a clip's audio."""
+    a = []
+    if c.voice_enhance:
+        a.append("highpass=f=80")
+    if c.denoise > 0.001:
+        nr = 6 + 24 * max(0.0, min(1.0, c.denoise))
+        a.append(f"afftdn=nr={nr:.1f}:nf=-45:tn=1")
+    if c.voice_enhance:
+        a.append("acompressor=threshold=-21dB:ratio=3:attack=8:release=180:makeup=2")
+        a.append("equalizer=f=3200:t=q:w=1.1:g=3")
+        a.append("alimiter=limit=0.95")
+    return a
+
+
+def listen_command(c, src_t: float, out: str, seconds: float = 8.0) -> list:
+    """ffmpeg command rendering a few seconds of a clip's cleaned audio (for 'Listen')."""
+    ch = ["aresample=48000"] + clean_chain(c)
+    vol = c.volume
+    if abs(vol - 1) > 1e-3:
+        ch.append(f"volume={vol:.3f}")
+    return [find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+            "-ss", f"{max(0.0, src_t):.3f}", "-t", f"{seconds:.2f}", "-i", os.path.abspath(c.path),
+            "-vn", "-af", ",".join(ch), "-ac", "2", os.path.abspath(out)]
 
 
 def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)",
@@ -1044,6 +1079,10 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     if len(mix) > 1:
         filters.append("".join(mix) + f"amix=inputs={len(mix)}:duration=first:normalize=0[amix]")
         final_a = "[amix]"
+    if project.loudness < -1 and spec["a"] is not None:
+        filters.append(f"{final_a}loudnorm=I={project.loudness:.1f}:TP=-1.5:LRA=11,"
+                       f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[anorm]")
+        final_a = "[anorm]"
     final_v = base_v
     if base_v != "[vcat]":
         filters.append(f"{base_v}format=yuv420p[vout]")

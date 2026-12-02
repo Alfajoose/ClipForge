@@ -22,7 +22,7 @@ jobs:
         run: python -m pip install -r requirements.txt pyinstaller
 
       - name: Build ClipForge.exe
-        run: python -m PyInstaller --noconfirm --clean --windowed --name ClipForge clipforge.py
+        run: python -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-data tokenizers clipforge.py
 
       - name: Bundle ffmpeg.exe
         shell: pwsh
