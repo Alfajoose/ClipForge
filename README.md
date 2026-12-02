@@ -38,3 +38,7 @@ Double-click **`build.bat`**. It creates:
 - `engine.py`: project model, media probing and the FFmpeg render pipeline (no GUI code)
 
 FFmpeg lookup order: `ffmpeg.exe` next to the app → `PATH` → the `imageio-ffmpeg` package.
+
+## Download (no Python needed)
+Grab **ClipForge-win64.zip** from the [latest release](../../releases/latest), extract it,
+and run `ClipForge\ClipForge.exe`. Every push to `main` builds a new release automatically.

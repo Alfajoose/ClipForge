@@ -1557,6 +1557,10 @@ def main():
         return 1
     win = MainWindow()
     win.show()
+    if "--selftest" in sys.argv:   # used by the CI build to prove the packaged .exe starts
+        win.dirty = False
+        QTimer.singleShot(2000, app.quit)
+        return app.exec()
     args = [a for a in sys.argv[1:] if os.path.exists(a)]
     if args:
         if args[0].lower().endswith(".cfproj"):
