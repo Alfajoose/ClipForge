@@ -64,6 +64,35 @@ def find_font() -> str | None:
     return None
 
 
+# Fonts offered for text clips: family -> (regular file, bold file) in C:\Windows\Fonts
+TEXT_FONTS = {
+    "Arial": ("arial.ttf", "arialbd.ttf"),
+    "Segoe UI": ("segoeui.ttf", "segoeuib.ttf"),
+    "Impact": ("impact.ttf", "impact.ttf"),
+    "Georgia": ("georgia.ttf", "georgiab.ttf"),
+    "Verdana": ("verdana.ttf", "verdanab.ttf"),
+    "Trebuchet MS": ("trebuc.ttf", "trebucbd.ttf"),
+    "Times New Roman": ("times.ttf", "timesbd.ttf"),
+    "Courier New": ("cour.ttf", "courbd.ttf"),
+    "Comic Sans MS": ("comic.ttf", "comicbd.ttf"),
+}
+TEXT_ANIMS = {"None": "none", "Fade": "fade", "Slide up": "slide", "Pop": "pop", "Typewriter": "type"}
+
+
+def find_font_file(family: str = "Arial", bold: bool = True) -> str | None:
+    files = TEXT_FONTS.get(family)
+    if files:
+        windir = os.environ.get("WINDIR", r"C:\Windows")
+        p = os.path.join(windir, "Fonts", files[1 if bold else 0])
+        if os.path.isfile(p):
+            return p
+    if not bold:
+        for c in ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",):
+            if os.path.isfile(c):
+                return c
+    return find_font()
+
+
 # --------------------------------------------------------------------------- model
 # Transition name shown in the UI -> ffmpeg xfade transition name
 TRANSITIONS = {
@@ -212,6 +241,15 @@ class Clip:
     src_w: int = 0
     src_h: int = 0
     gap_before: float = 0.0           # main track only: empty space before this clip (magnet off)
+    # text clips (kind == "text"): positioned by pip_x / pip_y
+    font: str = "Arial"
+    bold: bool = True
+    outline: int = 3
+    shadow: bool = True
+    text_anim: str = "fade"           # none | fade | slide | pop | type
+    reversed_from: str = ""           # original file when this clip plays a reversed copy
+    rev_in: float = 0.0               # ... and the original in/out range that was reversed
+    rev_out: float = 0.0
 
     @classmethod
     def from_media(cls, info: MediaInfo) -> "Clip":
@@ -223,14 +261,29 @@ class Clip:
     def cropped(self) -> bool:
         return self.crop_l + self.crop_r + self.crop_t + self.crop_b > 1e-4
 
+    @classmethod
+    def text_clip(cls, text: str = "Your text", duration: float = 3.0) -> "Clip":
+        return cls(path="", kind="text", src_duration=3600.0, has_audio=False, in_point=0.0,
+                   out_point=duration, text=text, text_size=96, text_box=False, pip_y=0.5)
+
+    @property
+    def still(self) -> bool:
+        return self.kind in ("image", "text")
+
     @property
     def duration(self) -> float:
-        sp = 1.0 if self.kind == "image" else max(self.speed, 0.01)
+        sp = 1.0 if self.kind in ("image", "text") else max(self.speed, 0.01)
         return max(0.0, (self.out_point - self.in_point) / sp)
 
     @property
     def name(self) -> str:
-        return os.path.basename(self.path)
+        if self.kind == "text":
+            t = " ".join(self.text.split())
+            return "T  " + (t[:40] or "Text")
+        base = os.path.basename(self.reversed_from or self.path)
+        if base.startswith("freeze_") and self.kind == "image":
+            return "Freeze frame"
+        return base + ("  (reversed)" if self.reversed_from else "")
 
     def copy(self) -> "Clip":
         return Clip(**asdict(self))
@@ -261,6 +314,7 @@ class Project:
     height: int = 1080
     fps: int = 30
     markers: list = field(default_factory=list)    # marker times in seconds
+    bg_fill: str = "black"                          # black | blur: what fills letterbox bars
 
     def transition_length(self, i: int) -> float:
         """Effective overlap between clip i and clip i+1 (0 for a cut)."""
@@ -349,7 +403,7 @@ class Project:
                                 clips=[mk(c) for c in t.get("clips", [])],
                                 muted=t.get("muted", False), hidden=t.get("hidden", False)))
         p = cls(clips=clips, tracks=tracks)
-        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers"):
+        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers", "bg_fill"):
             if k in d:
                 setattr(p, k, d[k])
         return p
@@ -394,17 +448,107 @@ def _hex_to_ff(color: str) -> str:
     return "0x" + c if re.fullmatch(r"[0-9a-fA-F]{6}", c) else "white"
 
 
-def _add_input(args: list, c: Clip, fps: int):
-    if c.kind == "image":
+def _add_input(args: list, c: Clip, fps: int, W: int = 1920, H: int = 1080):
+    if c.kind == "text":
+        args += ["-f", "lavfi", "-t", f"{c.duration:.4f}", "-i", f"color=c=black@0.0:s={W}x{H}:r={fps},format=rgba"]
+    elif c.kind == "image":
         args += ["-loop", "1", "-framerate", str(fps), "-t", f"{c.duration:.4f}", "-i", os.path.abspath(c.path)]
     else:
         args += ["-ss", f"{c.in_point:.4f}", "-t", f"{c.out_point - c.in_point:.4f}", "-i", os.path.abspath(c.path)]
 
 
-def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: str, overlay: bool) -> str:
+def _text_expr(c: Clip, dur: float):
+    """(alpha, x, y, fontsize) drawtext expressions for a text clip's animation."""
+    A = min(0.5, dur / 3)
+    x = f"w*{c.pip_x:.4f}-text_w/2"
+    y = f"h*{c.pip_y:.4f}-text_h/2"
+    alpha, size = "1", str(int(c.text_size))
+    anim = c.text_anim
+    if anim in ("fade", "slide", "pop", "type") and A > 0:
+        alpha = f"if(lt(t,{A:.3f}),t/{A:.3f},if(gt(t,{dur - A:.3f}),max(0,({dur:.3f}-t)/{A:.3f}),1))"
+    if anim == "slide" and A > 0:
+        y += f"+h*0.06*max(0,1-t/{A:.3f})"
+    if anim == "pop" and A > 0:
+        size = f"{int(c.text_size)}*(0.6+0.4*min(1,t/{A:.3f}))"
+    return alpha, x, y, size
+
+
+def _text_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: str, overlay: bool) -> str:
+    """A text clip: transparent full-frame layer with the text drawn on it."""
+    dur = c.duration
+    v = [f"[{k}:v]setpts=PTS-STARTPTS,format=rgba"]
+    font = find_font_file(c.font, c.bold) or font_name
+    fname = None
+    if font:
+        fname = f"font_t{k}" + os.path.splitext(font)[1]
+        if not os.path.exists(os.path.join(workdir, fname)):
+            shutil.copyfile(font, os.path.join(workdir, fname))
+    text = c.text if c.text.strip() else " "
+    if fname:
+        if c.text_anim == "type" and len(text) > 1:
+            # typewriter: one drawtext per prefix, each shown for its slice of the intro
+            A = min(1.2, dur / 2)
+            n = len(text)
+            for i in range(1, n + 1):
+                txt = f"text{k}_{i}.txt"
+                with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:
+                    fh.write(text[:i])
+                t0, t1 = A * (i - 1) / n, (A * i / n if i < n else dur + 1)
+                v.append(_drawtext(c, fname, txt, f"w*{c.pip_x:.4f}-tw/2".replace("tw", "text_w"),
+                                   f"h*{c.pip_y:.4f}-text_h/2", str(int(c.text_size)), "1")
+                         + f":enable='between(t,{t0:.3f},{t1:.3f})'")
+        else:
+            txt = f"text{k}.txt"
+            with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            alpha, x, y, size = _text_expr(c, dur)
+            v.append(_drawtext(c, fname, txt, x, y, size, alpha))
+    v.append(f"setsar=1,fps={FPS},format={'yuva420p' if overlay else 'yuv420p'}")
+    if c.fade_in > 0:
+        v.append(f"fade=t=in:st=0:d={min(c.fade_in, dur):.3f}" + (":alpha=1" if overlay else ""))
+    if c.fade_out > 0:
+        fo = min(c.fade_out, dur)
+        v.append(f"fade=t=out:st={max(0.0, dur - fo):.3f}:d={fo:.3f}" + (":alpha=1" if overlay else ""))
+    if overlay and c.opacity < 0.999:
+        v.append(f"colorchannelmixer=aa={max(0.0, c.opacity):.3f}")
+    v.append(f"trim=duration={dur:.4f},setpts=PTS-STARTPTS")
+    if overlay:
+        v.append(f"setpts=PTS+{c.start:.4f}/TB")
+    return ",".join(v)
+
+
+def _drawtext(c: Clip, fname, txt, x, y, size, alpha) -> str:
+    dt = (f"drawtext=fontfile={fname}:textfile={txt}:expansion=none:fontsize='{size}'"
+          f":fontcolor={_hex_to_ff(c.text_color)}:x='{x}':y='{y}':alpha='{alpha}'")
+    if c.outline > 0:
+        dt += f":borderw={int(c.outline)}:bordercolor=black@0.85"
+    if c.shadow:
+        dt += ":shadowx=4:shadowy=4:shadowcolor=black@0.55"
+    if c.text_box:
+        dt += ":box=1:boxcolor=black@0.5:boxborderw=18"
+    return dt
+
+
+def reverse_command(c: Clip, dest: str) -> list:
+    """ffmpeg command that writes the clip's in..out range played backwards."""
+    ff = find_ffmpeg()
+    args = [ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-ss", f"{c.in_point:.4f}",
+            "-t", f"{c.out_point - c.in_point:.4f}", "-i", os.path.abspath(c.path), "-vf", "reverse"]
+    if c.has_audio:
+        args += ["-af", "areverse", "-c:a", "aac", "-b:a", "192k"]
+    else:
+        args += ["-an"]
+    args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", os.path.abspath(dest)]
+    return args
+
+
+def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: str, overlay: bool,
+                 bg: str = "black") -> str:
     """Filter chain for input k. Main-track clips are letterboxed to WxH; overlays are scaled
     to their picture-in-picture size and keep an alpha channel."""
     dur = c.duration
+    if c.kind == "text":
+        return _text_chain(k, c, W, H, FPS, font_name, workdir, overlay)
     sp = 1.0 if c.kind == "image" else max(c.speed, 0.01)
     v = [f"[{k}:v]setpts=(PTS-STARTPTS)/{sp:.5f}"]
     if c.rotation == 90:
@@ -424,6 +568,14 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
         v.append(f"scale={bw}:{bh}:force_original_aspect_ratio=decrease")
         v.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
         v.append(f"setsar=1,fps={FPS},format=yuva420p")
+    elif bg == "blur":
+        # letterbox bars filled with a blurred, zoomed copy of the picture
+        v.append(f"setsar=1,split[fg{k}][bg{k}];"
+                 f"[bg{k}]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+                 f"scale={max(2, W // 8)}:{max(2, H // 8)},gblur=sigma=6,scale={W}:{H},eq=brightness=-0.06[bgb{k}];"
+                 f"[fg{k}]scale={W}:{H}:force_original_aspect_ratio=decrease[fgs{k}];"
+                 f"[bgb{k}][fgs{k}]overlay=(W-w)/2:(H-h)/2")
+        v.append(f"setsar=1,fps={FPS},format=yuv420p")
     else:
         v.append(f"scale={W}:{H}:force_original_aspect_ratio=decrease")
         v.append(f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black")
@@ -458,7 +610,7 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
 
 
 def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0) -> str | None:
-    if c.kind == "image" or not c.has_audio or c.muted or c.volume * volume_mult <= 0:
+    if c.still or not c.has_audio or c.muted or c.volume * volume_mult <= 0:
         return None
     dur = c.duration
     sp = max(c.speed, 0.01)
@@ -500,7 +652,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
 
     all_clips = list(project.clips) + [c for t in project.tracks for c in t.clips]
     font_name = None
-    if any(c.text.strip() for c in all_clips):
+    if any(c.text.strip() for c in all_clips if c.kind != "text"):
         f = find_font()
         if f:
             font_name = "font" + os.path.splitext(f)[1]
@@ -514,8 +666,9 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     if project.clips:
         vlabels, alabels = [], []
         for i, c in enumerate(project.clips):
-            _add_input(args, c, FPS)
-            filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=False) + f"[v{i}]")
+            _add_input(args, c, FPS, W, H)
+            filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=False,
+                                        bg=project.bg_fill) + f"[v{i}]")
             ach = _audio_chain(k, c)
             if ach:
                 filters.append(ach + f"[a{i}]")
@@ -580,15 +733,17 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
         for ci, c in enumerate(tr.clips):
             if tr.kind == "video" and tr.hidden:
                 continue
-            if tr.kind == "audio" and (tr.muted or c.kind == "image"):
+            if tr.kind == "audio" and (tr.muted or c.still):
                 continue
-            _add_input(args, c, FPS)
+            _add_input(args, c, FPS, W, H)
             tag = f"t{ti}c{ci}"
-            if tr.kind == "video" and c.kind in ("video", "image"):
+            if tr.kind == "video" and c.kind in ("video", "image", "text"):
                 filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=True) + f"[{tag}v]")
                 end = c.start + c.duration
-                filters.append(f"{base_v}[{tag}v]overlay=x=main_w*{c.pip_x:.4f}-overlay_w/2"
-                               f":y=main_h*{c.pip_y:.4f}-overlay_h/2:eof_action=pass"
+                ox, oy = ("0", "0") if c.kind == "text" else (f"main_w*{c.pip_x:.4f}-overlay_w/2",
+                                                              f"main_h*{c.pip_y:.4f}-overlay_h/2")
+                filters.append(f"{base_v}[{tag}v]overlay=x={ox}"
+                               f":y={oy}:eof_action=pass"
                                f":enable='between(t,{c.start:.4f},{end:.4f})'[{tag}o]")
                 base_v = f"[{tag}o]"
             if not tr.muted:

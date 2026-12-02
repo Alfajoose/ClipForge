@@ -18,6 +18,15 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Editing toolbar** above the timeline: Add (import, tracks, music), Select / Split-blade tool,
   undo / redo, split, delete left / delete right of the playhead, delete, markers, crop, mirror,
   voice-over recording, magnetic main track, auto-snap, linkage, hover preview, and zoom (fit / − / slider / +)
+- **Text clips** on their own track (Ctrl+T or the T button): font, bold, outline, drop shadow, box,
+  position, and Fade / Slide up / Pop / Typewriter animations
+- **Blurred bars**: set *Bars → Blur* under the preview to fill empty space (e.g. landscape video in 9:16)
+  with a blurred copy of the picture
+- **Right-click a clip** for: copy, cut, paste, duplicate, delete, detach audio, freeze frame,
+  reverse, crop, mirror
+- **Multi-select**: Ctrl/Shift-click clips, or drag a box over empty timeline space; move, copy or delete
+  them together. Ctrl+A selects everything
+- **Auto-save** every minute; after a crash ClipForge offers to restore your work
 - **Crop** with a drag-able frame and aspect presets (16:9, 9:16, 1:1, 4:3, 4:5…)
 - **Voice-over**: record from your microphone while the video plays; it lands on an audio track at the playhead
 - **Markers**: press M; click a marker on the ruler to jump to it, right-click to delete
@@ -49,6 +58,9 @@ Double-click **`build.bat`**. It creates:
 | V / B | Select / blade tool | M | Add / remove marker |
 | C | Crop clip | N | Toggle snapping |
 | Ctrl+R | Record voice-over | Ctrl+Shift+V / A | Add video / audio track |
+| Ctrl+T | Add text | Ctrl+C / X / V | Copy / cut / paste at playhead |
+| Ctrl+Shift+D | Detach audio | Shift+F | Freeze frame |
+| Ctrl+Shift+R | Reverse clip | Ctrl+A | Select all clips |
 
 ## Files
 - `clipforge.py`: the application (UI, timeline, preview, playback)
