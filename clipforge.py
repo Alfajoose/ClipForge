@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QLineEdit, QGroupBox, QScrollArea,
     QDialog, QDialogButtonBox, QProgressDialog, QToolButton, QSlider, QColorDialog, QStyle,
     QAbstractItemView, QSizePolicy, QFrame, QPlainTextEdit, QScrollBar, QStyledItemDelegate,
-    QWidgetAction, QInputDialog, QListView, QProgressBar)
+    QWidgetAction, QInputDialog, QListView, QProgressBar, QButtonGroup)
 
 import engine as E
 import speech as S
@@ -208,6 +208,33 @@ def make_icon(name: str, color: str = "#dfe3ea") -> QIcon:
     elif name == "list":
         for y in (14, 32, 50):
             p.drawRect(QRectF(8, y - 5, 10, 10)); p.drawLine(26, y, 56, y)
+    elif name == "freeze":       # snowflake
+        import math
+        for k in range(3):
+            a = math.pi / 3 * k
+            dx, dy = math.cos(a) * 24, math.sin(a) * 24
+            p.drawLine(QPointF(32 - dx, 32 - dy), QPointF(32 + dx, 32 + dy))
+            for sgn in (-1, 1):
+                tx, ty = 32 + sgn * dx * 0.62, 32 + sgn * dy * 0.62
+                b1, b2 = a + math.pi / 4 * 3, a - math.pi / 4 * 3
+                if sgn < 0:
+                    b1, b2 = b1 + math.pi, b2 + math.pi
+                p.drawLine(QPointF(tx, ty), QPointF(tx + math.cos(b1) * 8, ty + math.sin(b1) * 8))
+                p.drawLine(QPointF(tx, ty), QPointF(tx + math.cos(b2) * 8, ty + math.sin(b2) * 8))
+    elif name == "reverse":      # two left-pointing play triangles
+        poly((30, 14), (8, 32), (30, 50), close=True, fill=True)
+        poly((56, 14), (34, 32), (56, 50), close=True, fill=True)
+    elif name == "detach":       # film strip + note pulled apart
+        p.drawRect(QRectF(6, 8, 30, 22))
+        for x in (12, 21, 30):
+            p.drawLine(x, 8, x, 12); p.drawLine(x, 26, x, 30)
+        p.drawEllipse(QPointF(42, 52), 6, 5)
+        p.drawLine(48, 52, 48, 34); p.drawLine(48, 34, 58, 38)
+        p.setPen(QPen(col, 3, Qt.DashLine)); p.drawLine(10, 40, 30, 40)
+    elif name == "proxy":        # small film frame with a fast arrow
+        p.drawRect(QRectF(6, 14, 34, 36))
+        poly((46, 22), (58, 32), (46, 42))
+        p.drawLine(16, 32, 30, 32)
     p.end()
     icon = QIcon(pm)
     _ICON_CACHE[key] = icon
@@ -325,6 +352,28 @@ class FilmstripCache(QObject):
 
 THUMBS: ThumbCache | None = None
 STRIPS: FilmstripCache | None = None
+
+
+def dropped_paths(md, parent=None) -> list:
+    """Local files (folders expanded) from a drag; explains when the drop isn't a file on this PC."""
+    out = []
+    for u in md.urls():
+        if not u.isLocalFile():
+            continue
+        p = u.toLocalFile()
+        if os.path.isdir(p):
+            exts = E.VIDEO_EXT | E.IMAGE_EXT | E.AUDIO_EXT
+            for root, _dirs, names in os.walk(p):
+                out += [os.path.join(root, n) for n in sorted(names) if os.path.splitext(n)[1].lower() in exts]
+        elif os.path.exists(p):
+            out.append(p)
+    if not out and parent is not None:
+        log(f"drop without usable files: formats={md.formats()[:8]} urls={[u.toString()[:80] for u in md.urls()]}")
+        QMessageBox.information(parent, "Drop files here",
+                                "That didn't contain any files ClipForge can open.\n\n"
+                                "Drag video, photo or audio files from File Explorer. Files on a phone, in a zip, "
+                                "or in a web browser need to be saved to your PC first.")
+    return out
 
 
 # =========================================================================== media bin
@@ -448,6 +497,10 @@ class MediaBin(QListWidget):
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
         self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.setDefaultDropAction(Qt.CopyAction)
+        # a list with fixed (Static) items switches drops off on its viewport, which is where
+        # Windows delivers files dragged from Explorer — switch them back on
+        self.viewport().setAcceptDrops(True)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setStyleSheet("QListWidget { background:#1b1c21; border:none; }")
         self.itemDoubleClicked.connect(self._double)
@@ -531,6 +584,8 @@ class MediaBin(QListWidget):
         self._relayout()
 
     def _relayout(self):
+        if not self.viewport().acceptDrops():
+            self.viewport().setAcceptDrops(True)
         sz = self.card_size()
         self.setGridSize(sz)
         for i in range(self.count()):
@@ -583,10 +638,23 @@ class MediaBin(QListWidget):
                     if i.data(Qt.UserRole) != self.IMPORT_KEY])
         return md
 
+    def startDrag(self, actions):
+        # always a copy: a "move" would make Qt delete the dragged items from the bin
+        items = [i for i in self.selectedItems() if i.data(Qt.UserRole) != self.IMPORT_KEY]
+        if not items:
+            return
+        from PySide6.QtGui import QDrag
+        drag = QDrag(self)
+        drag.setMimeData(self.mimeData(items))
+        pm = THUMBS.get(items[0].data(Qt.UserRole)) if THUMBS else None
+        if pm is not None and not pm.isNull():
+            drag.setPixmap(pm.scaledToWidth(120, Qt.SmoothTransformation))
+        drag.exec(Qt.CopyAction, Qt.CopyAction)
+
     def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls() and e.source() is not self:
+        if (e.mimeData().hasUrls() or e.mimeData().formats()) and e.source() is not self:
             self._drag_over = True; self.viewport().update()
-            e.acceptProposedAction()
+            e.setDropAction(Qt.CopyAction); e.accept()
         else:
             super().dragEnterEvent(e)
 
@@ -595,18 +663,21 @@ class MediaBin(QListWidget):
         super().dragLeaveEvent(e)
 
     def dragMoveEvent(self, e):
-        if e.mimeData().hasUrls() and e.source() is not self:
-            e.acceptProposedAction()
+        if e.source() is not self and (e.mimeData().hasUrls() or e.mimeData().formats()):
+            e.setDropAction(Qt.CopyAction); e.accept()
         else:
             super().dragMoveEvent(e)
 
     def dropEvent(self, e):
         self._drag_over = False; self.viewport().update()
         if e.source() is self:
+            e.ignore()
             return
-        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
-        self.window().import_files(paths)
-        e.acceptProposedAction()
+        e.setDropAction(Qt.CopyAction); e.accept()
+        win = self.window()
+        paths = dropped_paths(e.mimeData(), win)
+        if paths:
+            win.import_files(paths)
 
 
 # =========================================================================== transitions list
@@ -1909,7 +1980,7 @@ class Timeline(QWidget):
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls() or e.mimeData().hasFormat(TRANSITION_MIME):
-            e.acceptProposedAction()
+            e.setDropAction(Qt.CopyAction); e.accept()
 
     def dragMoveEvent(self, e):
         if e.mimeData().hasFormat(TRANSITION_MIME):
@@ -1921,7 +1992,7 @@ class Timeline(QWidget):
             self._drop = self._file_target(e.position(), paths)
             self.update()
             if self._drop is not None:
-                e.acceptProposedAction()
+                e.setDropAction(Qt.CopyAction); e.accept()
             else:
                 e.ignore()
 
@@ -1944,8 +2015,8 @@ class Timeline(QWidget):
         target = self._file_target(e.position(), paths)
         self._drop = None
         if target is not None:
+            e.setDropAction(Qt.CopyAction); e.accept()
             self.filesDropped.emit(paths, target[0], float(target[1]))
-            e.acceptProposedAction()
         self.update()
 
 
@@ -2436,6 +2507,8 @@ class Preview(QGraphicsView):
         for g in self.guides:
             g.setPen(gpen); g.setZValue(999); g.setVisible(False); self.scene_.addItem(g)
         self.setMouseTracking(True)
+        self.setAcceptDrops(False)              # files dropped on the preview go to the window
+        self.viewport().setAcceptDrops(False)
         self.set_canvas(1920, 1080)
 
     def px(self) -> float:
@@ -3855,6 +3928,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_detect, daemon=True).start()
 
         self._build_ui()
+        self.setAcceptDrops(True)
         self._build_actions()
         self.resize(1500, 920)
         self.showMaximized()
@@ -4053,29 +4127,9 @@ class MainWindow(QMainWindow):
         tbtn("redo", "Redo (Ctrl+Y)", self.redo)
         tbtn("split", "Split at the playhead (S)", self.split)
         tbtn("delete", "Delete the selected clip (Del)", self.delete_clip)
-        more = tbtn("more", "More editing tools")
-        om = QMenu(more)
-        om.addAction(make_icon("del_left"), "Delete left of the playhead  (Q)", self.trim_start)
-        om.addAction(make_icon("del_right"), "Delete right of the playhead  (W)", self.trim_end)
-        om.addSeparator()
-        om.addAction(make_icon("silence"), "Remove silences && filler words…  (Ctrl+Shift+X)", self.remove_silences)
-        om.addAction(make_icon("crop"), "Crop…  (C)", self.crop_clip)
-        om.addAction(make_icon("mirror"), "Mirror", self.mirror_clip)
-        om.addAction("Freeze frame  (Shift+F)", self.freeze_frame)
-        om.addAction("Reverse  (Ctrl+Shift+R)", self.reverse_clip)
-        om.addAction("Detach audio  (Ctrl+Shift+D)", self.detach_audio)
-        om.addSeparator()
-        om.addAction(make_icon("marker"), "Add / remove marker  (M)", self.toggle_marker)
-        om.addSeparator()
-        tg = QActionGroup(om)
-        self.tool_actions = {}
-        for key, icon, label in (("select", "select", "Select tool  (V)"),
-                                 ("blade", "blade", "Split tool — click clips to cut them  (B)")):
-            a = om.addAction(make_icon(icon), label); a.setCheckable(True); tg.addAction(a)
-            a.setChecked(key == "select")
-            a.triggered.connect(lambda _=False, k=key: self.set_tool(k))
-            self.tool_actions[key] = a
-        more.setMenu(om); more.setPopupMode(QToolButton.InstantPopup)
+        # the edit tools and switches live on their own row right above the timeline (built below)
+        bar2 = QHBoxLayout(); bar2.setSpacing(1)
+        self._bar2 = bar2
         self.tool_chip = QPushButton("✂  Split tool on  ✕")
         self.tool_chip.setToolTip("Click to go back to the select tool (V)")
         self.tool_chip.setStyleSheet("background:#5a3a12; color:#ffcf8a; border-radius:12px; padding:4px 10px;")
@@ -4120,19 +4174,6 @@ class MainWindow(QMainWindow):
         music.setMenu(self.music_menu); music.setPopupMode(QToolButton.InstantPopup)
         sep()
 
-        # --- timeline view & behaviour
-        opts = tbtn("gear", "Timeline options: magnet, snapping, linkage, hover preview")
-        tm = QMenu(opts)
-        self.magnet_btn = check_action(tm, "Magnetic main track — clips stay joined, no gaps", self.set_magnet, True)
-        self.snap_btn = check_action(tm, "Snapping  (N)", self.set_snap, True)
-        self.link_btn = check_action(tm, "Linkage — overlays and audio move with the clip under them",
-                                     self.set_linkage, True)
-        self.hover_btn = check_action(tm, "Preview on hover — the preview follows the mouse", self.set_hover, False)
-        tm.addSeparator()
-        self.proxy_btn = check_action(tm, "Smooth preview for 4K / HEVC footage (makes light copies; export uses the originals)",
-                                      self.set_proxies, USE_PROXIES)
-        tm.addAction("Delete the smooth-preview copies", self.clear_proxies)
-        opts.setMenu(tm); opts.setPopupMode(QToolButton.InstantPopup)
         tbtn("fit", "Zoom to fit (Ctrl+0)", lambda: self.timeline.zoom_to_fit())
         self.zoom_slider = QSlider(Qt.Horizontal); self.zoom_slider.setRange(0, 1000); self.zoom_slider.setFixedWidth(120)
         self.zoom_slider.setToolTip("Timeline zoom (Ctrl + mouse wheel)")
@@ -4144,11 +4185,76 @@ class MainWindow(QMainWindow):
         self.export_btn.clicked.connect(self.export)
         self.export_btn.setMinimumWidth(120)
         bar.addWidget(self.export_btn)
+        # ---- second row: every edit tool and timeline switch as a button, right above the timeline
+        def tool(name, label, tip, slot=None, checkable=False, checked=False):
+            b = QToolButton(); b.setIcon(make_icon(name)); b.setText(label)
+            b.setToolTip(tip); b.setAutoRaise(True); b.setIconSize(QSizeF(18, 18).toSize())
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon); b.setFixedHeight(30)
+            b.setCheckable(checkable); b.setChecked(checked)
+            if slot:
+                (b.toggled if checkable else b.clicked).connect(slot)
+            bar2.addWidget(b)
+            self.toolbar_buttons["row2_" + name] = b
+            return b
+
+        def sep2():
+            line = QFrame(); line.setFrameShape(QFrame.VLine); line.setStyleSheet("color:#3a3e48;")
+            line.setFixedHeight(20); bar2.addSpacing(4); bar2.addWidget(line); bar2.addSpacing(4)
+
+        self.tool_actions = {}
+        tg = QButtonGroup(self); tg.setExclusive(True)
+        for key, icon, label, tip in (("select", "select", "Select", "Select tool: click and drag clips  (V)"),
+                                      ("blade", "blade", "Split tool", "Split tool: click clips to cut them  (B)")):
+            b = tool(icon, label, tip, checkable=True, checked=(key == "select"))
+            b.clicked.connect(lambda _=False, k=key: self.set_tool(k))
+            tg.addButton(b)
+            self.tool_actions[key] = b
+        sep2()
+        self._row2_tools = []
+        tool("del_left", "Delete left", "Delete everything left of the playhead in the clip  (Q)", self.trim_start)
+        tool("del_right", "Delete right", "Delete everything right of the playhead in the clip  (W)", self.trim_end)
+        sep2()
+        tool("silence", "Silences", "Remove silences and filler words (um, uh)…  (Ctrl+Shift+X)", self.remove_silences)
+        tool("crop", "Crop", "Crop the selected clip…  (C)", self.crop_clip)
+        tool("mirror", "Mirror", "Mirror the selected clip left-right", self.mirror_clip)
+        tool("freeze", "Freeze", "Freeze frame: hold the picture at the playhead  (Shift+F)", self.freeze_frame)
+        tool("reverse", "Reverse", "Play the selected clip backwards  (Ctrl+Shift+R)", self.reverse_clip)
+        tool("detach", "Detach audio", "Move the clip's sound to its own audio track  (Ctrl+Shift+D)", self.detach_audio)
+        tool("marker", "Marker", "Add / remove a marker at the playhead  (M)", self.toggle_marker)
+        self._row2_tools = [b for k, b in self.toolbar_buttons.items() if k.startswith("row2_")]
+        self.tool_chip.setParent(row2_holder := QWidget())   # kept for compatibility; the button shows the tool
+        bar2.addStretch(1)
+        # switches (highlighted when on)
+        self.magnet_btn = tool("magnet", "Magnet", "Magnetic main track: clips stay joined, no gaps",
+                               self.set_magnet, True, True)
+        self.snap_btn = tool("snap", "Snap", "Snapping: clips and the playhead snap to edges  (N)",
+                             self.set_snap, True, True)
+        self.link_btn = tool("link", "Link", "Linkage: overlays and audio move with the clip under them",
+                             self.set_linkage, True, True)
+        self.hover_btn = tool("hover", "Hover", "Preview on hover: the preview follows the mouse over the timeline",
+                              self.set_hover, True, False)
+        self.proxy_btn = tool("proxy", "Smooth 4K", "Smooth preview for 4K / HEVC footage: plays light copies.\n"
+                              "Export always uses the originals. Right-click to delete the copies.",
+                              self.set_proxies, True, USE_PROXIES)
+        self.proxy_btn.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.proxy_btn.customContextMenuRequested.connect(
+            lambda pos: (lambda m: (m.addAction("Delete the smooth-preview copies", self.clear_proxies),
+                                    m.exec(self.proxy_btn.mapToGlobal(pos))))(QMenu(self)))
         for b in self.toolbar_buttons.values():
-            b.setStyleSheet("QToolButton { border-radius:6px; } QToolButton:hover { background:#353944; }"
-                            "QToolButton:checked { background:#2b3f63; }"
+            b.setStyleSheet("QToolButton { border-radius:6px; padding:2px 6px; } QToolButton:hover { background:#353944; }"
+                            "QToolButton:checked { background:#2b3f63; color:white; }"
                             "QToolButton::menu-indicator { subcontrol-position: bottom right; width:8px; }")
         tll.addLayout(bar)
+        row2 = QFrame(); row2.setLayout(bar2)
+        row2.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)   # never forces the window wider
+        row2.setStyleSheet("QFrame { background:#202228; border-radius:6px; }")
+        bar2.setContentsMargins(4, 2, 4, 2)
+        tll.addWidget(row2)
+        self._row2 = row2
+        self._row2_holder = row2_holder
+        self._row2_switches = [self.magnet_btn, self.snap_btn, self.link_btn, self.hover_btn, self.proxy_btn]
+        self._row2_level = -1
+        QTimer.singleShot(0, self._fit_tool_row)
         self.timeline = Timeline(self.project)
         self.timeline.seekRequested.connect(self.seek)
         self.timeline.selectionChanged.connect(self._selection_changed)
@@ -4294,6 +4400,55 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Redo", 1500)
 
     # ---------------------------------------------------------------- refresh
+    def _fit_tool_row(self):
+        """Show tool names when there is room; icons only (names in the tooltips) on smaller screens."""
+        if not hasattr(self, "_row2"):
+            return
+        avail = self.width() - 12
+
+        def need(level):
+            tot = 0
+            for i, b in enumerate(self._row2_tools + self._row2_switches):
+                icon_only = (level >= 1 and b in self._row2_tools) or (level >= 2)
+                fm = b.fontMetrics()
+                tot += 34 if icon_only else 18 + 12 + 6 + fm.horizontalAdvance(b.text())
+            return tot + 4 * 14 + 40
+        level = next((lv for lv in (0, 1, 2) if need(lv) <= avail), 2)
+        if level == self._row2_level:
+            return
+        self._row2_level = level
+        for b in self._row2_tools + self._row2_switches:
+            icon_only = (level >= 1 and b in self._row2_tools) or level >= 2
+            b.setToolButtonStyle(Qt.ToolButtonIconOnly if icon_only else Qt.ToolButtonTextBesideIcon)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit_tool_row()
+
+    # ---- files dropped anywhere else on the window (preview, panels, toolbar) go on the timeline
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.setDropAction(Qt.CopyAction); e.accept()
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.setDropAction(Qt.CopyAction); e.accept()
+
+    def dropEvent(self, e):
+        if not e.mimeData().hasUrls():
+            return
+        e.setDropAction(Qt.CopyAction); e.accept()
+        paths = dropped_paths(e.mimeData(), self)
+        if not paths:
+            return
+        projects = [p for p in paths if p.lower().endswith(".cfproj")]
+        if projects:
+            QTimer.singleShot(0, lambda: self.open_project(projects[0]))
+            return
+        QTimer.singleShot(0, lambda: self.add_to_timeline(paths))   # after the drag finishes
+
     def _update_title(self):
         name = os.path.basename(self.project_path) if self.project_path else "Untitled"
         ver = f" {U.VERSION}" if U.VERSION != "dev" else ""
@@ -5366,7 +5521,7 @@ class MainWindow(QMainWindow):
         self.timeline.tool = tool
         if tool in self.tool_actions:
             self.tool_actions[tool].setChecked(True)
-        self.tool_chip.setVisible(tool == "blade")
+        self.tool_chip.setVisible(False)
         self.timeline.update()
         self.statusBar().showMessage("Split tool: click any clip to cut it there (V = back to select)"
                                      if tool == "blade" else "Select tool", 3000)

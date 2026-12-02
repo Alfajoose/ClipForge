@@ -700,6 +700,31 @@ def run_selftest(app, win, app_module) -> None:
                 QTest.mouseMove(vp, q + QPoint(20, 10)); QTest.mouseMove(vp, q + QPoint(40, 20))
                 QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, q + QPoint(40, 20))
                 check(tc.text_size > size0, f"drag a corner to resize ({size0} -> {tc.text_size})")
+            # --- drag & drop from Explorer: onto the media panel, and onto the window
+            from PySide6.QtCore import QMimeData, QUrl, QPointF
+            from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+            def fake_drop(widget, path):
+                md = QMimeData(); md.setUrls([QUrl.fromLocalFile(path)])
+                acts = Qt.CopyAction | Qt.MoveAction | Qt.LinkAction
+                e1 = QDragEnterEvent(QPoint(60, 60), acts, md, Qt.LeftButton, Qt.NoModifier)
+                e1.setDropAction(Qt.MoveAction)
+                QApplication.sendEvent(widget, e1)
+                e2 = QDropEvent(QPointF(60, 60), acts, md, Qt.LeftButton, Qt.NoModifier)
+                QApplication.sendEvent(widget, e2)
+                for _ in range(5):
+                    QApplication.processEvents()
+                return e1.isAccepted() and e2.isAccepted() and e2.dropAction() == Qt.CopyAction
+            check(win.bin.viewport().acceptDrops(), "media panel accepts files from Explorer")
+            n_bin = win.bin.media_count()
+            ok = fake_drop(win.bin.viewport(), rot)
+            check(ok and win.bin.media_count() == n_bin + 1, f"drop a file on the media panel ({n_bin} -> {win.bin.media_count()})")
+            n_clips = len(win.project.clips)
+            ok = fake_drop(win, flat)
+            check(ok and len(win.project.clips) == n_clips + 1, "drop a file on the preview / window adds it to the timeline")
+            # --- tool row above the timeline
+            check(all(b.isVisible() for b in (win.magnet_btn, win.snap_btn, win.tool_actions["blade"])),
+                  "edit tools and switches are buttons above the timeline")
             # --- updates
             check(U.is_newer("v1.0.99", "1.0.12") and not U.is_newer("v1.0.12", "1.0.12")
                   and not U.is_newer("v1.0.9", "1.0.12"), "version comparison")
