@@ -40,7 +40,14 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   Set keys at different times and ClipForge animates between them. Keys show as ◆ on the clip; click one to jump to it
 - **Zoom & pan / Ken Burns** for main-track clips: one click for a slow zoom-in (or zoom-out) with a drift
 - **Looks**: one-click colour looks (Warm, Cool, Cinematic, Teal & orange, Vintage, Noir…) with a strength slider,
-  plus your own `.cube` LUTs. Shown exactly in the preview when paused
+  plus your own `.cube` LUTs. Looks, colour and green screen show **live while the video plays**, and exactly when paused
+- **Edit right on the preview**: click a title or overlay to select it, drag it to move it (it snaps to the centre;
+  hold Alt to stop snapping), drag a corner or turn the mouse wheel to resize, double-click a title to edit the words.
+  On animated clips this sets a keyframe at the playhead
+- **Smooth preview for heavy footage**: 4K, HEVC/H.265, high-frame-rate and very high-bitrate files get a light 540p
+  copy in the background (progress in the status bar). The preview plays the copy; export always uses the original.
+  Turn it off or delete the copies in the ⚙ menu
+- **Phone videos** are shown the right way up (portrait iPhone / Android clips), including non-square-pixel files
 - **Auto-ducking**: the ♪↓ button lowers the music while voice-overs play (Light / Medium / Strong).
   Mark an audio track as music with its ↓♪ header button so it ducks too
 - **Green screen**: on overlay clips, remove a green or blue background (or pick any colour), with similarity and smoothness
@@ -57,8 +64,17 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Loudness** on export: −14 LUFS for YouTube / TikTok / Instagram, −16 for podcasts, −23 for TV
 - **Export** to MP4, MOV, MKV (H.264), WebM (VP9), GIF, or MP3 audio, with a progress bar and cancel
 - Save a still frame as PNG/JPG; save and open projects (`.cfproj`)
+- **Quick start guide** on first launch (and in Help); **automatic updates**: when a new version is out, a bar offers
+  *Update now*, which downloads and runs the new installer for you
 
-## Run it on Windows
+## Install
+Download **`ClipForge-Setup-<version>.exe`** from the [latest release](https://github.com/Alfajoose/ClipForge/releases/latest)
+and run it. It installs for your user only (no admin rights needed), with a Start-menu shortcut, an uninstaller
+(Settings → Apps) and `.cfproj` files opening in ClipForge. The app isn't code-signed, so Windows SmartScreen may say
+"Windows protected your PC": click **More info → Run anyway**.
+The portable `ClipForge-win64.zip` is still available if you'd rather not install.
+
+## Run it from source
 1. Install **Python 3.10+** from https://www.python.org/downloads/ (tick **"Add python.exe to PATH"**).
 2. Double-click **`run.bat`**. The first launch installs dependencies (PySide6, plus an FFmpeg build via `imageio-ffmpeg`).
 
@@ -94,3 +110,13 @@ FFmpeg lookup order: `ffmpeg.exe` next to the app → `PATH` → the `imageio-ff
 ## Download (no Python needed)
 Grab **ClipForge-win64.zip** from the [latest release](../../releases/latest), extract it,
 and run `ClipForge\ClipForge.exe`. Every push to `main` builds a new release automatically.
+
+## Code layout
+| File | What's in it |
+|---|---|
+| `clipforge.py` | The window: preview, timeline, clip settings, dialogs |
+| `engine.py` | Project model and everything FFmpeg: probing, export filter graph, stills, colour LUTs, proxies |
+| `speech.py` | Auto captions (offline Whisper), filler words, silence detection |
+| `updater.py` | Update check against GitHub releases and installer download |
+| `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |
+| `installer.iss` | Inno Setup script for the installer |

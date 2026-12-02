@@ -197,6 +197,51 @@ def _key_chain(c) -> list:
     return v
 
 
+LUT_LEVEL = 8            # hald level 8 = 64 steps per channel (512×512 image)
+
+
+def grade_key(c) -> tuple:
+    """Everything that changes a clip's colour (used to cache its preview LUT)."""
+    return (c.brightness, c.contrast, c.saturation, c.grayscale, c.filter, round(c.filter_strength, 3),
+            c.lut_path, os.path.getmtime(c.lut_path) if c.lut_path and os.path.isfile(c.lut_path) else 0,
+            c.chroma_key, c.key_color, round(c.key_similarity, 3), round(c.key_blend, 3))
+
+
+def grade_lut(c):
+    """The clip's whole colour treatment (look, LUT, eq, key) as an RGB→RGBA lookup table, made by
+    pushing an identity 'hald' image through the same ffmpeg filters the export uses. Returns a numpy
+    array (64*64*64, 4) indexed by b*4096 + g*64 + r (each channel >> 2), or None."""
+    import numpy as np
+    wd = tempfile.mkdtemp(prefix="clipforge_lut_")
+    try:
+        # each colour as a 3×3 block: chromakey looks at neighbouring pixels, so they must match
+        v = ["scale=iw*3:ih*3:flags=neighbor", "format=yuv444p"] + _color_chain(c, "h", wd, fmt="yuv444p")
+        if c.chroma_key:
+            v += ["format=yuva444p"] + _key_chain(c)
+        v.append("format=rgba")
+        args = [find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+                "-i", f"haldclutsrc=level={LUT_LEVEL}:rate=1", "-frames:v", "1",
+                "-filter_complex", "[0:v]" + ",".join(v), "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
+        r = subprocess.run(args, cwd=wd, capture_output=True, timeout=60, creationflags=_NO_WINDOW)
+        side = LUT_LEVEL ** 3
+        n = side * side
+        if r.returncode != 0 or len(r.stdout) < n * 9 * 4:
+            return None
+        big = np.frombuffer(r.stdout[:n * 9 * 4], np.uint8).reshape(side * 3, side * 3, 4)
+        return np.ascontiguousarray(big[1::3, 1::3]).reshape(n, 4)
+    finally:
+        shutil.rmtree(wd, ignore_errors=True)
+
+
+def apply_lut(rgba, lut):
+    """Grade an (h, w, 4) uint8 RGBA picture with a grade_lut() table."""
+    import numpy as np
+    idx = (rgba[..., 2] >> 2).astype(np.int32) << 12
+    idx |= (rgba[..., 1] >> 2).astype(np.int32) << 6
+    idx |= rgba[..., 0] >> 2
+    return lut[idx]
+
+
 def still_command(c, src_t: float, out: str, max_w: int = 960) -> tuple[list, str]:
     """ffmpeg command for one graded frame (rotation, mirror, colour, look, LUT, key) — for the
     paused preview. Returns (args, cwd)."""
@@ -350,6 +395,8 @@ class MediaInfo:
     fps: float = 30.0
     has_audio: bool = False
     has_video: bool = False
+    vcodec: str = ""      # e.g. "h264", "hevc"
+    bitrate: int = 0      # overall kb/s
 
 
 def kind_for(path: str) -> str:
@@ -371,14 +418,32 @@ def probe(path: str) -> MediaInfo:
     if m:
         dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
     info = MediaInfo(path=path, kind=kind, duration=dur)
+    mb = re.search(r"Duration:.*bitrate:\s*(\d+)\s*kb/s", out)
+    if mb:
+        info.bitrate = int(mb.group(1))
+    in_video = False
     for line in out.splitlines():
         if "Stream #" not in line:
+            # phones store portrait video as landscape + a rotation flag
+            mr = re.search(r"rotation of (-?[\d.]+) degrees", line)
+            if mr and in_video and info.width and round(abs(float(mr.group(1)))) % 180 == 90:
+                info.width, info.height = info.height, info.width
             continue
+        in_video = False
         if "Video:" in line and "attached pic" not in line:
+            first = not info.has_video
             info.has_video = True
+            in_video = first
+            mc = re.search(r"Video:\s*([\w-]+)", line)
+            if mc and first:
+                info.vcodec = mc.group(1).lower()
             mm = re.search(r",\s*(\d{2,5})x(\d{2,5})", line)
             if mm and not info.width:
                 info.width, info.height = int(mm.group(1)), int(mm.group(2))
+                ms = re.search(r"SAR (\d+):(\d+)", line)
+                if ms and int(ms.group(2)) and ms.group(1) != ms.group(2):
+                    # non-square pixels (DV, some phones / screen recorders): use the shape it's shown at
+                    info.width = max(2, int(round(info.width * int(ms.group(1)) / int(ms.group(2)))))
             mf = re.search(r"(\d+(?:\.\d+)?)\s*fps", line)
             if mf:
                 info.fps = float(mf.group(1))
@@ -392,6 +457,42 @@ def probe(path: str) -> MediaInfo:
     elif kind == "video" and not info.has_video:
         info.kind = "audio"
     return info
+
+
+# ---- proxies: light copies of heavy footage, used only by the preview (export always uses the original)
+PROXY_HEIGHT = 540
+HEAVY_CODECS = {"hevc", "h265", "av1", "prores", "vp9", "dnxhd", "mjpeg", "cfhd"}
+
+
+def needs_proxy(info: MediaInfo) -> bool:
+    """Footage that is likely to stutter in the preview: bigger than 1080p, heavy codecs, very high bitrate."""
+    if info.kind != "video" or not info.has_video or info.duration < 1.0:
+        return False
+    pixels = info.width * info.height
+    return (pixels > 1920 * 1088 or info.vcodec in HEAVY_CODECS or info.bitrate > 40000
+            or (info.fps > 50 and pixels > 1280 * 720))
+
+
+def proxy_path(path: str, folder: str) -> str:
+    """Where the proxy of `path` lives (changes when the file is modified)."""
+    import hashlib
+    try:
+        st = os.stat(path)
+        sig = f"{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}"
+    except OSError:
+        sig = os.path.abspath(path)
+    h = hashlib.sha1(sig.encode("utf-8", "replace")).hexdigest()[:16]
+    return os.path.join(folder, f"{h}.mp4")
+
+
+def proxy_command(src: str, out: str, height: int = PROXY_HEIGHT) -> list:
+    """Upright 540p H.264 copy with a keyframe every half second (fast scrubbing). Writes to out + '.part'."""
+    return [find_ffmpeg(), "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1",
+            "-i", os.path.abspath(src), "-map", "0:v:0", "-map", "0:a:0?",
+            "-vf", f"scale=-2:'min({height},ih)':flags=bilinear,setsar=1,format=yuv420p",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-g", "15", "-bf", "0",
+            "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart",
+            "-f", "mp4", out + ".part"]
 
 
 def make_thumbnail(path: str, out_png: str, at: float = 0.5, width: int = 240) -> bool:

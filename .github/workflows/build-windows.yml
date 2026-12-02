@@ -21,6 +21,10 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt pyinstaller
 
+      - name: Stamp version
+        shell: pwsh
+        run: Set-Content -Path _version.py -Value 'VERSION = "1.0.${{ github.run_number }}"'
+
       - name: Build ClipForge.exe
         run: python -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-data tokenizers clipforge.py
 
@@ -42,17 +46,56 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path dist/ClipForge -DestinationPath ClipForge-win64.zip
 
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          if (!(Test-Path $iscc)) { $iscc = (Get-Command iscc.exe).Source }
+          & $iscc /Q "/DMyAppVersion=1.0.${{ github.run_number }}" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          Get-ChildItem Output
+
+      - name: Test the installer (silent install + uninstall)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem Output/ClipForge-Setup-*.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Installer failed ($($p.ExitCode))" }
+          $app = Join-Path $env:LOCALAPPDATA "Programs/ClipForge"
+          Start-Sleep -Seconds 8   # the installer starts ClipForge when it is done
+          Get-Process ClipForge -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          if (!(Test-Path "$app/ClipForge.exe")) { throw "ClipForge.exe not installed" }
+          if (!(Test-Path "$app/ffmpeg.exe")) { throw "ffmpeg.exe not installed" }
+          $un = Get-ChildItem "$app/unins*.exe" | Select-Object -First 1
+          $u = Start-Process $un.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path "$app/ClipForge.exe") { throw "Uninstall left ClipForge.exe behind" }
+          Write-Host "install + uninstall OK"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ClipForge-win64
-          path: ClipForge-win64.zip
+          path: |
+            ClipForge-win64.zip
+            Output/ClipForge-Setup-*.exe
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: ClipForge 1.0.${{ github.run_number }}
-          files: ClipForge-win64.zip
+          files: |
+            Output/ClipForge-Setup-*.exe
+            ClipForge-win64.zip
           body: |
-            **Download `ClipForge-win64.zip`**, extract it, and run `ClipForge\ClipForge.exe`.
+            **Download `ClipForge-Setup-1.0.${{ github.run_number }}.exe`** and run it. It installs for your user
+            (no admin rights), adds a Start-menu shortcut and an uninstaller, and ClipForge then updates itself
+            when a new version comes out.
+
+            Windows may show "Windows protected your PC" because the app isn't code-signed:
+            click **More info → Run anyway**.
+
+            Prefer no installer? Download `ClipForge-win64.zip`, extract it, and run `ClipForge\ClipForge.exe`.
             No Python needed. FFmpeg is included.

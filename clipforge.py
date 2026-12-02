@@ -11,6 +11,7 @@ import hashlib
 import shutil
 import traceback
 import os
+import re
 import sys
 import tempfile
 import time
@@ -29,10 +30,11 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QLineEdit, QGroupBox, QScrollArea,
     QDialog, QDialogButtonBox, QProgressDialog, QToolButton, QSlider, QColorDialog, QStyle,
     QAbstractItemView, QSizePolicy, QFrame, QPlainTextEdit, QScrollBar, QStyledItemDelegate,
-    QWidgetAction, QInputDialog, QListView)
+    QWidgetAction, QInputDialog, QListView, QProgressBar)
 
 import engine as E
 import speech as S
+import updater as U
 
 APP_NAME = "ClipForge"
 THUMB_DIR = os.path.join(tempfile.gettempdir(), "clipforge_thumbs")
@@ -1948,6 +1950,20 @@ class Timeline(QWidget):
 
 
 # =========================================================================== preview
+# original file -> its ready proxy (a light 540p copy the preview plays instead of heavy 4K / HEVC)
+PROXIES: dict = {}
+USE_PROXIES = True
+
+
+def preview_source(path: str) -> str:
+    """The file the preview should play for `path` (its proxy when ready). Export never uses this."""
+    if USE_PROXIES:
+        p = PROXIES.get(os.path.abspath(path))
+        if p and os.path.isfile(p):
+            return p
+    return path
+
+
 class Deck:
     """One layer of the preview: its own media player plus the items that draw one clip.
     Two decks let the preview blend the outgoing and incoming clip during a transition."""
@@ -1988,6 +2004,10 @@ class Deck:
         self.still.setTransformationMode(Qt.SmoothTransformation)
         self.still.setVisible(False)
         self.still_key = None
+        self._lut = None           # live colour grading while playing (see set_live_grade)
+        self._live = False
+        self._live_busy = False
+        self.video.videoSink().videoFrameChanged.connect(self._on_frame)
         self.text_bg = QGraphicsRectItem(self.container)
         self.text_bg.setPen(Qt.NoPen); self.text_bg.setBrush(QColor(0, 0, 0, 115))
         self.text = QGraphicsTextItem(self.container)
@@ -2057,7 +2077,7 @@ class Deck:
             return
         self.clip_index, self.clip_sig = index, sig
         if not clip.still:
-            url = QUrl.fromLocalFile(clip.path)
+            url = QUrl.fromLocalFile(preview_source(clip.path))
             if self.player.source() != url:
                 self.pending_pos = int(clip.in_point * 1000)
                 self.player.setSource(url)
@@ -2069,7 +2089,9 @@ class Deck:
     # ---- drawing
     def layout(self, clip: E.Clip):
         W, H = self.preview.W, self.preview.H
+        self.set_live_grade(None)
         self.set_still(None)
+        self.video.setOpacity(1.0)
         self.bg.setRect(0, 0, W, H)
         self.bg.setVisible(not self.overlay and clip.kind != "text")
         self.tgroup.setVisible(clip.kind == "text")
@@ -2145,11 +2167,66 @@ class Deck:
         self.tgroup.setOpacity(max(0.0, min(1.0, alpha)))
         self.tgroup.setVisible(True)
 
+    def set_live_grade(self, lut):
+        """Grade every video frame with a colour lookup table as it plays (None = off)."""
+        if lut is None:
+            if self._live:
+                self._live = False
+                self._lut = None
+                self.video.setOpacity(1.0)
+                if self.still_key is None:
+                    self.still.setVisible(False)
+            return
+        self._lut = lut
+        if not self._live:
+            self._live = True
+            self.video.setOpacity(0.0)     # keep it running (it feeds the frames), but draw ours instead
+
+    def _on_frame(self, frame):
+        if not self._live or self._lut is None or self._live_busy or self._clip is None:
+            return
+        self._live_busy = True
+        try:
+            import numpy as np
+            from PySide6.QtGui import QImage
+            img = frame.toImage()                # already upright (phone rotation applied)
+            if img.isNull():
+                return
+            W, H = self.preview.W, self.preview.H
+            vw = max(64, min(1280, int(self.preview.viewport().width() * 1.0)))
+            if img.width() > vw:
+                img = img.scaledToWidth(vw, Qt.FastTransformation)
+            img = img.convertToFormat(QImage.Format_RGBA8888)
+            w, h, bpl = img.width(), img.height(), img.bytesPerLine()
+            arr = np.frombuffer(img.constBits(), np.uint8, count=bpl * h).reshape(h, bpl // 4, 4)[:, :w]
+            out = np.ascontiguousarray(E.apply_lut(arr, self._lut))
+            qi = QImage(out.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
+            c = self._clip
+            rot = c.rotation % 360
+            if rot or c.flip_h:
+                tf = QTransform().rotate(rot)
+                if c.flip_h:
+                    tf = tf * QTransform().scale(-1, 1)
+                qi = qi.transformed(tf)
+            pm = QPixmap.fromImage(qi)
+            sc = min(W / pm.width(), H / pm.height())
+            self.still.setPixmap(pm)
+            self.still.setScale(sc)
+            self.still.setPos((W - pm.width() * sc) / 2, (H - pm.height() * sc) / 2)
+            self.still.setVisible(True)
+            self.still_key = None
+        except Exception as ex:
+            log(f"live grade failed: {ex}")
+            self.set_live_grade(None)
+        finally:
+            self._live_busy = False
+
     def set_still(self, pm: QPixmap | None, key=None):
         """Show a graded frame in place of the live picture (None = back to live video)."""
         if pm is None or pm.isNull():
-            if self.still.isVisible():
+            if self.still.isVisible() and not self._live:
                 self.still.setVisible(False)
+                self.video.setOpacity(1.0)
                 c = self._clip
                 if c is not None:
                     self.video.setVisible(c.kind == "video")
@@ -2162,7 +2239,9 @@ class Deck:
         self.still.setScale(sc)
         self.still.setPos((W - pm.width() * sc) / 2, (H - pm.height() * sc) / 2)
         self.still.setVisible(True)
-        self.video.setVisible(False); self.image.setVisible(False)
+        if self.video.isVisible():
+            self.video.setOpacity(0.0)
+        self.image.setVisible(False)
         self.still_key = key
 
     def apply_motion(self, clip: E.Clip, local: float):
@@ -2233,7 +2312,9 @@ class Deck:
                 sw, sh = sh, sw
         else:
             ns = self.video.nativeSize()
-            sw, sh = (ns.width(), ns.height()) if ns.isValid() and ns.width() > 0 else (clip.src_w, clip.src_h)
+            # the probed size already accounts for phone rotation flags; the player's native size doesn't
+            sw, sh = (clip.src_w, clip.src_h) if clip.src_w and clip.src_h else (
+                (ns.width(), ns.height()) if ns.isValid() and ns.width() > 0 else (W, H))
             if not sw or not sh:
                 sw, sh = W, H
             if rot in (90, 270):
@@ -2340,7 +2421,65 @@ class Preview(QGraphicsView):
         self.placeholder = QGraphicsTextItem("No clip")
         self.placeholder.setDefaultTextColor(QColor(110, 110, 120))
         self.scene_.addItem(self.placeholder)
+        # outline + corner handles of the selected overlay / text (drag to move, corners or wheel to resize)
+        self.host = None
+        pen = QPen(QColor(ACCENT), 2); pen.setCosmetic(True)
+        self.sel_box = QGraphicsRectItem(); self.sel_box.setPen(pen); self.sel_box.setBrush(Qt.NoBrush)
+        self.sel_box.setZValue(1000); self.sel_box.setVisible(False)
+        self.scene_.addItem(self.sel_box)
+        self.handles = []
+        for _ in range(4):
+            h = QGraphicsRectItem(); h.setPen(pen); h.setBrush(QColor("white")); h.setZValue(1001); h.setVisible(False)
+            self.scene_.addItem(h); self.handles.append(h)
+        gpen = QPen(QColor(255, 80, 200), 1, Qt.DashLine); gpen.setCosmetic(True)
+        self.guides = [QGraphicsRectItem() for _ in range(2)]   # centre lines shown while snapping
+        for g in self.guides:
+            g.setPen(gpen); g.setZValue(999); g.setVisible(False); self.scene_.addItem(g)
+        self.setMouseTracking(True)
         self.set_canvas(1920, 1080)
+
+    def px(self) -> float:
+        """Scene units per screen pixel."""
+        s = self.transform().m11()
+        return 1.0 / s if s > 0 else 1.0
+
+    def show_selection(self, rect):
+        """Outline `rect` (scene coordinates) with corner handles; None hides it."""
+        on = rect is not None and rect.width() > 0
+        self.sel_box.setVisible(on)
+        for h in self.handles:
+            h.setVisible(on)
+        if not on:
+            return
+        self.sel_box.setRect(rect)
+        r = 5 * self.px()
+        for h, p in zip(self.handles, (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight())):
+            h.setRect(p.x() - r, p.y() - r, 2 * r, 2 * r)
+
+    def show_guides(self, vx: bool, hy: bool):
+        W, H = self.W, self.H
+        self.guides[0].setRect(W / 2, 0, 0, H); self.guides[0].setVisible(vx)
+        self.guides[1].setRect(0, H / 2, W, 0); self.guides[1].setVisible(hy)
+
+    def mousePressEvent(self, e):
+        if self.host is None or not self.host.preview_press(self.mapToScene(e.position().toPoint()), e):
+            super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.host is None or not self.host.preview_move(self.mapToScene(e.position().toPoint()), e):
+            super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.host is None or not self.host.preview_release(self.mapToScene(e.position().toPoint()), e):
+            super().mouseReleaseEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if self.host is None or not self.host.preview_double(self.mapToScene(e.position().toPoint()), e):
+            super().mouseDoubleClickEvent(e)
+
+    def wheelEvent(self, e):
+        if self.host is None or not self.host.preview_wheel(self.mapToScene(e.position().toPoint()), e):
+            super().wheelEvent(e)
 
     def set_canvas(self, w, h):
         self.W, self.H = w, h
@@ -3622,6 +3761,63 @@ class RecordDialog(QDialog):
         super().reject()
 
 
+class WelcomeDialog(QDialog):
+    """First-run guide: the four steps of making a video."""
+    STEPS = [
+        ("1", "Bring in your videos, photos and music",
+         "Click <b>Import</b> (or drag files from Explorer onto the window). Phone videos, 4K and HEVC all work — "
+         "heavy footage gets a light preview copy in the background so playback stays smooth."),
+        ("2", "Put them on the timeline and cut",
+         "Drag clips down to the timeline. Press <b>S</b> to split at the red playhead, <b>Delete</b> to remove a piece, "
+         "and drag clip edges to trim. <b>Ctrl+Z</b> undoes anything."),
+        ("3", "Make it yours",
+         "<b>Text</b> adds a title — drag it around right on the preview, pull a corner to resize. "
+         "<b>Captions</b> writes subtitles from the speech automatically. <b>Music</b> adds a soundtrack that "
+         "gets quieter when people talk. Click a clip and use the tabs on the right for looks, colour, speed and sound."),
+        ("4", "Export",
+         "Click <b>Export</b>, pick where it's going (YouTube, TikTok, WhatsApp…) and you're done."),
+    ]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Welcome to {APP_NAME}")
+        self.setFixedWidth(660)
+        lay = QVBoxLayout(self); lay.setContentsMargins(26, 22, 26, 18); lay.setSpacing(14)
+        lay.setSizeConstraint(QVBoxLayout.SetFixedSize)
+        h = QLabel(f"Welcome to {APP_NAME}"); h.setStyleSheet("font-size:22px; font-weight:700;")
+        sub = QLabel("Making a video takes four steps:"); sub.setStyleSheet("color:#a9afbd;")
+        lay.addWidget(h); lay.addWidget(sub)
+        for num, title, body in self.STEPS:
+            row = QHBoxLayout(); row.setSpacing(14)
+            n = QLabel(num); n.setFixedSize(38, 38); n.setAlignment(Qt.AlignCenter)
+            n.setStyleSheet(f"background:{ACCENT}; color:white; border-radius:19px; font-size:18px; font-weight:700;")
+            row.addWidget(n, 0, Qt.AlignTop)
+            col = QVBoxLayout(); col.setSpacing(2)
+            t = QLabel(title); t.setStyleSheet("font-size:16px; font-weight:600;")
+            b = QLabel(body); b.setWordWrap(True); b.setTextFormat(Qt.RichText); b.setStyleSheet("color:#c9ceda;")
+            b.setFixedWidth(660 - 52 - 38 - 14)
+            col.addWidget(t); col.addWidget(b)
+            row.addLayout(col, 1)
+            lay.addLayout(row)
+        foot = QLabel("You can open this guide again from <b>Help → Quick start guide</b>. "
+                      "Press <b>F1</b> for keyboard shortcuts.")
+        foot.setStyleSheet("color:#8d93a1;"); foot.setWordWrap(True); foot.setFixedWidth(660 - 52)
+        lay.addWidget(foot)
+        btns = QHBoxLayout(); btns.addStretch(1)
+        imp = QPushButton("Import media…"); imp.clicked.connect(self._import)
+        go = QPushButton("Start editing")
+        go.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; padding:7px 22px;")
+        go.clicked.connect(self.accept); go.setDefault(True)
+        btns.addWidget(imp); btns.addWidget(go)
+        lay.addLayout(btns)
+
+    def _import(self):
+        self.accept()
+        p = self.parent()
+        if p is not None:
+            QTimer.singleShot(0, p.import_dialog)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -3642,6 +3838,13 @@ class MainWindow(QMainWindow):
         self.still_timer = QTimer(self, singleShot=True, interval=250, timeout=self.update_still)
         self._still_cache: dict = {}
         self._still_pending: dict = {}
+        self._luts: dict = {}          # grade_key -> numpy LUT (or None while it is being made)
+        self._proxy_queue: list = []   # MediaInfo still waiting for a proxy
+        self._proxy_proc = None
+        self._proxy_cur = None
+        self._proxy_done = 0
+        global USE_PROXIES
+        USE_PROXIES = self.settings.value("proxies", True, type=bool)
         import threading
         def _detect():
             try:
@@ -3661,6 +3864,23 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         central = QWidget(); self.setCentralWidget(central)
         root = QVBoxLayout(central); root.setContentsMargins(6, 6, 6, 6); root.setSpacing(6)
+        # "a new version is available" bar (hidden until the update check finds one)
+        self.update_bar = QFrame()
+        self.update_bar.setStyleSheet(f"QFrame {{ background:#1f3a66; border:1px solid {ACCENT}; border-radius:6px; }}"
+                                      "QLabel { border:none; background:transparent; font-size:14px; }")
+        ub = QHBoxLayout(self.update_bar); ub.setContentsMargins(12, 6, 8, 6)
+        self.update_lbl = QLabel(); ub.addWidget(self.update_lbl, 1)
+        self.update_now = QPushButton("Update now"); self.update_now.setStyleSheet(
+            f"background:{ACCENT}; color:white; font-weight:700; padding:5px 16px;")
+        self.update_now.clicked.connect(self.install_update)
+        notes = QPushButton("What's new"); notes.clicked.connect(self._update_notes)
+        later = QPushButton("Later"); later.clicked.connect(lambda: self.update_bar.setVisible(False))
+        skip = QPushButton("Skip this version"); skip.clicked.connect(self._skip_update)
+        for b in (self.update_now, notes, later, skip):
+            ub.addWidget(b)
+        self.update_bar.setVisible(False)
+        root.addWidget(self.update_bar)
+        self._update_info = None
 
         vsplit = QSplitter(Qt.Vertical)
         top = QSplitter(Qt.Horizontal)
@@ -3696,6 +3916,11 @@ class MainWindow(QMainWindow):
         # preview + transport
         mid = QWidget(); ml = QVBoxLayout(mid); ml.setContentsMargins(0, 0, 0, 0)
         self.preview = Preview()
+        self.preview.host = self
+        self.preview.setToolTip("Click a title or overlay to select it, drag to move it,\n"
+                                "drag a corner (or use the mouse wheel) to resize it. Double-click a title to edit the words.")
+        self._pdrag = None
+        self._wheel_snap = 0.0
         self.music_player = QMediaPlayer(self)
         self.music_out = QAudioOutput(self)
         self.music_out.setVolume(0)
@@ -3903,6 +4128,10 @@ class MainWindow(QMainWindow):
         self.link_btn = check_action(tm, "Linkage — overlays and audio move with the clip under them",
                                      self.set_linkage, True)
         self.hover_btn = check_action(tm, "Preview on hover — the preview follows the mouse", self.set_hover, False)
+        tm.addSeparator()
+        self.proxy_btn = check_action(tm, "Smooth preview for 4K / HEVC footage (makes light copies; export uses the originals)",
+                                      self.set_proxies, USE_PROXIES)
+        tm.addAction("Delete the smooth-preview copies", self.clear_proxies)
         opts.setMenu(tm); opts.setPopupMode(QToolButton.InstantPopup)
         tbtn("fit", "Zoom to fit (Ctrl+0)", lambda: self.timeline.zoom_to_fit())
         self.zoom_slider = QSlider(Qt.Horizontal); self.zoom_slider.setRange(0, 1000); self.zoom_slider.setFixedWidth(120)
@@ -3942,6 +4171,10 @@ class MainWindow(QMainWindow):
         vsplit.addWidget(tl)
         vsplit.setSizes([560, 270])
         root.addWidget(vsplit)
+        self.proxy_bar = QProgressBar()
+        self.proxy_bar.setRange(0, 100); self.proxy_bar.setFixedWidth(240); self.proxy_bar.setMaximumHeight(16)
+        self.proxy_bar.setTextVisible(True); self.proxy_bar.setVisible(False)
+        self.statusBar().addPermanentWidget(self.proxy_bar)
         self.statusBar().showMessage("Ready — import media to get started (Ctrl+I)")
 
     def _build_actions(self):
@@ -4021,11 +4254,14 @@ class MainWindow(QMainWindow):
         act(m, "Zoom timeline to fit", self.timeline.zoom_to_fit, "Ctrl+0")
 
         m = mb.addMenu("&Help")
+        act(m, "Quick start guide", lambda: self.show_welcome(force=True))
         act(m, "Keyboard shortcuts", self.show_shortcuts, "F1")
+        act(m, "Check for updates…", lambda: self.check_updates(manual=True))
         act(m, "Open error log", self.open_log)
         act(m, "About", lambda: QMessageBox.about(
-            self, APP_NAME, f"<b>{APP_NAME}</b><br>A simple video editor for Windows.<br>"
-                            f"Rendering powered by FFmpeg ({E.find_ffmpeg()})."))
+            self, APP_NAME, f"<b>{APP_NAME} {U.VERSION}</b><br>A simple video editor for Windows.<br>"
+                            f"Rendering powered by FFmpeg ({E.find_ffmpeg()}).<br>"
+                            f"<a href='{U.RELEASES_PAGE}'>Latest version</a>"))
 
     # ---------------------------------------------------------------- undo
     def snapshot(self):
@@ -4060,7 +4296,8 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- refresh
     def _update_title(self):
         name = os.path.basename(self.project_path) if self.project_path else "Untitled"
-        self.setWindowTitle(f"{'*' if self.dirty else ''}{name} — {APP_NAME}")
+        ver = f" {U.VERSION}" if U.VERSION != "dev" else ""
+        self.setWindowTitle(f"{'*' if self.dirty else ''}{name} — {APP_NAME}{ver}")
 
     def _refresh_all(self):
         self._link_apply()
@@ -4174,7 +4411,136 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Some files could not be imported", "\n\n".join(errors))
         if out:
             self.statusBar().showMessage(f"Imported {len(out)} file(s)", 3000)
+            self.queue_proxies(out)
         return out
+
+    # ---- proxies: the preview plays a light copy of heavy footage so it stays smooth
+    def proxy_dir(self) -> str:
+        d = os.path.join(LOG_DIR, "proxies")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def queue_proxies(self, infos):
+        if not USE_PROXIES:
+            return
+        for info in infos:
+            if not E.needs_proxy(info):
+                continue
+            key = os.path.abspath(info.path)
+            out = E.proxy_path(info.path, self.proxy_dir())
+            if os.path.isfile(out):
+                PROXIES[key] = out
+                self._reload_decks(key)
+            elif key not in PROXIES and all(os.path.abspath(i.path) != key for i in self._proxy_queue) and \
+                    not (self._proxy_cur and os.path.abspath(self._proxy_cur.path) == key):
+                self._proxy_queue.append(info)
+        if self._proxy_proc is None and self._proxy_queue:
+            self._proxy_done = 0
+            self._next_proxy()
+
+    def _next_proxy(self):
+        if not self._proxy_queue or not USE_PROXIES:
+            self._proxy_proc = self._proxy_cur = None
+            self.proxy_bar.setVisible(False)
+            return
+        info = self._proxy_cur = self._proxy_queue.pop(0)
+        out = E.proxy_path(info.path, self.proxy_dir())
+        args = E.proxy_command(info.path, out)
+        p = self._proxy_proc = QProcess(self)
+        p.setProgram(args[0]); p.setArguments(args[1:])
+        p.setProcessChannelMode(QProcess.SeparateChannels)
+        n = self._proxy_done + 1 + len(self._proxy_queue)
+
+        def progress():
+            txt = bytes(p.readAllStandardOutput()).decode("ascii", "replace")
+            for m in re.finditer(r"out_time_us=(\d+)", txt):
+                f = int(m.group(1)) / 1e6 / max(0.1, info.duration)
+                self.proxy_bar.setValue(int(max(0.0, min(1.0, f)) * 100))
+            self.proxy_bar.setFormat(f"Smooth preview copy {self._proxy_done + 1}/{n}  %p%")
+
+        def finished(code, _st=None):
+            if self._proxy_proc is not p:
+                return
+            ok = code == 0 and os.path.isfile(out + ".part")
+            if ok:
+                try:
+                    os.replace(out + ".part", out)
+                    PROXIES[os.path.abspath(info.path)] = out
+                    log(f"proxy ready: {os.path.basename(info.path)} -> {out}")
+                except OSError as ex:
+                    ok = False; log(f"proxy rename failed: {ex}")
+            else:
+                log(f"proxy failed for {info.path}: " + bytes(p.readAllStandardError()).decode("utf-8", "replace")[-400:])
+                try:
+                    os.remove(out + ".part")
+                except OSError:
+                    pass
+            self._proxy_done += 1
+            if ok:
+                self._reload_decks(os.path.abspath(info.path))
+            self._next_proxy()
+        p.readyReadStandardOutput.connect(progress)
+        p.finished.connect(finished)
+        self.proxy_bar.setValue(0)
+        self.proxy_bar.setFormat(f"Smooth preview copy {self._proxy_done + 1}/{n}  %p%")
+        self.proxy_bar.setToolTip(f"Making a light copy of {os.path.basename(info.path)} so the preview plays smoothly.\n"
+                                  "Export always uses the original file.")
+        self.proxy_bar.setVisible(True)
+        p.start()
+
+    def _reload_decks(self, key=None):
+        """Point the preview at (or away from) proxies for `key` (None = every file)."""
+        decks = list(self.preview.decks) + list(self.preview.extra.values())
+        touched = False
+        for d in decks:
+            if d._clip is not None and d._clip.kind == "video" and (key is None or os.path.abspath(d._clip.path) == key):
+                d.clip_sig = None
+                d.clip_index = -1
+                d.pending_pos = None
+                touched = True
+        if touched:
+            self.render(self.t, self.playing, exact=True)
+
+    def set_proxies(self, on):
+        global USE_PROXIES
+        USE_PROXIES = bool(on)
+        self.settings.setValue("proxies", USE_PROXIES)
+        if on:
+            self.queue_proxies(list(self.media.values()))
+        else:
+            self._proxy_queue.clear()
+            if self._proxy_proc is not None:
+                p, self._proxy_proc = self._proxy_proc, None
+                p.kill(); p.waitForFinished(2000)
+                if self._proxy_cur:
+                    try:
+                        os.remove(E.proxy_path(self._proxy_cur.path, self.proxy_dir()) + ".part")
+                    except OSError:
+                        pass
+                self._proxy_cur = None
+            self.proxy_bar.setVisible(False)
+        self._reload_decks()
+        self.statusBar().showMessage("Smooth preview on: heavy footage plays from light copies" if on
+                                     else "Smooth preview off: the preview plays the original files", 3000)
+
+    def clear_proxies(self):
+        global USE_PROXIES
+        was = USE_PROXIES
+        self.set_proxies(False)
+        PROXIES.clear()
+        self._reload_decks()
+        n = size = 0
+        for f in os.listdir(self.proxy_dir()):
+            fp = os.path.join(self.proxy_dir(), f)
+            try:
+                size += os.path.getsize(fp); os.remove(fp); n += 1
+            except OSError:
+                pass
+        if was:
+            USE_PROXIES = True
+            self.settings.setValue("proxies", True)
+        self.statusBar().showMessage(f"Deleted {n} smooth-preview copies ({size / 1e6:.0f} MB). "
+                                     "They are made again when needed.", 5000)
 
     def add_to_timeline(self, paths, index=None):
         infos = self.import_files(paths)
@@ -4193,8 +4559,10 @@ class MainWindow(QMainWindow):
         if added:
             if (len(self.project.clips) == added and infos[0].kind == "video" and infos[0].width
                     and infos[0].height > infos[0].width):
-                # first clip is vertical → suggest a vertical canvas
+                # first clip is vertical → use a vertical canvas
                 self.project.width, self.project.height = 1080, 1920
+                QTimer.singleShot(0, lambda: self.statusBar().showMessage(
+                    "Vertical video — the project is now 9:16. Change it with the shape button under the preview.", 6000))
             self.timeline.selected = idx
         self._refresh_all()
         if added and self.project.duration * self.timeline.pps > self.timeline.width():
@@ -5482,15 +5850,236 @@ class MainWindow(QMainWindow):
             self.preview.flash.setVisible(False)
         for i, st in active:
             decks[i % 2].apply_motion(proj.clips[i], t - st)
+            self._apply_live(decks[i % 2], proj.clips[i])
         self.render_tracks(t, playing, exact)
         self.render_music(t, playing)
         if playing:
             self.still_timer.stop()
             for d in list(decks) + list(self.preview.extra.values()):
+                if d._clip is not None and d._clip.kind == "image" and E.needs_grade(d._clip):
+                    continue          # a graded photo doesn't change while playing
                 d.set_still(None)
         else:
             self.still_timer.start()
         self.preview.placeholder.setVisible(not active and not self.preview.extra)
+        if self._pdrag is None:
+            self._update_sel_box()
+
+    # ---- direct editing on the preview: move / resize titles and overlays with the mouse
+    def _overlay_rect(self, deck, c):
+        """Where an overlay / title is drawn, in scene coordinates."""
+        W, H = self.preview.W, self.preview.H
+        if c.kind == "text":
+            r = deck.tfill.path().boundingRect()
+            if c.text_box:
+                r = deck.tbox.rect()
+            return deck.tgroup.mapRectToScene(r.adjusted(-6, -6, 6, 6)) if r.width() > 0 else None
+        if c.kind == "image":
+            pm = deck._src_pm
+            sw, sh = (pm.width(), pm.height()) if not pm.isNull() else (W, H)
+        else:
+            sw, sh = (c.src_w, c.src_h) if c.src_w and c.src_h else (W, H)
+        if c.rotation % 360 in (90, 270):
+            sw, sh = sh, sw
+        if c.cropped:
+            sw *= max(0.05, 1 - c.crop_l - c.crop_r)
+            sh *= max(0.05, 1 - c.crop_t - c.crop_b)
+        if sw <= 0 or sh <= 0:
+            return None
+        k = min(W / sw, H / sh)
+        r = QRectF((W - sw * k) / 2, (H - sh * k) / 2, sw * k, sh * k)
+        return deck.container.mapRectToScene(r)
+
+    def _preview_items(self):
+        """[(ref, deck, clip, rect)] of titles / overlays visible now, topmost first."""
+        out = []
+        proj = self.project
+        for (ti, ci), deck in self.preview.extra.items():
+            if not deck.container.isVisible() or ti >= len(proj.tracks) or ci >= len(proj.tracks[ti].clips):
+                continue
+            c = proj.tracks[ti].clips[ci]
+            if c.kind in ("audio",) or proj.tracks[ti].kind != "video":
+                continue
+            r = self._overlay_rect(deck, c)
+            if r is not None:
+                out.append(((ti, ci), deck, c, r))
+        out.sort(key=lambda x: -x[1].container.zValue())
+        return out
+
+    def _update_sel_box(self):
+        ref = self.timeline.sel
+        rect = None
+        if ref is not None and ref[0] >= 0:
+            for r_, _d, _c, rect_ in self._preview_items():
+                if r_ == tuple(ref):
+                    rect = rect_; break
+        self.preview.show_selection(rect)
+
+    def _handle_at(self, rect, pt):
+        tol = 9 * self.preview.px()
+        for i, p in enumerate((rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight())):
+            if abs(p.x() - pt.x()) <= tol and abs(p.y() - pt.y()) <= tol:
+                return i
+        return -1
+
+    @staticmethod
+    def _set_animated(c, prop, attr, val, local):
+        """Set a value; when it is animated, set (or add) the keyframe at the playhead instead."""
+        if E.has_kf(c, prop):
+            keys = c.keyframes[prop]
+            for k in keys:
+                if abs(k[0] - local) < 0.04:
+                    k[1] = val; break
+            else:
+                keys.append([round(max(0.0, local), 3), val]); keys.sort()
+        else:
+            setattr(c, attr, val)
+
+    def preview_press(self, pt, e):
+        if e.button() != Qt.LeftButton or not self.project.clips and not self.project.tracks:
+            return False
+        items = self._preview_items()
+        sel = tuple(self.timeline.sel) if self.timeline.sel is not None else None
+        hit = None
+        for it in items:                    # a corner handle of the selected item wins
+            if it[0] == sel and self._handle_at(it[3], pt) >= 0:
+                hit, mode = it, "scale"; break
+        if hit is None:
+            for it in items:
+                if it[3].contains(pt):
+                    hit, mode = it, "move"; break
+        if hit is None:
+            # clicking the main picture selects the main clip under the playhead
+            if self.project.clips and QRectF(0, 0, self.preview.W, self.preview.H).contains(pt):
+                idx, _st = self.project.clip_at(self.t)
+                if idx >= 0 and self.timeline.sel != (-1, idx):
+                    self.timeline.sel = (-1, idx)
+                    self._selection_changed()
+            return True
+        if self.playing:
+            self.pause()
+        ref, deck, c, rect = hit
+        if self.timeline.sel is None or tuple(self.timeline.sel) != ref:
+            self.timeline.sel = ref
+            self._selection_changed()
+        local = self.t - c.start
+        self._pdrag = dict(mode=mode, ref=ref, deck=deck, clip=c, start=QPointF(pt), local=local, moved=False,
+                           x=E.kf_value(c, "x", local, c.pip_x), y=E.kf_value(c, "y", local, c.pip_y),
+                           s=E.kf_value(c, "scale", local, c.pip_scale), size=c.text_size,
+                           centre=rect.center())
+        self.preview.viewport().setCursor(Qt.ClosedHandCursor if mode == "move" else Qt.SizeFDiagCursor)
+        return True
+
+    def preview_move(self, pt, e):
+        d = self._pdrag
+        if d is None:
+            # hover feedback
+            cur = Qt.ArrowCursor
+            sel = tuple(self.timeline.sel) if self.timeline.sel is not None else None
+            for ref, _deck, _c, rect in self._preview_items():
+                if ref == sel and self._handle_at(rect, pt) >= 0:
+                    cur = Qt.SizeFDiagCursor; break
+                if rect.contains(pt):
+                    cur = Qt.OpenHandCursor; break
+            self.preview.viewport().setCursor(cur)
+            return False
+        W, H = self.preview.W, self.preview.H
+        dx, dy = pt.x() - d["start"].x(), pt.y() - d["start"].y()
+        if not d["moved"]:
+            if abs(dx) + abs(dy) < 3 * self.preview.px():
+                return True
+            self.snapshot()
+            d["moved"] = True
+        c, local = d["clip"], d["local"]
+        if d["mode"] == "move":
+            x, y = d["x"] + dx / W, d["y"] + dy / H
+            snap = 10 * self.preview.px()
+            # snap the centre to the middle of the frame
+            cx = d["centre"].x() + dx; cy = d["centre"].y() + dy
+            sx = abs(cx - W / 2) < snap and not (e.modifiers() & Qt.AltModifier)
+            sy = abs(cy - H / 2) < snap and not (e.modifiers() & Qt.AltModifier)
+            if sx:
+                x += (W / 2 - cx) / W
+            if sy:
+                y += (H / 2 - cy) / H
+            self.preview.show_guides(sx, sy)
+            self._set_animated(c, "x", "pip_x", round(max(-0.5, min(1.5, x)), 4), local)
+            self._set_animated(c, "y", "pip_y", round(max(-0.5, min(1.5, y)), 4), local)
+        else:
+            ctr = d["centre"]
+            d0 = max(1.0, ((d["start"].x() - ctr.x()) ** 2 + (d["start"].y() - ctr.y()) ** 2) ** 0.5)
+            d1 = ((pt.x() - ctr.x()) ** 2 + (pt.y() - ctr.y()) ** 2) ** 0.5
+            self._scale_item(c, d["s"], d["size"], d1 / d0, local)
+        self._redraw_item(d["deck"], c)
+        return True
+
+    def _scale_item(self, c, s0, size0, ratio, local):
+        if c.kind == "text" and not E.has_kf(c, "scale"):
+            c.text_size = int(max(8, min(600, round(size0 * ratio))))
+        else:
+            self._set_animated(c, "scale", "pip_scale", round(max(0.05, min(4.0, s0 * ratio)), 4), local)
+
+    def _redraw_item(self, deck, c):
+        local = self.t - c.start
+        deck.apply_pip(c, local)
+        if c.kind == "text":
+            deck.text_frame(c, local)
+        r = self._overlay_rect(deck, c)
+        self.preview.show_selection(r)
+
+    def preview_release(self, pt, e):
+        d = self._pdrag
+        if d is None:
+            return False
+        self._pdrag = None
+        self.preview.show_guides(False, False)
+        self.preview.viewport().setCursor(Qt.OpenHandCursor)
+        if d["moved"]:
+            self._after_preview_edit()
+        return True
+
+    def _after_preview_edit(self):
+        self.dirty = True
+        self._update_title()
+        self._show_props()
+        self.timeline.update()
+        self.render(self.t, False, exact=True)
+
+    def preview_double(self, pt, e):
+        for ref, _deck, c, rect in self._preview_items():
+            if rect.contains(pt):
+                if c.kind == "text":
+                    self.timeline.sel = ref
+                    self._selection_changed()
+                    self.props.show_tab("Text")
+                    ed = getattr(self.props, "text", None)
+                    if ed is not None:
+                        ed.setFocus(); ed.selectAll()
+                return True
+        return False
+
+    def preview_wheel(self, pt, e):
+        if e.modifiers() & Qt.ControlModifier:
+            return False
+        for ref, deck, c, rect in self._preview_items():
+            if rect.contains(pt):
+                if self.playing:
+                    self.pause()
+                if time.monotonic() - self._wheel_snap > 0.8:
+                    self.snapshot()           # one undo step per burst of wheel turns
+                self._wheel_snap = time.monotonic()
+                if self.timeline.sel is None or tuple(self.timeline.sel) != ref:
+                    self.timeline.sel = ref
+                    self._selection_changed()
+                local = self.t - c.start
+                ratio = 1.06 ** (e.angleDelta().y() / 120.0)
+                self._scale_item(c, E.kf_value(c, "scale", local, c.pip_scale), c.text_size, ratio, local)
+                self._redraw_item(deck, c)
+                self._wheel_timer = getattr(self, "_wheel_timer", None) or QTimer(
+                    self, singleShot=True, interval=350, timeout=self._after_preview_edit)
+                self._wheel_timer.start()
+                return True
+        return False
 
     def render_tracks(self, t, playing, exact):
         """Overlay video tracks and audio tracks: one player per visible clip."""
@@ -5522,6 +6111,7 @@ class MainWindow(QMainWindow):
             show = live and tr.kind == "video" and c.kind != "audio"
             if show:
                 deck.apply_pip(c, t - c.start)
+                self._apply_live(deck, c)
                 if c.kind == "text":
                     deck.text_frame(c, t - c.start)
                 # higher tracks sit on top; within a track, later clips on top
@@ -5559,6 +6149,36 @@ class MainWindow(QMainWindow):
         else:
             if mp.playbackState() == QMediaPlayer.PlayingState:
                 mp.pause()
+
+    # ---- live colour while playing: the clip's grade as a lookup table applied to every frame
+    def _lut_for(self, c):
+        """The clip's colour LUT if it is ready; otherwise start making it (in the background)."""
+        key = E.grade_key(c)
+        if key in self._luts:
+            return self._luts[key]
+        self._luts[key] = None
+        cc = c.copy()
+        import threading
+
+        def work():
+            try:
+                lut = E.grade_lut(cc)
+            except Exception as ex:
+                log(f"grade LUT failed: {ex}"); lut = None
+            if lut is not None:
+                if len(self._luts) > 30:
+                    self._luts.pop(next(iter(self._luts)), None)
+                self._luts[key] = lut
+        threading.Thread(target=work, daemon=True).start()
+        return None
+
+    def _apply_live(self, deck, c):
+        if c.kind == "video" and E.needs_grade(c):
+            lut = self._lut_for(c)
+            if lut is not None:
+                deck.set_live_grade(lut)
+        else:
+            deck.set_live_grade(None)
 
     # ---- graded still while paused (looks, LUTs, colour, green screen)
     def update_still(self):
@@ -5618,7 +6238,10 @@ class MainWindow(QMainWindow):
                 self._still_cache.pop(next(iter(self._still_cache)))
             self._still_cache[key] = pm
             if not self.playing:
-                self.update_still()
+                try:
+                    self.update_still()
+                except RuntimeError:      # the window closed while ffmpeg was working
+                    pass
         proc.finished.connect(done)
         proc.start(args[0], args[1:])
 
@@ -5903,6 +6526,106 @@ class MainWindow(QMainWindow):
         prog.canceled.connect(on_cancel)
         proc.start(args[0], args[1:])
 
+    # ---------------------------------------------------------------- updates
+    def check_updates(self, manual=False):
+        """Ask GitHub for the newest release in the background; show the bar if it is newer."""
+        import threading
+        res = {}
+
+        def work():
+            try:
+                res["info"] = U.check_latest()
+            except Exception as ex:
+                res["error"] = str(ex)
+
+        th = threading.Thread(target=work, daemon=True); th.start()
+
+        def poll():
+            if th.is_alive():
+                QTimer.singleShot(250, poll); return
+            info = res.get("info")
+            if info is None:
+                log(f"update check: {res.get('error', 'no release')}")
+                if manual:
+                    QMessageBox.information(self, "Check for updates",
+                                            "Could not reach GitHub to check for updates. Are you online?")
+                return
+            newer = U.is_newer(info["tag"])
+            log(f"update check: running {U.VERSION}, latest {info['tag']} (newer={newer})")
+            skipped = self.settings.value("skip_version", "") == info["tag"]
+            if newer and (manual or not skipped):
+                self._update_info = info
+                self.update_lbl.setText(f"<b>ClipForge {info['version']} is available</b> — you have {U.VERSION}.")
+                self.update_now.setVisible(bool(info["setup_url"]) and sys.platform == "win32")
+                self.update_bar.setVisible(True)
+            elif manual:
+                QMessageBox.information(self, "Check for updates",
+                                        f"You have the latest version ({U.VERSION})." if not newer and U.VERSION != "dev"
+                                        else f"Latest release: {info['version']}. You are running from source ({U.VERSION}).")
+        QTimer.singleShot(250, poll)
+
+    def _skip_update(self):
+        if self._update_info:
+            self.settings.setValue("skip_version", self._update_info["tag"])
+        self.update_bar.setVisible(False)
+
+    def _update_notes(self):
+        from PySide6.QtGui import QDesktopServices
+        info = self._update_info or {}
+        QDesktopServices.openUrl(QUrl(info.get("page") or U.RELEASES_PAGE))
+
+    def install_update(self):
+        info = self._update_info
+        if not info or not info.get("setup_url"):
+            return self._update_notes()
+        if not self._confirm_discard():
+            return
+        st = {"f": 0.0}
+        cancel = {"v": False}
+        import threading
+
+        def work():
+            try:
+                st["path"] = U.download(info["setup_url"], lambda f: st.__setitem__("f", f), lambda: cancel["v"])
+            except Exception as ex:
+                st["error"] = str(ex)
+
+        prog = QProgressDialog(f"Downloading ClipForge {info['version']}…", "Cancel", 0, 100, self)
+        prog.setWindowTitle("Update"); prog.setWindowModality(Qt.WindowModal); prog.setMinimumDuration(0)
+        prog.canceled.connect(lambda: cancel.__setitem__("v", True))
+        th = threading.Thread(target=work, daemon=True); th.start()
+
+        def poll():
+            prog.setValue(int(st["f"] * 100))
+            if th.is_alive():
+                QTimer.singleShot(150, poll); return
+            prog.close()
+            if cancel["v"]:
+                return
+            if "error" in st:
+                QMessageBox.warning(self, "Update", "Could not download the update:\n" + st["error"]
+                                    + "\n\nYou can download it yourself from the releases page.")
+                return self._update_notes()
+            log(f"running installer {st['path']}")
+            # the installer closes ClipForge, replaces it, and starts the new version
+            ok = QProcess.startDetached(st["path"], ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+            if isinstance(ok, tuple):
+                ok = ok[0]
+            if not ok:
+                QMessageBox.warning(self, "Update", "Could not start the installer.")
+                return
+            self.dirty = False
+            self.clear_autosave()
+            QApplication.quit()
+        QTimer.singleShot(150, poll)
+
+    # ---------------------------------------------------------------- first run
+    def show_welcome(self, force=False):
+        if not force and self.settings.value("welcomed", False, type=bool):
+            return
+        self.settings.setValue("welcomed", True)
+        WelcomeDialog(self).exec()
+
     def open_log(self):
         from PySide6.QtGui import QDesktopServices
         log("log opened from Help menu")
@@ -6046,656 +6769,6 @@ def install_error_handling(app, selftest: bool):
     sys.excepthook = hook
 
 
-# =========================================================================== self test
-def run_selftest(app, win) -> None:
-    """End-to-end check used by the CI build on real Windows. Exits the app with 0 = pass, 1 = fail."""
-    import traceback
-    work = tempfile.mkdtemp(prefix="clipforge_selftest_")
-    ff = E.find_ffmpeg()
-    log(f"SELFTEST start  ffmpeg={ff}  work={work}  python={sys.version.split()[0]}  frozen={getattr(sys, 'frozen', False)}")
-
-    # Dialogs would block an unattended run, so record them instead.
-    def fake_box(*a, **k):
-        msg = " | ".join(str(x) for x in a[1:3])
-        log("DIALOG: " + msg)
-        if "fail" in msg.lower() or "could not" in msg.lower() or "wrong" in msg.lower():
-            _SELFTEST_FAILURES.append("dialog: " + msg)
-        return QMessageBox.Ok
-    QMessageBox.warning = staticmethod(fake_box)
-    QMessageBox.critical = staticmethod(fake_box)
-    QMessageBox.information = staticmethod(fake_box)
-
-    def check(cond, what):
-        log(("PASS  " if cond else "FAIL  ") + what)
-        if not cond:
-            _SELFTEST_FAILURES.append(what)
-
-    vid, img, mus = (os.path.join(work, n) for n in ("clip.mp4", "photo.png", "music.mp3"))
-    E.run_quiet([ff, "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-f", "lavfi",
-                 "-i", "sine=f=440", "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid])
-    E.run_quiet([ff, "-y", "-f", "lavfi", "-i", "mandelbrot=size=800x600", "-frames:v", "1", img])
-    E.run_quiet([ff, "-y", "-f", "lavfi", "-i", "sine=f=220", "-t", "6", mus])
-    check(all(os.path.exists(p) for p in (vid, img, mus)), "generate test media with ffmpeg")
-
-    state = {}
-
-    def step1():
-        infos = win.import_files([vid, img, mus])
-        check(len(infos) == 3, f"import 3 files (got {len(infos)})")
-        check(win.bin.media_count() == 3, f"media bin shows 3 items (got {win.bin.media_count()})")
-        kinds = sorted(i.kind for i in infos)
-        check(kinds == ["audio", "image", "video"], f"detected kinds {kinds}")
-        v = next((i for i in infos if i.kind == "video"), None)
-        check(v is not None and v.has_audio and abs(v.duration - 4) < 0.2,
-              f"video probe {v}")
-        win.add_to_timeline([vid, img])
-        check(len(win.project.clips) == 2, f"add 2 clips to timeline (got {len(win.project.clips)})")
-        win.add_to_timeline([mus])
-        check(win.project.music_path == mus, "set background music")
-        # timeline: select + split + undo + reorder
-        win.timeline.selected = 0; win._selection_changed(0)
-        win.seek(1.0); win.split()
-        check(len(win.project.clips) == 3, "split clip")
-        win.undo()
-        check(len(win.project.clips) == 2, "undo split")
-        win.timeline.selected = 0; win.move_clip(1)
-        check(win.project.clips[1].kind == "video", "move clip right")
-        win.move_clip(-1)
-        # mute via the properties panel
-        win.timeline.selected = 0; win._selection_changed(0)
-        win.props.mute.setChecked(True)
-        check(win.project.clips[0].muted, "mute checkbox mutes clip")
-        win.seek(0.5)
-        check(win.audio.volume() == 0, f"preview audio muted (volume={win.audio.volume()})")
-        win.props.mute.setChecked(False)
-        win.seek(0.5)
-        check(win.audio.volume() > 0, f"preview audio unmuted (volume={win.audio.volume()})")
-        win.play()
-        state["t0"] = win.t
-        QTimer.singleShot(2500, step2)
-
-    def step2():
-        log(f"player status={win.player.mediaStatus()} error={win.player.error()} '{win.player.errorString()}' "
-            f"hasVideo={win.player.hasVideo()} pos={win.player.position()}")
-        check(win.t > state["t0"] + 0.8, f"playback advances (t {state['t0']:.2f} -> {win.t:.2f})")
-        check(win.player.error() == QMediaPlayer.NoError, f"media player error: {win.player.errorString()}")
-        win.pause()
-        check(vid in THUMBS.pix, "thumbnail generated")
-        # scrubbing while paused must show the frame at that time
-        win.seek(0.5)
-        QTimer.singleShot(900, scrub_a)
-
-    def frame_time(deck):
-        f = deck.video.videoSink().videoFrame()
-        return f.startTime() / 1e6 if f.isValid() and f.startTime() >= 0 else -1.0
-
-    def scrub_a():
-        deck = win.preview.decks[0]
-        ft = frame_time(deck)
-        check(abs(ft - 0.5) < 0.25, f"paused scrub to 0.5s shows frame at {ft:.2f}s")
-        win.seek(3.0)
-        QTimer.singleShot(900, scrub_b)
-
-    def scrub_b():
-        ft = frame_time(win.preview.decks[0])
-        check(abs(ft - 3.0) < 0.25, f"paused scrub to 3.0s shows frame at {ft:.2f}s")
-        win.scrub.setValue(1500)   # the seek bar under the preview
-        check(abs(win.t - 1.5) < 0.01, f"seek bar moves playhead (t={win.t:.2f})")
-        # timeline zoom keeps the playhead on screen and never scrolls into empty space
-        tl = win.timeline
-        win.seek(2.0); tl.zoom_to_fit()
-        ok = True
-        for f in [1.5] * 8 + [1 / 1.5] * 14:
-            tl.zoom(f)
-            x = tl.x_of(tl.playhead)
-            ok &= (0 <= x <= tl.width()) and (0 <= tl.offset <= tl.max_offset() + 0.5)
-        check(ok, f"zoom +/- keeps playhead visible (pps {tl.pps:.1f}, offset {tl.offset:.0f})")
-        check(tl.pps >= tl.fit_pps() * 0.5 - 1e-6, "zoom out stops at a sensible minimum")
-        # play controls centred under the preview
-        pc = win.play_btn.mapTo(win, win.play_btn.rect().center()).x()
-        vc = win.preview.mapTo(win, win.preview.rect().center()).x()
-        check(abs(pc - vc) < 30, f"play button centred under preview ({pc} vs {vc})")
-        # transitions
-        win.set_transition(0, "fade", 1.0)
-        st = win.project.starts()
-        check(abs(st[1] - 3.0) < 0.01 and abs(win.project.duration - 8.0) < 0.01,
-              f"crossfade overlaps clips (starts {st}, length {win.project.duration:.2f})")
-        win.seek(3.5)
-        d0, d1 = win.preview.decks
-        both = d0.container.isVisible() and d1.container.isVisible()
-        check(both and 0.3 < d1.container.opacity() < 0.7,
-              f"preview blends both clips mid-transition (opacity {d1.container.opacity():.2f})")
-        win.set_transition(0, "slideleft", 1.0)
-        win.seek(3.5)
-        check(d0.container.pos().x() < -100 and d1.container.pos().x() > 100,
-              f"slide moves both clips ({d0.container.pos().x():.0f}, {d1.container.pos().x():.0f})")
-        win.set_transition(0, "fade", 1.0)
-        # play through the transition
-        win.seek(2.5); win.play()
-        QTimer.singleShot(2000, after_transition_play)
-
-    def after_transition_play():
-        check(win.t > 3.9, f"playback runs through the transition (t={win.t:.2f})")
-        win.pause()
-        frames = STRIPS.frames.get(vid, [])
-        check(len(frames) >= 6, f"timeline filmstrip has {len(frames)} frames from across the video")
-        # export, exactly as the Export button does it
-        out = os.path.join(work, "export.mp4")
-        args, wd = E.build_export_command(win.project, out, "MP4 (H.264)", "Balanced")
-        r = E.run_quiet(args, cwd=wd)
-        if r.returncode != 0:
-            log(r.stderr.decode("utf-8", "replace")[-3000:])
-        check(r.returncode == 0 and os.path.exists(out), f"export mp4 with transition (code {r.returncode})")
-        if os.path.exists(out):
-            d = E.probe(out).duration
-            check(abs(d - win.project.duration) < 0.3, f"export duration {d:.2f} vs {win.project.duration:.2f}")
-        tools_test()
-
-    def tools_test():
-        from PySide6.QtTest import QTest
-        from PySide6.QtCore import QPoint
-        tl = win.timeline
-        P = win.project
-        P.clips.clear(); P.tracks.clear(); P.markers.clear()
-        win.magnet_btn.setChecked(True); win.link_btn.setChecked(True); win.snap_btn.setChecked(True)
-        win._refresh_all()
-        win.add_to_timeline([vid, img])
-        tl.zoom_to_fit(); QApplication.processEvents()
-
-        def drag(a, b):
-            QTest.mousePress(tl, Qt.LeftButton, Qt.NoModifier, a)
-            for k in range(1, 9):
-                QTest.mouseMove(tl, QPoint(int(a.x() + (b.x() - a.x()) * k / 8), int(a.y() + (b.y() - a.y()) * k / 8)))
-            QTest.mouseRelease(tl, Qt.LeftButton, Qt.NoModifier, b)
-            QApplication.processEvents()
-
-        # split, then drag the second piece in front of the first
-        tl.sel = (-1, 0); win.seek(2.0); win.split()
-        check(len(P.clips) == 3, "split video into two pieces")
-        r1, r0 = tl.rect_of((-1, 1)), tl.rect_of((-1, 0))
-        drag(r1.center().toPoint(), QPoint(int(r0.left() + 4), int(r1.center().y())))
-        check(abs(P.clips[0].in_point - 2.0) < 0.05, f"drag split piece to the front (first in={P.clips[0].in_point:.2f})")
-        # drag a piece onto a new video track (overlay)
-        win.add_track("video")
-        row = tl.row_for(0)
-        r = tl.rect_of((-1, 1))
-        drag(r.center().toPoint(), QPoint(int(r.center().x() + 30), int(row["y"] + row["h"] / 2)))
-        check(len(P.tracks[0].clips) == 1 and len(P.clips) == 2,
-              f"drag split piece onto video track ({len(P.tracks[0].clips)} on track, {len(P.clips)} main)")
-        win.seek(P.tracks[0].clips[0].start + 0.3) if P.tracks[0].clips else None
-        check(any(d.container.isVisible() for d in win.preview.extra.values()), "overlay clip visible in preview")
-        # blade tool
-        win.set_tool("blade")
-        r = tl.rect_of((-1, 0))
-        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(r.left() + r.width() * 0.5), int(r.center().y())))
-        win.set_tool("select")
-        check(len(P.clips) == 3, f"blade tool cuts the clip ({len(P.clips)} clips)")
-        # markers
-        win.seek(1.5); win.toggle_marker()
-        check(P.markers == [1.5], f"add marker {P.markers}")
-        win.toggle_marker()
-        check(P.markers == [], "remove marker")
-        win.toggle_marker(); win.seek(0)
-        mx = tl.x_of(1.5)
-        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(mx), 20))
-        check(abs(win.t - 1.5) < 0.01, f"click marker on ruler jumps to it (t={win.t:.2f})")
-        # delete left / delete right
-        n0 = P.clips[0].duration
-        win.seek(0.4); win.trim_start()
-        check(abs(P.clips[0].duration - (n0 - 0.4)) < 0.05, "delete left removes before the playhead")
-        win.seek(0.3); d0 = P.clips[0].duration; win.trim_end()
-        check(abs(P.clips[0].duration - 0.3) < 0.05 and d0 > 0.3, "delete right removes after the playhead")
-        # magnet off: free placement leaves a gap, delete keeps later clips in place
-        win.magnet_btn.setChecked(False)
-        last = len(P.clips) - 1
-        tl.move_clip_to((-1, last), {"kind": "main_free", "time": 12.0})
-        k = next(i for i, c in enumerate(P.clips) if c.kind == "image")
-        check(abs(P.starts()[k] - 12.0) < 0.01, f"magnet off: clip placed at 12s ({P.starts()[k]:.2f})")
-        tl.sel = (-1, 0); win.delete_clip()
-        k = next(i for i, c in enumerate(P.clips) if c.kind == "image")
-        check(abs(P.starts()[k] - 12.0) < 0.01, f"magnet off: delete keeps the next clips in place ({P.starts()[k]:.2f})")
-        win.seek(11.0)
-        check(P.active_at(11.0) == [], "gap shows black in the preview")
-        gapped = os.path.join(work, "gap.mp4")
-        args, wd = E.build_export_command(P, gapped)
-        rr = E.run_quiet(args, cwd=wd)
-        check(rr.returncode == 0 and abs(E.probe(gapped).duration - P.duration) < 0.3,
-              f"export with gaps (code {rr.returncode})")
-        win.magnet_btn.setChecked(True)
-        check(all(c.gap_before == 0 for c in P.clips), "magnet on closes gaps")
-        # linkage: overlay rides along when the main clip before it is deleted
-        P.clips.clear(); P.tracks.clear(); win._refresh_all()
-        win.add_to_timeline([vid, img])
-        ti = win.add_track("video")
-        win.add_to_track([img], ti, P.start_of(1) + 0.5)
-        before = P.tracks[ti].clips[0].start
-        tl.sel = (-1, 0); win.delete_clip()
-        after = P.tracks[ti].clips[0].start
-        check(abs(after - (before - 4.0)) < 0.05, f"linkage moves the overlay with its clip ({before:.2f} -> {after:.2f})")
-        # crop + mirror
-        tl.sel = (-1, 0); win._show_props()
-        c = P.clips[0]
-        win.snapshot(); c.crop_l = c.crop_r = c.crop_t = c.crop_b = 0.25; win._refresh_all(); win.seek(0.5)
-        deck = win.preview.decks[0]
-        check(deck.inner.transform().m11() > 1.5, f"crop zooms the preview ({deck.inner.transform().m11():.2f})")
-        win.mirror_clip()
-        check(c.flip_h, "mirror button flips the clip")
-        dlg = CropDialog(c, QPixmap(400, 300))
-        dlg.ratio.setCurrentText("1:1")
-        x0, y0, x1, y1 = dlg.canvas.rect_n
-        check(abs((x1 - x0) * 400 - (y1 - y0) * 300) < 2, "crop dialog 1:1 ratio")
-        cropped = os.path.join(work, "crop.mp4")
-        args, wd = E.build_export_command(P, cropped)
-        rr = E.run_quiet(args, cwd=wd)
-        check(rr.returncode == 0, f"export with crop + mirror + overlay (code {rr.returncode})")
-        # voice-over placement and recorder dialog
-        win.place_recording(mus, 1.0)
-        at = [t for t in P.tracks if t.kind == "audio"]
-        check(at and abs(at[0].clips[0].start - 1.0) < 0.01, "voice-over placed on an audio track at the playhead")
-        rd = RecordDialog(win); rd.close()
-        check(True, f"record dialog opens ({len(rd.devices)} microphones)")
-        # hover preview leaves the playhead alone
-        win.seek(0.2); win.hover_btn.setChecked(True)
-        tl.hoverTime.emit(2.0)
-        check(abs(win.t - 0.2) < 1e-6, "hover preview does not move the playhead")
-        win.hover_btn.setChecked(False)
-        # zoom slider
-        lo, hi = tl.zoom_range()
-        win.zoom_slider.setValue(1000)
-        check(abs(tl.pps - hi) < 1, f"zoom slider max ({tl.pps:.0f})")
-        win.zoom_slider.setValue(0)
-        check(tl.pps <= lo * 1.05, f"zoom slider min ({tl.pps:.1f})")
-        tl.zoom_to_fit()
-        check(win.bin.count() == win.bin.media_count() + 1, "media bin has an Import card")
-        new_features_test()
-
-    def new_features_test():
-        from PySide6.QtTest import QTest
-        from PySide6.QtCore import QPoint
-        import json
-        tl = win.timeline
-        P = win.project
-        P.clips.clear(); P.tracks.clear(); P.markers.clear(); win._refresh_all()
-        win.add_to_timeline([vid, img])
-        # 1. text clips
-        win.seek(1.0); win.add_text()
-        tc = tl.clip_of(tl.sel)
-        check(tc is not None and tc.kind == "text" and P.tracks and P.tracks[0].kind == "video", "add text clip")
-        win.props.text.setPlainText("Hello World"); win.props._commit()
-        win.props.tanim.setCurrentText("Pop"); win.props.toutline.setValue(5)
-        check(tc.text == "Hello World" and tc.text_anim == "pop" and tc.outline == 5, "edit text, animation, outline")
-        win.seek(1.1)
-        dk = next((d for d in win.preview.extra.values() if d.tgroup.isVisible()), None)
-        check(dk is not None, "text shows in the preview")
-        if dk:
-            w_early = dk.tfill.path().boundingRect().width()
-            win.seek(2.0)
-            w_late = dk.tfill.path().boundingRect().width()
-            check(w_late > w_early > 0, f"pop animation grows the text ({w_early:.0f} -> {w_late:.0f})")
-        r = tl.rect_of(tl.sel)
-        row = tl.row_for(-1)
-        QTest.mousePress(tl, Qt.LeftButton, Qt.NoModifier, r.center().toPoint())
-        for k in range(1, 6):
-            QTest.mouseMove(tl, QPoint(int(r.center().x()), int(r.center().y() + (row["y"] + 30 - r.center().y()) * k / 5)))
-        QTest.mouseRelease(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(r.center().x()), int(row["y"] + 30)))
-        check(all(c.kind != "text" for c in P.clips), "text can't be dropped on the main track")
-        # 2. blurred bars
-        win.canvas_combo.setCurrentText("Vertical 9:16  (1080×1920)")
-        win.bg_combo.setCurrentText("Blur")
-        win.seek(4.5)
-        check(P.bg_fill == "blur" and any(d.blur_bg.isVisible() for d in win.preview.decks), "blurred background in preview")
-        out = os.path.join(work, "text_blur.mp4")
-        args, wd = E.build_export_command(P, out)
-        rr = E.run_quiet(args, cwd=wd)
-        check(rr.returncode == 0 and E.probe(out).height == 1920, f"export text + blur 9:16 (code {rr.returncode})")
-        if rr.returncode:
-            log(rr.stderr.decode("utf-8", "replace")[-2000:])
-        win.bg_combo.setCurrentText("Black"); win.canvas_combo.setCurrentText("1080p  (1920×1080)")
-        # 3. detach audio, freeze frame, reverse
-        tl.sel = (-1, 0); win.detach_audio()
-        at = [t for t in P.tracks if t.kind == "audio"]
-        check(P.clips[0].muted and at and at[0].clips and at[0].clips[0].kind == "audio", "detach audio")
-        n = len(P.clips)
-        tl.sel = (-1, 0); win.seek(1.0); win.freeze_frame()
-        fr = [c for c in P.clips if c.kind == "image" and "freeze_" in c.path]
-        check(len(P.clips) == n + 2 and fr and abs(fr[0].duration - 2.0) < 0.01,
-              f"freeze frame splits and inserts a 2s still ({len(P.clips)} clips)")
-        tl.sel = (-1, 0)
-        c0 = P.clips[0]; orig = (c0.path, c0.in_point, c0.out_point)
-        win.reverse_clip()
-        proc = getattr(win, "_rev_proc", None)
-        if proc is not None:
-            proc.waitForFinished(60000)
-            for _ in range(20):
-                QApplication.processEvents()
-        check(bool(c0.reversed_from) and os.path.exists(c0.path), "reverse clip")
-        win.reverse_clip()
-        check((c0.path, round(c0.in_point, 3), round(c0.out_point, 3)) == (orig[0], round(orig[1], 3), round(orig[2], 3)),
-              "un-reverse restores the original")
-        # 4. copy / paste / multi-select
-        n = len(P.clips)
-        tl.sel = (-1, 0); win.copy_clips(); win.seek(P.duration); win.paste_clips()
-        check(len(P.clips) == n + 1, "copy + paste a clip")
-        tl.zoom_to_fit()
-        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, tl.rect_of((-1, 0)).center().toPoint())
-        QTest.mouseClick(tl, Qt.LeftButton, Qt.ControlModifier, tl.rect_of((-1, 1)).center().toPoint())
-        check(len(tl.selection()) == 2, f"ctrl-click selects two clips ({len(tl.selection())})")
-        tl.select_all()
-        total = len(P.clips) + sum(len(t.clips) for t in P.tracks)
-        check(len(tl.selection()) == total, "select all")
-        win.copy_clips(); win.delete_clip()
-        check(not P.clips and not any(t.clips for t in P.tracks), "delete several clips at once")
-        win.seek(0); win.paste_clips()
-        check(len(P.clips) + sum(len(t.clips) for t in P.tracks) == total, "paste several clips")
-        win.undo(); win.undo()
-        check(len(P.clips) + sum(len(t.clips) for t in P.tracks) == total, "undo multi-delete")
-        trc = [(ti, i) for ti, t in enumerate(P.tracks) for i in range(len(t.clips))]
-        before = [tl.clip_of(r).start for r in trc]
-        tl.move_group(trc, 1.0)
-        after = sorted(c.start for t in P.tracks for c in t.clips)
-        check(after == sorted(b + 1.0 for b in before), "move a group of clips")
-        # 5. auto-save + restore
-        win.dirty = True; win.autosave()
-        ap = win.autosave_path()
-        check(os.path.exists(ap), "auto-save writes a recovery file")
-        with open(ap, encoding="utf-8") as fh:
-            d = json.load(fh)
-        nclips = len(P.clips)
-        P.clips.clear(); win._refresh_all()
-        win.restore_autosave(d)
-        check(len(P.clips) == nclips, "restore from auto-save")
-        win.clear_autosave()
-        check(not os.path.exists(ap), "auto-save removed after a normal save/close")
-        batch3_test()
-
-    def batch3_test():
-        """Keyframes, looks/LUTs, ducking, export presets + GPU fallback, green screen."""
-        tl = win.timeline
-        P = win.project
-        pp = win.props
-        P.clips.clear(); P.tracks.clear(); P.markers.clear(); win._refresh_all()
-        win.add_to_timeline([img, vid])
-        # --- 1. keyframes: Ken Burns on the photo (main track)
-        tl.sel = (-1, 0); win.seek(0.0); win._show_props()
-        check(pp.tab_visible("Motion") and not pp.zoom_box.isHidden(), "zoom & pan for main clips (Motion tab)")
-        pp._ken_burns()
-        c0 = P.clips[0]
-        check(E.has_kf(c0, "scale") and c0.keyframes["scale"][-1][1] > 1.1, "Ken Burns adds zoom keyframes")
-        d0 = c0.duration
-        win.seek(0.0)
-        z_a = win.preview.decks[0].motion.transform().m11()
-        win.seek(d0 - 0.05)
-        z_b = win.preview.decks[0].motion.transform().m11()
-        check(z_a < 1.02 and z_b > 1.15, f"preview zoom animates ({z_a:.2f} -> {z_b:.2f})")
-        check(len(tl.key_times(c0)) >= 2, "keyframe diamonds on the clip")
-        # keyframe the volume of the video clip via the ◆ button
-        tl.sel = (-1, 1); st1 = P.start_of(1)
-        win.seek(st1 + 0.2); win._show_props()
-        pp.vol.setValue(100); pp._toggle_key(pp.vol)
-        win.seek(st1 + 1.5); pp.set_time(win.t - st1)
-        pp.vol.setValue(20)            # moving a keyed control adds a key at the playhead
-        c1 = P.clips[1]
-        keys = c1.keyframes.get("volume", [])
-        check(len(keys) >= 2 and abs(E.kf_value(c1, "volume", 1.5, 1) - 0.2) < 0.02,
-              f"volume keyframes ({keys})")
-        # trimming the front keeps keys glued to the picture
-        win.seek(st1 + 0.5); before = E.kf_value(c1, "volume", 1.0, 1)
-        win.trim_start()
-        after = E.kf_value(P.clips[1], "volume", 0.5, 1)
-        check(abs(before - after) < 0.02, f"keyframes follow a front trim ({before:.2f} vs {after:.2f})")
-        # --- 2. looks + strength + LUT
-        lut = os.path.join(work, "warm.cube")
-        with open(lut, "w") as fh:
-            fh.write("LUT_3D_SIZE 2\n")
-            for b in (0, 1):
-                for g_ in (0, 1):
-                    for r in (0, 1):
-                        fh.write(f"{min(1, r * 1.0 + 0.1):.3f} {g_ * 0.9:.3f} {b * 0.7:.3f}\n")
-        tl.sel = (-1, 1); win._show_props()
-        for i in range(pp.looks.count()):
-            if pp.looks.item(i).data(Qt.UserRole) == "Teal & orange":
-                pp.looks.setCurrentRow(i)
-        pp.fstrength.setValue(70)
-        P.clips[1].lut_path = lut
-        check(P.clips[1].filter == "Teal & orange" and abs(P.clips[1].filter_strength - 0.7) < 1e-6,
-              "pick a look and its strength")
-        # --- 5. green screen on an overlay
-        green = os.path.join(work, "green.png")
-        gp = QPixmap(320, 180); gp.fill(QColor(0, 255, 0))
-        qp = QPainter(gp); qp.fillRect(110, 40, 100, 100, QColor(220, 40, 40)); qp.end()
-        gp.save(green)
-        ti = win.add_track("video", snapshot=False)
-        win.add_to_track([green], ti, st1, snapshot=False)
-        tl.sel = (ti, 0); win._show_props()
-        check(pp.tab_visible("Look") and not pp.key_box.isHidden(), "green screen for overlays (Look tab)")
-        pp.key_on.setChecked(True)
-        check(P.tracks[ti].clips[0].chroma_key, "turn on the chroma key")
-        # --- 3. ducking: music bed + a voice-over track
-        win.project.music_path = mus
-        ai = win.add_track("audio", snapshot=False)
-        win.add_to_track([mus], ai, 1.0, snapshot=False)
-        win.set_duck(mode="voice", level=E.DUCK_LEVELS["Strong"])
-        g_in = E.duck_gain(P, 1.0 + 0.5)
-        g_out = E.duck_gain(P, 0.2)
-        check(g_in < 0.2 and g_out > 0.99, f"music ducks under the voice-over ({g_out:.2f} -> {g_in:.2f})")
-        check(win.duck_btn.isChecked(), "ducking button shows it's on")
-        # paused graded still (look + LUT on the main clip, key on the overlay)
-        win.pause(); win.seek(st1 + 0.4)
-        state = {"n": 0}
-
-        def wait_still():
-            state["n"] += 1
-            d = win.preview.decks[1]
-            ov = win.preview.extra.get((ti, 0))
-            ok_main = d.still.isVisible()
-            ok_key = ov is not None and ov.still.isVisible()
-            if (ok_main and ok_key) or state["n"] > 60:
-                check(ok_main, "paused preview shows the graded look")
-                check(ok_key, "paused preview shows the keyed overlay")
-                if ok_key:
-                    im = ov.still.pixmap().toImage()
-                    a_edge = QColor.fromRgba(im.pixel(5, 5)).alpha()
-                    a_mid = QColor.fromRgba(im.pixel(im.width() // 2, im.height() // 2)).alpha()
-                    check(a_edge < 40 and a_mid > 200, f"green removed, subject kept (alpha {a_edge}/{a_mid})")
-                export_test()
-                return
-            QTimer.singleShot(250, guarded(wait_still))
-        QTimer.singleShot(300, guarded(wait_still))
-
-    def export_test():
-        # --- 4. presets + GPU export with automatic CPU fallback
-        P = win.project
-        dlg = ExportDialog(P, win, ["NVIDIA (NVENC)"])
-        dlg.preset.setCurrentText("TikTok / Reels / Shorts")
-        fmt, w, h, fps, q = dlg.values()
-        check((w, h) == (1080, 1920) and fmt.startswith("MP4"), "TikTok preset sets 1080×1920")
-        check(dlg.encoder() == "h264_nvenc", "Auto picks the graphics card")
-        dlg.preset.setCurrentText("WhatsApp / small file")
-        check(dlg.values()[1:3] == (1280, 720) and dlg.values()[4] == "Small file", "WhatsApp preset")
-        dlg.deleteLater()
-        proj = copy.deepcopy(P)
-        proj.width, proj.height, proj.fps = 640, 360, 25
-        out = os.path.join(work, "batch3.mp4")
-        # force a GPU encoder that this machine doesn't have: it must fall back to the CPU
-        fake = "h264_nvenc" if "NVIDIA (NVENC)" not in win.gpu_encoders else "h264_amf"
-
-        def done(ok, enc):
-            check(ok and enc == "" and os.path.isfile(out), f"GPU export falls back to CPU (ok={ok}, enc={enc!r})")
-            info = E.probe(out) if ok else None
-            check(info is not None and abs(info.duration - proj.duration) < 0.6,
-                  f"export with keyframes, look, LUT, key, ducking ({info.duration if info else 0:.1f}s)")
-            batch4_test()
-        win.run_export(proj, out, "MP4 (H.264)", "Small file", fake, on_finished=guarded_cb(done))
-
-    def make_speech(path, text):
-        """Synthesize speech with the OS voice (Windows SAPI / espeak-ng). False if unavailable."""
-        import subprocess
-        try:
-            if sys.platform == "win32":
-                ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                      f"$s.Rate = 0; $s.SetOutputToWaveFile('{path}'); $s.Speak('{text}'); $s.Dispose()")
-                subprocess.run(["powershell", "-NoProfile", "-Command", ps], timeout=60,
-                               creationflags=E._NO_WINDOW, capture_output=True)
-            elif shutil.which("espeak-ng"):
-                subprocess.run(["espeak-ng", "-w", path, text], timeout=60, capture_output=True)
-        except Exception as ex:
-            log(f"speech synthesis unavailable: {ex}")
-        return os.path.isfile(path) and os.path.getsize(path) > 10000
-
-    def wait_bg(st, then):
-        if st is None:
-            check(False, "background task started"); return finish()
-        if st.get("handled"):
-            then(); return
-        QTimer.singleShot(200, guarded(lambda: wait_bg(st, then)))
-
-    def batch4_test():
-        """Auto captions, silence / filler removal, audio clean-up, loudness, volume line."""
-        import subprocess
-        P = win.project
-        tl = win.timeline
-        w1, w2 = os.path.join(work, "say1.wav"), os.path.join(work, "say2.wav")
-        have_tts = (make_speech(w1, "Hello everyone. Welcome to my channel.") and
-                    make_speech(w2, "Today we are going to edit a video."))
-        if not have_tts:
-            log("SKIP  no text-to-speech here: using tones instead of speech")
-            for w_, f_ in ((w1, 440), (w2, 660)):
-                subprocess.run([E.find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i",
-                                f"sine=frequency={f_}:duration=2", w_], creationflags=E._NO_WINDOW)
-        talk = os.path.join(work, "talk.mp4")
-        r = subprocess.run([E.find_ffmpeg(), "-v", "error", "-y", "-i", w1, "-i", w2, "-f", "lavfi",
-                            "-i", "color=c=0x334455:s=640x360:r=25", "-filter_complex",
-                            "[0:a]aresample=48000,apad=pad_dur=1.6[a0];[1:a]aresample=48000[a1];"
-                            "[a0][a1]concat=n=2:v=0:a=1[a]", "-map", "2:v", "-map", "[a]", "-shortest",
-                            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", talk],
-                           capture_output=True, creationflags=E._NO_WINDOW)
-        check(r.returncode == 0 and os.path.isfile(talk), "make a talking clip with a pause")
-        P.clips.clear(); P.tracks.clear(); P.markers.clear(); P.music_path = ""; P.duck = "off"
-        win._refresh_all()
-        win.add_to_timeline([talk])
-        dur0 = P.duration
-        st = win.cut_silences([((-1, 0), P.clips[0])], -38.0, 0.6, 0.12, False)
-
-        def after_cut():
-            check(len(P.clips) >= 2 and dur0 - P.duration > 0.9,
-                  f"silence removed ({dur0:.1f}s -> {P.duration:.1f}s, {len(P.clips)} clips)")
-            win.undo()
-            check(len(win.project.clips) == 1, "undo brings the pause back")
-            if have_tts:
-                wait_bg(win.make_captions("Classic (white, outlined)", "en", "base"), after_caps)
-            else:
-                after_caps()
-
-        def after_caps():
-            if have_tts:
-                tr = [t for t in win.project.tracks if t.name == "Captions"]
-                txt = " ".join(c.text for t in tr for c in t.clips).lower()
-                check(tr and len(tr[0].clips) >= 2 and ("channel" in txt or "video" in txt),
-                      f"auto captions ({len(tr[0].clips) if tr else 0}: {txt[:80]!r})")
-                if tr and tr[0].clips:
-                    c0 = tr[0].clips[0]
-                    check(c0.start < 1.5 and c0.kind == "text", f"caption timing ({c0.start:.2f}s)")
-                check("-->" in S.to_srt(win.caption_list()), "captions export as .srt")
-            # audio clean-up
-            c = win.project.clips[0]
-            c.denoise, c.voice_enhance = 0.6, True
-            lp = os.path.join(work, "listen.wav")
-            r2 = subprocess.run(E.listen_command(c, c.in_point, lp, 3.0), capture_output=True,
-                                creationflags=E._NO_WINDOW)
-            check(r2.returncode == 0 and os.path.isfile(lp), "noise reduction + voice enhance render")
-            # loudness normalisation on export
-            proj = copy.deepcopy(win.project)
-            proj.loudness = -14.0
-            mp3 = os.path.join(work, "loud.mp3")
-            args, wd = E.build_export_command(proj, mp3, "MP3 (audio)", "Balanced")
-            r3 = subprocess.run(args, cwd=wd, capture_output=True, creationflags=E._NO_WINDOW)
-            lufs = None
-            if r3.returncode == 0:
-                r4 = subprocess.run([E.find_ffmpeg(), "-hide_banner", "-nostats", "-i", mp3, "-af", "ebur128",
-                                     "-f", "null", "-"], capture_output=True, creationflags=E._NO_WINDOW)
-                import re as _re
-                m_ = _re.findall(r"I:\s*(-?[\d.]+) LUFS", r4.stderr.decode("utf-8", "replace"))
-                lufs = float(m_[-1]) if m_ else None
-            else:
-                log(r3.stderr.decode("utf-8", "replace")[-1500:])
-            check(lufs is not None and abs(lufs + 14) < 2.5, f"export loudness normalised to -14 LUFS ({lufs})")
-            # volume line on the timeline
-            from PySide6.QtTest import QTest
-            from PySide6.QtCore import QPoint
-            tl.zoom_to_fit()
-            tl.sel = (-1, 0); win._show_props(); tl.update(); QApplication.processEvents()
-            g = tl._vol_geom()
-            check(g is not None, "volume line on the selected clip")
-            if g:
-                _ref, r_, c_, top, bot = g
-                c_.volume = 1.0
-                x = int(r_.left() + r_.width() * 0.3); y = int(tl._vol_y(top, bot, 1.0))
-                QTest.mousePress(tl, Qt.LeftButton, Qt.NoModifier, QPoint(x, y))
-                QTest.mouseMove(tl, QPoint(x, int(bot - (bot - top) * 0.25)))
-                QTest.mouseRelease(tl, Qt.LeftButton, Qt.NoModifier, QPoint(x, int(bot - (bot - top) * 0.25)))
-                check(0.3 < c_.volume < 0.7, f"drag the volume line down ({c_.volume:.2f})")
-                y2 = int(tl._vol_y(top, bot, c_.volume))
-                QTest.mouseDClick(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(r_.left() + r_.width() * 0.6), y2))
-                check(E.has_kf(c_, "volume"), "double-click adds a volume point")
-            shot_and_finish()
-        wait_bg(st, after_cut)
-
-    def guarded_cb(fn):
-        def run(*a):
-            try:
-                fn(*a)
-            except Exception:
-                _SELFTEST_FAILURES.append(traceback.format_exc())
-                log("ERROR\n" + traceback.format_exc())
-                finish()
-        return run
-
-    def shot_and_finish():
-        tl = win.timeline
-        shot = os.environ.get("CLIPFORGE_SHOT")
-        if shot:
-            win.showNormal(); win.resize(1600, 940)
-            win.statusBar().clearMessage()
-            tl.sel = (0, 0); win._show_props()
-            for _ in range(5):
-                QApplication.processEvents()
-            tl.zoom_to_fit(); tl.voffset = 0; tl._sync_bar()
-            win.seek(win.project.tracks[0].clips[0].start + 0.4)
-            win.props.show_tab("Look")
-
-            def grab():
-                QApplication.processEvents()
-                win.grab().save(shot)
-                finish()
-            QTimer.singleShot(900, grab)
-            return
-        finish()
-
-    def finish():
-        log("SELFTEST " + ("FAILED: " + "; ".join(f.splitlines()[-1] for f in _SELFTEST_FAILURES)
-                           if _SELFTEST_FAILURES else "PASSED"))
-        win.dirty = False
-        app.exit(1 if _SELFTEST_FAILURES else 0)
-
-    def guarded(fn):
-        def run():
-            try:
-                fn()
-            except Exception:
-                _SELFTEST_FAILURES.append(traceback.format_exc())
-                log("ERROR\n" + traceback.format_exc())
-                finish()
-        return run
-
-    step2 = guarded(step2)
-    scrub_a = guarded(scrub_a)
-    scrub_b = guarded(scrub_b)
-    after_transition_play = guarded(after_transition_play)
-    tools_test = guarded(tools_test)
-    QTimer.singleShot(500, guarded(step1))
-    QTimer.singleShot(480000, lambda: (_SELFTEST_FAILURES.append("timeout"), finish()))
-
-
 def main():
     global THUMBS, STRIPS
     selftest = "--selftest" in sys.argv
@@ -6721,9 +6794,12 @@ def main():
     win = MainWindow()
     win.show()
     if selftest:
-        run_selftest(app, win)
+        import selftest
+        selftest.run_selftest(app, win, sys.modules[__name__])
         return app.exec()
     QTimer.singleShot(400, win.offer_restore)
+    QTimer.singleShot(700, win.show_welcome)
+    QTimer.singleShot(6000, win.check_updates)
     args = [a for a in sys.argv[1:] if os.path.exists(a)]
     if args:
         if args[0].lower().endswith(".cfproj"):
