@@ -166,6 +166,18 @@ def make_icon(name: str, color: str = "#dfe3ea") -> QIcon:
     elif name == "music":
         p.drawLine(24, 46, 24, 12); p.drawLine(24, 12, 50, 6); p.drawLine(50, 6, 50, 40)
         p.setBrush(col); p.drawEllipse(QPointF(17, 46), 8, 6); p.drawEllipse(QPointF(43, 40), 8, 6)
+    elif name == "more":
+        p.setBrush(col)
+        for x in (16, 32, 48):
+            p.drawEllipse(QPointF(x, 32), 4.5, 4.5)
+    elif name == "gear":
+        p.drawEllipse(QPointF(32, 32), 9, 9)
+        import math
+        for k in range(8):
+            a = k * math.pi / 4
+            p.drawLine(QPointF(32 + 15 * math.cos(a), 32 + 15 * math.sin(a)),
+                       QPointF(32 + 22 * math.cos(a), 32 + 22 * math.sin(a)))
+        p.drawEllipse(QPointF(32, 32), 16, 16)
     elif name == "cc":
         p.drawRoundedRect(QRectF(6, 14, 52, 36), 7, 7)
         f = QFont("Arial"); f.setBold(True); f.setPixelSize(20); p.setFont(f)
@@ -2407,22 +2419,43 @@ class Preview(QGraphicsView):
 
 
 # =========================================================================== properties
-class PropertiesPanel(QScrollArea):
+class PropertiesPanel(QWidget):
+    """Settings of the selected clip, in tabs: Edit / Audio / Look / Motion / Text."""
     changed = Signal()
     aboutToChange = Signal()
+    TABS = ("Edit", "Audio", "Look", "Motion", "Text")
 
     def __init__(self):
         super().__init__()
-        self.setWidgetResizable(True)
+        self.setMinimumWidth(330)
         self.clip: E.Clip | None = None
         self.where = "main"
         self._loading = False
-        body = QWidget(); self.setWidget(body)
-        lay = QVBoxLayout(body); lay.setContentsMargins(8, 8, 8, 8)
+        outer = QVBoxLayout(self); outer.setContentsMargins(4, 4, 0, 0); outer.setSpacing(6)
         self.title = QLabel("No clip selected")
-        self.title.setStyleSheet("font-weight:600; font-size:16px;")
+        self.title.setStyleSheet("font-weight:600; font-size:16px; padding:4px 6px;")
         self.title.setWordWrap(True)
-        lay.addWidget(self.title)
+        outer.addWidget(self.title)
+        self.hint = QLabel("Click a clip on the timeline to edit it.")
+        self.hint.setWordWrap(True)
+        self.hint.setStyleSheet("color:#8a93a6; padding:0 6px;")
+        outer.addWidget(self.hint)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.setStyleSheet("QTabBar::tab { padding: 6px 10px; min-width: 0; }")
+        outer.addWidget(self.tabs, 1)
+        self.pages = {}
+        for name in self.TABS:
+            sa = QScrollArea(); sa.setWidgetResizable(True); sa.setFrameShape(QFrame.NoFrame)
+            sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            w = QWidget(); vl = QVBoxLayout(w); vl.setContentsMargins(6, 8, 6, 8); vl.setSpacing(10)
+            sa.setWidget(w)
+            self.tabs.addTab(sa, name)
+            self.pages[name] = vl
+        self._want_tab = "Edit"
+        self.tabs.currentChanged.connect(self._tab_changed)
+        lay = QVBoxLayout()           # groups are built here, then moved into their tabs
 
         def dspin(lo, hi, step, dec=2, suffix=""):
             s = QDoubleSpinBox(); s.setRange(lo, hi); s.setSingleStep(step); s.setDecimals(dec)
@@ -2449,6 +2482,7 @@ class PropertiesPanel(QScrollArea):
             return w
 
         g = QGroupBox("Timing"); f = QFormLayout(g)
+        self.timing_box = g
         self.timing_form = f
         self.start_s = dspin(0, 36000, 0.1, 2, " s"); f.addRow("Starts at", self.start_s)
         self.start_s.setToolTip("Where this clip begins on the timeline")
@@ -2456,6 +2490,11 @@ class PropertiesPanel(QScrollArea):
         self.out_s = dspin(0, 36000, 0.1, 2, " s"); f.addRow("End (out)", self.out_s)
         self.speed = dspin(0.1, 16, 0.25, 2, "×"); f.addRow("Speed", self.speed)
         self.len_lbl = QLabel("-"); f.addRow("Duration", self.len_lbl)
+        self.exact_b = QToolButton(); self.exact_b.setText("▸  Exact in / out points")
+        self.exact_b.setCheckable(True); self.exact_b.setAutoRaise(True)
+        self.exact_b.setStyleSheet("color:#8a93a6;")
+        self.exact_b.toggled.connect(self._show_exact)
+        f.addRow(self.exact_b)
         lay.addWidget(g)
 
         g = QGroupBox("Audio"); f = QFormLayout(g)
@@ -2471,17 +2510,18 @@ class PropertiesPanel(QScrollArea):
         row = QHBoxLayout(); row.setContentsMargins(0, 0, 0, 0); row.addWidget(self.denoise); row.addWidget(self.denoise_lbl)
         w = QWidget(); w.setLayout(row)
         f.addRow("Noise reduction", w)
-        self.enhance = QCheckBox("Enhance voice (clearer, more even)")
+        self.enhance = QCheckBox("Enhance voice")
         self.enhance.setToolTip("Cuts low rumble, evens out loud and quiet words, adds clarity")
         f.addRow("", self.enhance)
-        self.listen_b = QPushButton("▶  Listen to the result (8 s)")
+        self.listen_b = QPushButton("▶  Listen")
         self.listen_b.setToolTip("Plays 8 seconds from the playhead with the clean-up applied")
         self.listen_b.clicked.connect(lambda: self.window().listen_clean())
         f.addRow("", self.listen_b)
         lay.addWidget(g)
         self.audio_box = g
 
-        g = QGroupBox("Transitions"); f = QFormLayout(g)
+        g = QGroupBox("Fade"); f = QFormLayout(g)
+        self.fade_box = g
         self.fin = dspin(0, 30, 0.25, 2, " s"); f.addRow("Fade in", self.fin)
         self.fout = dspin(0, 30, 0.25, 2, " s"); f.addRow("Fade out", self.fout)
         lay.addWidget(g)
@@ -2537,7 +2577,7 @@ class PropertiesPanel(QScrollArea):
         self.looks.setMovement(QListView.Static)
         self.looks.setResizeMode(QListView.Adjust)
         self.looks.setWrapping(True)
-        self.looks.setFixedHeight(160)
+        self.looks.setFixedHeight(236)
         self.looks.setSpacing(2)
         for name in E.FILTERS:
             it = QListWidgetItem(name); it.setData(Qt.UserRole, name)
@@ -2564,7 +2604,7 @@ class PropertiesPanel(QScrollArea):
 
         g = QGroupBox("Green screen"); f = QFormLayout(g)
         self.key_box = g
-        self.key_on = QCheckBox("Remove background colour (chroma key)")
+        self.key_on = QCheckBox("Remove background colour")
         self.key_on.setToolTip("Makes one colour transparent so the track below shows through")
         f.addRow(self.key_on)
         kr = QWidget(); kh = QHBoxLayout(kr); kh.setContentsMargins(0, 0, 0, 0); kh.setSpacing(4)
@@ -2582,12 +2622,16 @@ class PropertiesPanel(QScrollArea):
         f.addRow("Smoothness", self.key_blend)
         lay.addWidget(g)
 
-        g = QGroupBox("Color && transform"); f = QFormLayout(g)
+        g = QGroupBox("Adjust colour"); f = QFormLayout(g)
         self.color_box = g
         self.bright = dspin(-1, 1, 0.05); f.addRow("Brightness", self.bright)
         self.contrast = dspin(0, 3, 0.05); f.addRow("Contrast", self.contrast)
         self.sat = dspin(0, 3, 0.05); f.addRow("Saturation", self.sat)
         self.gray = QCheckBox("Black && white"); f.addRow("", self.gray)
+        lay.addWidget(g)
+
+        g = QGroupBox("Rotate && crop"); f = QFormLayout(g)
+        self.transform_box = g
         self.rot = QComboBox(); self.rot.addItems(["0°", "90°", "180°", "270°"]); f.addRow("Rotate", self.rot)
         self.flip = QCheckBox("Mirror horizontally"); f.addRow("", self.flip)
         crow = QWidget(); ch = QHBoxLayout(crow); ch.setContentsMargins(0, 0, 0, 0)
@@ -2615,7 +2659,22 @@ class PropertiesPanel(QScrollArea):
         self.tcolor = QPushButton(); self.tcolor.clicked.connect(self._pick_color); f.addRow("Color", self.tcolor)
         self.tbox = QCheckBox("Background box"); f.addRow("", self.tbox)
         lay.addWidget(g)
-        lay.addStretch(1)
+        # ---- distribute the groups over the tabs
+        self.trans_box.setTitle("Transition to the next clip")
+        placement = {
+            "Edit": [self.timing_box, self.fade_box, self.trans_box, self.transform_box],
+            "Audio": [self.audio_box],
+            "Look": [self.look_box, self.color_box, self.key_box],
+            "Motion": [self.pip_box, self.zoom_box],
+            "Text": [self.title_box],
+        }
+        for tab, groups in placement.items():
+            for g in groups:
+                self.pages[tab].addWidget(g)
+            self.pages[tab].addStretch(1)
+        self.audio_box.setTitle("")
+        self.look_box.setTitle("")
+        self.title_box.setTitle("")
 
         for s in (self.in_s, self.out_s, self.speed, self.fin, self.fout, self.bright, self.contrast, self.sat,
                   self.start_s, self.pip_x, self.pip_y, self.pip_s, self.opac):
@@ -2675,10 +2734,48 @@ class PropertiesPanel(QScrollArea):
         self._last_snap = 0
         self._commit()
 
+    def _tab_changed(self, i):
+        if not self._loading and 0 <= i < len(self.TABS):
+            self._want_tab = self.TABS[i]
+
+    def tab_visible(self, name) -> bool:
+        return self.tabs.isTabVisible(self.TABS.index(name))
+
+    def show_tab(self, name):
+        self.tabs.setCurrentIndex(self.TABS.index(name))
+
+    def _show_exact(self, on):
+        self.exact_b.setText(("▾" if on else "▸") + "  Exact in / out points")
+        is_text = self.where == "text"
+        self.timing_form.setRowVisible(self.in_s, on and not is_text)
+        self.timing_form.setRowVisible(self.out_s, on or is_text)
+
     def set_clip(self, clip: E.Clip | None, where: str = "main"):
+        prev_where = self.where
         self.clip = clip
         self.where = where
         is_text = where == "text"
+        kind = clip.kind if clip is not None else ""
+        visible = {
+            "Edit": True,
+            "Audio": where in ("main", "overlay", "audio") and kind not in ("image", "text"),
+            "Look": where in ("main", "overlay") and kind in ("video", "image"),
+            "Motion": where in ("main", "overlay", "text") and kind != "audio",
+            "Text": where != "audio",
+        }
+        self._loading = True
+        for i, name in enumerate(self.TABS):
+            self.tabs.setTabVisible(i, visible[name])
+        self.tabs.setTabText(self.TABS.index("Text"), "Text" if is_text else "Caption")
+        want = "Text" if is_text and prev_where != "text" else self._want_tab
+        if not visible.get(want):
+            want = "Text" if is_text else "Edit"
+        self.tabs.setCurrentIndex(self.TABS.index(want))
+        self._loading = False
+        self.tabs.setVisible(clip is not None)
+        self.hint.setVisible(clip is None)
+        self.transform_box.setVisible(where in ("main", "overlay") and kind in ("video", "image"))
+        self.fade_box.setVisible(True)
         self.pip_box.setVisible(where in ("overlay", "text"))
         self.pip_form.setRowVisible(self._pip_s_row, not is_text)
         self.pip_form.setRowVisible(self.pip_presets, not is_text)
@@ -2694,15 +2791,16 @@ class PropertiesPanel(QScrollArea):
         for w in self.text_only:
             self.title_form.setRowVisible(w, is_text)
         self.timing_form.setRowVisible(self.start_s, where != "main")
-        self.timing_form.setRowVisible(self.in_s, not is_text)
-        self.timing_form.setRowVisible(self.speed, not is_text)
+        self.timing_form.setRowVisible(self.speed, not is_text and kind != "image")
+        self.timing_form.setRowVisible(self.exact_b, not is_text)
+        self._show_exact(self.exact_b.isChecked())
         lbl = self.timing_form.labelForField(self.out_s)
         if lbl is not None:
             lbl.setText("Length" if is_text else "End (out)")
-        self.widget().setEnabled(clip is not None)
+        self.tabs.setEnabled(clip is not None)
         self._loading = True
         if clip is None:
-            self.title.setText("No clip selected — click a clip on the timeline to edit it")
+            self.title.setText("No clip selected")
             clip = E.Clip(path="")          # show neutral default values, not widget minimums
         else:
             self.title.setText(clip.name)
@@ -2746,7 +2844,7 @@ class PropertiesPanel(QScrollArea):
         self.fstrength.setValue(int(round(clip.filter_strength * 100)))
         self.fstrength_lbl.setText(f"{self.fstrength.value()}%")
         self.lut_lbl.setText(os.path.basename(clip.lut_path) if clip.lut_path else "No LUT")
-        self.lut_clear.setEnabled(bool(clip.lut_path))
+        self.lut_clear.setVisible(bool(clip.lut_path))
         self.key_on.setChecked(clip.chroma_key)
         self._style_key_color(clip.key_color)
         self.key_sim.setValue(int(round(clip.key_similarity * 100)))
@@ -3570,8 +3668,7 @@ class MainWindow(QMainWindow):
         # media panel
         left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0)
         hdr = QHBoxLayout()
-        lbl = QLabel("MEDIA"); lbl.setStyleSheet("font-weight:700; color:#8a93a6; letter-spacing:1px;")
-        hdr.addWidget(lbl); hdr.addStretch(1)
+        hdr.addStretch(1)
         self.bin = MediaBin()
         for mode, icon, tip in ((False, "grid", "Show as cards"), (True, "list", "Show as a list")):
             vb = QToolButton(); vb.setIcon(make_icon(icon)); vb.setToolTip(tip); vb.setAutoRaise(True)
@@ -3638,8 +3735,31 @@ class MainWindow(QMainWindow):
         self.bg_combo = QComboBox(); self.bg_combo.addItems(["Black", "Blur"])
         self.bg_combo.setToolTip("What fills the empty bars when a video doesn't match the canvas shape")
         self.bg_combo.currentTextChanged.connect(self._bg_changed)
-        right = QHBoxLayout(); right.addStretch(1); right.addWidget(QLabel("Canvas")); right.addWidget(self.canvas_combo)
-        right.addWidget(QLabel("Bars")); right.addWidget(self.bg_combo)
+        self.canvas_combo.setVisible(False); self.bg_combo.setVisible(False)
+        self.canvas_btn = QToolButton()
+        self.canvas_btn.setToolTip("Video shape (16:9, vertical 9:16, square…) and what fills empty bars")
+        self.canvas_btn.setPopupMode(QToolButton.InstantPopup)
+        self.canvas_btn.setStyleSheet("QToolButton { padding:6px 12px; border:1px solid #3a3e48; border-radius:6px; }"
+                                      "QToolButton:hover { background:#353944; } QToolButton::menu-indicator { image: none; width: 0; }")
+        cm = QMenu(self.canvas_btn)
+        cm.addSection("Video shape")
+        from PySide6.QtGui import QActionGroup
+        cg = QActionGroup(cm)
+        self.canvas_actions = {}
+        for key in RESOLUTIONS:
+            a = cm.addAction(key); a.setCheckable(True); cg.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self.canvas_combo.setCurrentText(k))
+            self.canvas_actions[key] = a
+        cm.addSection("Empty bars")
+        bg_g = QActionGroup(cm)
+        self.bg_actions = {}
+        for key, label in (("Black", "Black"), ("Blur", "Blurred copy of the video")):
+            a = cm.addAction(label); a.setCheckable(True); bg_g.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self.bg_combo.setCurrentText(k))
+            self.bg_actions[key] = a
+        self.canvas_btn.setMenu(cm)
+        right = QHBoxLayout(); right.addStretch(1); right.addWidget(self.canvas_combo); right.addWidget(self.bg_combo)
+        right.addWidget(self.canvas_btn)
         # three equal-stretch columns keep the play buttons exactly centred under the video
         row = QHBoxLayout()
         lw = QWidget(); ll2 = QHBoxLayout(lw); ll2.setContentsMargins(0, 0, 0, 0)
@@ -3666,9 +3786,13 @@ class MainWindow(QMainWindow):
         bar = QHBoxLayout(); bar.setSpacing(2)
         self.toolbar_buttons = {}
 
-        def tbtn(name, tip, slot=None, checkable=False, checked=False):
+        def tbtn(name, tip, slot=None, checkable=False, checked=False, text=None):
             b = QToolButton(); b.setIcon(make_icon(name)); b.setToolTip(tip)
-            b.setIconSize(QSizeF(22, 22).toSize()); b.setFixedSize(40, 36); b.setAutoRaise(True)
+            b.setIconSize(QSizeF(22, 22).toSize()); b.setAutoRaise(True)
+            if text:
+                b.setText(text); b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon); b.setFixedHeight(36)
+            else:
+                b.setFixedSize(40, 36)
             b.setCheckable(checkable); b.setChecked(checked)
             if slot:
                 (b.toggled if checkable else b.clicked).connect(slot)
@@ -3678,89 +3802,113 @@ class MainWindow(QMainWindow):
 
         def sep():
             line = QFrame(); line.setFrameShape(QFrame.VLine); line.setStyleSheet("color:#3a3e48;")
-            line.setFixedHeight(24); bar.addSpacing(4); bar.addWidget(line); bar.addSpacing(4)
+            line.setFixedHeight(24); bar.addSpacing(6); bar.addWidget(line); bar.addSpacing(6)
 
-        add = tbtn("add", "Add: import media, tracks, music")
-        add_menu = QMenu(add)
-        add_menu.addAction(make_icon("import"), "Import media…  (Ctrl+I)", self.import_dialog)
-        add_menu.addSeparator()
-        add_menu.addAction("Add video track  (overlay / picture-in-picture)", lambda: self.add_track("video"))
-        add_menu.addAction("Add audio track  (voice-over / sound effects)", lambda: self.add_track("audio"))
-        add_menu.addSeparator()
-        add_menu.addAction(make_icon("music"), "Set background music…", self.choose_music)
-        add_menu.addAction("Remove background music", self.remove_music)
-        add.setMenu(add_menu); add.setPopupMode(QToolButton.InstantPopup)
-        add.setFixedSize(48, 36)
-        add_menu.insertAction(add_menu.actions()[1], QAction(make_icon("title"), "Add text  (Ctrl+T)", self,
-                                                             triggered=self.add_text))
-        tbtn("title", "Add text at the playhead (Ctrl+T)", self.add_text)
-        self.tool_btn = tbtn("select", "Tool: Select (V) / Split blade (B)")
-        tool_menu = QMenu(self.tool_btn)
-        tool_menu.addAction(make_icon("select"), "Select  (V)", lambda: self.set_tool("select"))
-        tool_menu.addAction(make_icon("blade"), "Split / blade — click a clip to cut it  (B)", lambda: self.set_tool("blade"))
-        self.tool_btn.setMenu(tool_menu); self.tool_btn.setPopupMode(QToolButton.InstantPopup)
-        self.tool_btn.setFixedSize(48, 36)
+        def check_action(menu, text, slot, checked):
+            a = QAction(text, self); a.setCheckable(True); a.setChecked(checked)
+            a.toggled.connect(slot); menu.addAction(a)
+            return a
+        from PySide6.QtGui import QActionGroup
+
+        # --- create: the four things people do most
+        media = tbtn("add", "Import videos, photos and audio (Ctrl+I) — arrow for tracks and music",
+                     self.import_dialog, text="Media")
+        mm = QMenu(media)
+        mm.addAction(make_icon("import"), "Import media…  (Ctrl+I)", self.import_dialog)
+        mm.addSeparator()
+        mm.addAction("Add video track  (overlay / picture-in-picture)", lambda: self.add_track("video"))
+        mm.addAction("Add audio track  (voice-over / sound effects)", lambda: self.add_track("audio"))
+        media.setMenu(mm); media.setPopupMode(QToolButton.MenuButtonPopup)
+        tbtn("title", "Add text at the playhead (Ctrl+T)", self.add_text, text="Text")
+        tbtn("cc", "Auto captions: turn the speech into subtitles (works offline)", self.auto_captions, text="Captions")
+        tbtn("mic", "Record a voice-over from your microphone (Ctrl+R)", self.record_voice, text="Record")
         sep()
+        # --- edit
         tbtn("undo", "Undo (Ctrl+Z)", self.undo)
         tbtn("redo", "Redo (Ctrl+Y)", self.redo)
-        sep()
-        tbtn("split", "Split at playhead (S)", self.split)
-        tbtn("del_left", "Delete left — remove the part of the clip before the playhead (Q)", self.trim_start)
-        tbtn("del_right", "Delete right — remove the part of the clip after the playhead (W)", self.trim_end)
-        tbtn("delete", "Delete clip (Del)", self.delete_clip)
-        sep()
-        tbtn("marker", "Add / remove marker at playhead (M)", self.toggle_marker)
-        tbtn("crop", "Crop the selected clip (C)", self.crop_clip)
-        tbtn("mirror", "Mirror the selected clip", self.mirror_clip)
+        tbtn("split", "Split at the playhead (S)", self.split)
+        tbtn("delete", "Delete the selected clip (Del)", self.delete_clip)
+        more = tbtn("more", "More editing tools")
+        om = QMenu(more)
+        om.addAction(make_icon("del_left"), "Delete left of the playhead  (Q)", self.trim_start)
+        om.addAction(make_icon("del_right"), "Delete right of the playhead  (W)", self.trim_end)
+        om.addSeparator()
+        om.addAction(make_icon("silence"), "Remove silences && filler words…  (Ctrl+Shift+X)", self.remove_silences)
+        om.addAction(make_icon("crop"), "Crop…  (C)", self.crop_clip)
+        om.addAction(make_icon("mirror"), "Mirror", self.mirror_clip)
+        om.addAction("Freeze frame  (Shift+F)", self.freeze_frame)
+        om.addAction("Reverse  (Ctrl+Shift+R)", self.reverse_clip)
+        om.addAction("Detach audio  (Ctrl+Shift+D)", self.detach_audio)
+        om.addSeparator()
+        om.addAction(make_icon("marker"), "Add / remove marker  (M)", self.toggle_marker)
+        om.addSeparator()
+        tg = QActionGroup(om)
+        self.tool_actions = {}
+        for key, icon, label in (("select", "select", "Select tool  (V)"),
+                                 ("blade", "blade", "Split tool — click clips to cut them  (B)")):
+            a = om.addAction(make_icon(icon), label); a.setCheckable(True); tg.addAction(a)
+            a.setChecked(key == "select")
+            a.triggered.connect(lambda _=False, k=key: self.set_tool(k))
+            self.tool_actions[key] = a
+        more.setMenu(om); more.setPopupMode(QToolButton.InstantPopup)
+        self.tool_chip = QPushButton("✂  Split tool on  ✕")
+        self.tool_chip.setToolTip("Click to go back to the select tool (V)")
+        self.tool_chip.setStyleSheet("background:#5a3a12; color:#ffcf8a; border-radius:12px; padding:4px 10px;")
+        self.tool_chip.clicked.connect(lambda: self.set_tool("select"))
+        self.tool_chip.setVisible(False)
+        bar.addSpacing(6); bar.addWidget(self.tool_chip)
         bar.addStretch(1)
-        tbtn("mic", "Record voice-over (Ctrl+R)", self.record_voice)
-        tbtn("cc", "Auto captions: turn speech into subtitles (works offline)", self.auto_captions)
-        tbtn("silence", "Remove silences and filler words (um, uh) from the selected clip(s)", self.remove_silences)
-        sep()
-        self.magnet_btn = tbtn("magnet", "Magnetic main track: clips stay joined. Turn off to leave gaps",
-                               self.set_magnet, checkable=True, checked=True)
-        self.snap_btn = tbtn("snap", "Auto snapping (N)", self.set_snap, checkable=True, checked=True)
-        self.link_btn = tbtn("link", "Linkage: clips on other tracks move with the main clip under them",
-                             self.set_linkage, checkable=True, checked=True)
-        self.hover_btn = tbtn("hover", "Preview on hover: the preview follows the mouse over the timeline",
-                              self.set_hover, checkable=True, checked=False)
-        sep()
-        lbl = QLabel(); lbl.setPixmap(make_icon("music").pixmap(18, 18)); lbl.setToolTip("Background music volume")
-        bar.addWidget(lbl)
-        self.music_vol = QSlider(Qt.Horizontal); self.music_vol.setRange(0, 150); self.music_vol.setFixedWidth(80)
+
+        # --- music & ducking
+        music = tbtn("music", "Background music, its volume and auto-ducking", text="Music")
+        self.music_menu = QMenu(music)
+        self.music_menu.addAction("Set background music…", self.choose_music)
+        self.music_menu.addAction("Remove background music", self.remove_music)
+        self.music_menu.addSeparator()
+        vw = QWidget(); vh = QHBoxLayout(vw); vh.setContentsMargins(12, 4, 12, 4)
+        vh.addWidget(QLabel("Volume"))
+        self.music_vol = QSlider(Qt.Horizontal); self.music_vol.setRange(0, 150); self.music_vol.setFixedWidth(150)
         self.music_vol.setToolTip("Background music volume")
         self.music_vol.valueChanged.connect(self._music_vol)
-        bar.addWidget(self.music_vol)
-        duck = tbtn("duck", "Auto-ducking: music gets quieter while someone speaks", checkable=True)
-        self.duck_btn = duck
-        duck.setPopupMode(QToolButton.MenuButtonPopup)
-        duck.setFixedSize(52, 36)
-        dm = QMenu(duck)
-        self.duck_actions = {}
-        from PySide6.QtGui import QActionGroup
+        vh.addWidget(self.music_vol)
+        wa = QWidgetAction(self.music_menu); wa.setDefaultWidget(vw); self.music_menu.addAction(wa)
+        self.music_menu.addSeparator()
+        self.duck_btn = QAction("Lower the music while people talk (auto-ducking)", self)
+        self.duck_btn.setCheckable(True)
+        self.duck_btn.triggered.connect(lambda on: self.set_duck(mode=("voice" if on else "off")))
+        self.music_menu.addAction(self.duck_btn)
+        dm = self.music_menu.addMenu("Duck under")
         g1 = QActionGroup(dm)
-        for key, label in (("off", "Off"), ("voice", "Under voice-overs / audio tracks"),
-                           ("all", "Under all clip sound")):
+        self.duck_actions = {}
+        for key, label in (("off", "Nothing (off)"), ("voice", "Voice-overs and audio tracks"),
+                           ("all", "All clip sound")):
             a = dm.addAction(label); a.setCheckable(True); g1.addAction(a)
             a.triggered.connect(lambda _=False, k=key: self.set_duck(mode=k))
             self.duck_actions[key] = a
-        dm.addSeparator()
-        g2 = QActionGroup(dm)
+        lm = self.music_menu.addMenu("How much quieter")
+        g2 = QActionGroup(lm)
         self.duck_level_actions = {}
         for label, lvl in E.DUCK_LEVELS.items():
-            a = dm.addAction(f"{label} ({int(lvl * 100)}% volume)"); a.setCheckable(True); g2.addAction(a)
+            a = lm.addAction(f"{label}  ({int(lvl * 100)}% volume)"); a.setCheckable(True); g2.addAction(a)
             a.triggered.connect(lambda _=False, v=lvl: self.set_duck(level=v))
             self.duck_level_actions[lvl] = a
-        duck.setMenu(dm)
-        duck.clicked.connect(lambda on: self.set_duck(mode=("voice" if on else "off")))
+        music.setMenu(self.music_menu); music.setPopupMode(QToolButton.InstantPopup)
         sep()
+
+        # --- timeline view & behaviour
+        opts = tbtn("gear", "Timeline options: magnet, snapping, linkage, hover preview")
+        tm = QMenu(opts)
+        self.magnet_btn = check_action(tm, "Magnetic main track — clips stay joined, no gaps", self.set_magnet, True)
+        self.snap_btn = check_action(tm, "Snapping  (N)", self.set_snap, True)
+        self.link_btn = check_action(tm, "Linkage — overlays and audio move with the clip under them",
+                                     self.set_linkage, True)
+        self.hover_btn = check_action(tm, "Preview on hover — the preview follows the mouse", self.set_hover, False)
+        opts.setMenu(tm); opts.setPopupMode(QToolButton.InstantPopup)
         tbtn("fit", "Zoom to fit (Ctrl+0)", lambda: self.timeline.zoom_to_fit())
-        tbtn("zoom_out", "Zoom out (Ctrl+−)", lambda: self.timeline.zoom(1 / 1.5))
         self.zoom_slider = QSlider(Qt.Horizontal); self.zoom_slider.setRange(0, 1000); self.zoom_slider.setFixedWidth(120)
-        self.zoom_slider.setToolTip("Timeline zoom")
+        self.zoom_slider.setToolTip("Timeline zoom (Ctrl + mouse wheel)")
         self.zoom_slider.valueChanged.connect(self._zoom_slider_moved)
         bar.addWidget(self.zoom_slider)
-        tbtn("zoom_in", "Zoom in (Ctrl+=)", lambda: self.timeline.zoom(1.5))
         bar.addSpacing(10)
         self.export_btn = QPushButton("⇪  Export")
         self.export_btn.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; font-size:15px; padding:8px 26px;")
@@ -3924,6 +4072,7 @@ class MainWindow(QMainWindow):
         self.bg_combo.blockSignals(True)
         self.bg_combo.setCurrentText("Blur" if self.project.bg_fill == "blur" else "Black")
         self.bg_combo.blockSignals(False)
+        self._sync_canvas_btn()
         self.music_vol.blockSignals(True)
         self.music_vol.setValue(int(self.project.music_volume * 100))
         self.music_vol.blockSignals(False)
@@ -3939,6 +4088,19 @@ class MainWindow(QMainWindow):
         self.reload_preview()
         self._update_time()
         self._update_title()
+
+    def _sync_canvas_btn(self):
+        from math import gcd
+        W, H = self.project.width, self.project.height
+        g = gcd(W, H) or 1
+        ratio = {(16, 9): "16:9", (9, 16): "9:16", (1, 1): "1:1", (4, 5): "4:5", (427, 240): "16:9"}.get(
+            (W // g, H // g), f"{W}×{H}")
+        self.canvas_btn.setText(f"{ratio}  ·  {min(W, H)}p" + ("  ·  blur" if self.project.bg_fill == "blur" else "") + "  ▾")
+        key = next((k for k, v in RESOLUTIONS.items() if v == (W, H)), None)
+        for k, a in self.canvas_actions.items():
+            a.setChecked(k == key)
+        for k, a in self.bg_actions.items():
+            a.setChecked((k == "Blur") == (self.project.bg_fill == "blur"))
 
     def _clip_edited(self):
         self._link_apply()
@@ -3977,6 +4139,7 @@ class MainWindow(QMainWindow):
             self.project.width, self.project.height = w, h
             self.preview.set_canvas(w, h)
             self.reload_preview()
+        self._sync_canvas_btn()
 
     # ---------------------------------------------------------------- media
     def import_dialog(self):
@@ -4502,6 +4665,7 @@ class MainWindow(QMainWindow):
             self.snapshot()
             self.project.bg_fill = val
             self.reload_preview()
+        self._sync_canvas_btn()
 
     # ---------------------------------------------------------------- toolbar features
     def _used_paths(self):
@@ -4832,7 +4996,9 @@ class MainWindow(QMainWindow):
 
     def set_tool(self, tool):
         self.timeline.tool = tool
-        self.tool_btn.setIcon(make_icon(tool))
+        if tool in self.tool_actions:
+            self.tool_actions[tool].setChecked(True)
+        self.tool_chip.setVisible(tool == "blade")
         self.timeline.update()
         self.statusBar().showMessage("Split tool: click any clip to cut it there (V = back to select)"
                                      if tool == "blade" else "Select tool", 3000)
@@ -6251,7 +6417,7 @@ def run_selftest(app, win) -> None:
         win.add_to_timeline([img, vid])
         # --- 1. keyframes: Ken Burns on the photo (main track)
         tl.sel = (-1, 0); win.seek(0.0); win._show_props()
-        check(pp.zoom_box.isVisible() or not pp.isVisible(), "zoom & pan group for main clips")
+        check(pp.tab_visible("Motion") and not pp.zoom_box.isHidden(), "zoom & pan for main clips (Motion tab)")
         pp._ken_burns()
         c0 = P.clips[0]
         check(E.has_kf(c0, "scale") and c0.keyframes["scale"][-1][1] > 1.1, "Ken Burns adds zoom keyframes")
@@ -6301,7 +6467,7 @@ def run_selftest(app, win) -> None:
         ti = win.add_track("video", snapshot=False)
         win.add_to_track([green], ti, st1, snapshot=False)
         tl.sel = (ti, 0); win._show_props()
-        check(pp.key_box.isVisible() or not pp.isVisible(), "green screen group for overlays")
+        check(pp.tab_visible("Look") and not pp.key_box.isHidden(), "green screen for overlays (Look tab)")
         pp.key_on.setChecked(True)
         check(P.tracks[ti].clips[0].chroma_key, "turn on the chroma key")
         # --- 3. ducking: music bed + a voice-over track
@@ -6495,7 +6661,7 @@ def run_selftest(app, win) -> None:
                 QApplication.processEvents()
             tl.zoom_to_fit(); tl.voffset = 0; tl._sync_bar()
             win.seek(win.project.tracks[0].clips[0].start + 0.4)
-            win.props.ensureWidgetVisible(win.props.key_box, 0, 0)
+            win.props.show_tab("Look")
 
             def grab():
                 QApplication.processEvents()

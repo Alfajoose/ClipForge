@@ -15,9 +15,12 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Titles/captions** with size, color, position and background box (live in the preview)
 - **Background music** track with volume control and automatic fade-out
 - **Canvas presets**: 1080p, 720p, 4K, vertical 9:16 (TikTok/Reels/Shorts), square, 4:5
-- **Editing toolbar** above the timeline: Add (import, tracks, music), Select / Split-blade tool,
-  undo / redo, split, delete left / delete right of the playhead, delete, markers, crop, mirror,
-  voice-over recording, magnetic main track, auto-snap, linkage, hover preview, and zoom (fit / − / slider / +)
+- **Simple toolbar** above the timeline: **Media**, **Text**, **Captions**, **Record**, then undo / redo, split, delete.
+  **⋯ More** holds delete left / right, remove silences, crop, mirror, freeze, reverse, detach audio, markers and the
+  split tool. **Music** holds the music bed, its volume and auto-ducking; **⚙** holds magnet, snapping, linkage and hover preview
+- **Clip settings in tabs**: Edit (speed, fades, transition, rotate & crop), Audio, Look (looks, LUTs, colour, green screen),
+  Motion (position, size, zoom & pan, keyframes) and Text / Caption — only the tabs that apply to the clip are shown
+- **Video shape** button under the preview: 16:9, 9:16, 1:1, 4:5… and black or blurred bars
 - **Text clips** on their own track (Ctrl+T or the T button): font, bold, outline, drop shadow, box,
   position, and Fade / Slide up / Pop / Typewriter animations
 - **Blurred bars**: set *Bars → Blur* under the preview to fill empty space (e.g. landscape video in 9:16)
