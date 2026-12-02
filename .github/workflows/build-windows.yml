@@ -58,9 +58,12 @@ jobs:
 
       - name: Test the installer (silent install + uninstall)
         shell: pwsh
+        timeout-minutes: 10
         run: |
           $setup = Get-ChildItem Output/ClipForge-Setup-*.exe | Select-Object -First 1
-          $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -PassThru -Wait
+          # wait for the installer only (Start-Process -Wait would also wait for the ClipForge it launches)
+          $p = [System.Diagnostics.Process]::Start($setup.FullName, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER")
+          if (!$p.WaitForExit(300000)) { throw "Installer timed out" }
           if ($p.ExitCode -ne 0) { throw "Installer failed ($($p.ExitCode))" }
           $app = Join-Path $env:LOCALAPPDATA "Programs/ClipForge"
           Start-Sleep -Seconds 8   # the installer starts ClipForge when it is done
@@ -69,8 +72,9 @@ jobs:
           if (!(Test-Path "$app/ClipForge.exe")) { throw "ClipForge.exe not installed" }
           if (!(Test-Path "$app/ffmpeg.exe")) { throw "ffmpeg.exe not installed" }
           $un = Get-ChildItem "$app/unins*.exe" | Select-Object -First 1
-          $u = Start-Process $un.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru -Wait
-          Start-Sleep -Seconds 3
+          $u = [System.Diagnostics.Process]::Start($un.FullName, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART")
+          $u.WaitForExit(120000) | Out-Null
+          for ($i = 0; $i -lt 30 -and (Test-Path "$app/ClipForge.exe"); $i++) { Start-Sleep -Seconds 2 }
           if (Test-Path "$app/ClipForge.exe") { throw "Uninstall left ClipForge.exe behind" }
           Write-Host "install + uninstall OK"
 
