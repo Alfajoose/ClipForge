@@ -33,6 +33,17 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Magnetic main track** (on by default). Turn it off to place clips freely and keep gaps (gaps export as black)
 - **Linkage**: overlays and audio clips move with the main clip they sit on
 - **Multiple tracks**: extra video tracks (picture-in-picture, logos, B-roll) and audio tracks
+- **Keyframes**: click the ◆ next to position, size, opacity, volume, zoom or pan to animate it.
+  Set keys at different times and ClipForge animates between them. Keys show as ◆ on the clip; click one to jump to it
+- **Zoom & pan / Ken Burns** for main-track clips: one click for a slow zoom-in (or zoom-out) with a drift
+- **Looks**: one-click colour looks (Warm, Cool, Cinematic, Teal & orange, Vintage, Noir…) with a strength slider,
+  plus your own `.cube` LUTs. Shown exactly in the preview when paused
+- **Auto-ducking**: the ♪↓ button lowers the music while voice-overs play (Light / Medium / Strong).
+  Mark an audio track as music with its ↓♪ header button so it ducks too
+- **Green screen**: on overlay clips, remove a green or blue background (or pick any colour), with similarity and smoothness
+- **Export presets**: YouTube 1080p / 4K, TikTok / Reels / Shorts, Instagram post and square, WhatsApp small file, GIF, MP3
+- **Graphics-card export** (NVIDIA NVENC, AMD AMF, Intel Quick Sync) is detected automatically and is several times faster;
+  if it fails, ClipForge retries on the CPU by itself
 - **Export** to MP4, MOV, MKV (H.264), WebM (VP9), GIF, or MP3 audio, with a progress bar and cancel
 - Save a still frame as PNG/JPG; save and open projects (`.cfproj`)
 

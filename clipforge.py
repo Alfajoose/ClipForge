@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from PySide6.QtCore import (Qt, QTimer, QUrl, QRectF, QSizeF, QPointF, QObject, Signal,
-                            QRunnable, QThreadPool, QProcess, QMimeData, QSettings)
+                            QRunnable, QThreadPool, QProcess, QMimeData, QSettings, QSize)
 from PySide6.QtGui import (QAction, QColor, QFont, QPainter, QPen, QBrush, QPixmap, QIcon,
                            QKeySequence, QPalette, QPainterPath, QLinearGradient, QFontMetrics, QTransform)
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QLineEdit, QGroupBox, QScrollArea,
     QDialog, QDialogButtonBox, QProgressDialog, QToolButton, QSlider, QColorDialog, QStyle,
     QAbstractItemView, QSizePolicy, QFrame, QPlainTextEdit, QScrollBar, QStyledItemDelegate,
-    QWidgetAction, QInputDialog)
+    QWidgetAction, QInputDialog, QListView)
 
 import engine as E
 
@@ -163,6 +163,12 @@ def make_icon(name: str, color: str = "#dfe3ea") -> QIcon:
     elif name == "music":
         p.drawLine(24, 46, 24, 12); p.drawLine(24, 12, 50, 6); p.drawLine(50, 6, 50, 40)
         p.setBrush(col); p.drawEllipse(QPointF(17, 46), 8, 6); p.drawEllipse(QPointF(43, 40), 8, 6)
+    elif name == "duck":
+        # a note with a down arrow: music dips under the voice
+        p.drawLine(20, 42, 20, 12); p.drawLine(20, 12, 38, 8); p.drawLine(38, 8, 38, 36)
+        p.setBrush(col); p.drawEllipse(QPointF(14, 42), 7, 5); p.drawEllipse(QPointF(32, 36), 7, 5)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(52, 22, 52, 54); poly((44, 46), (52, 56), (60, 46))
     elif name == "import":
         p.drawLine(32, 8, 32, 40); poly((20, 28), (32, 40), (44, 28))
         poly((10, 40), (10, 56), (54, 56), (54, 40))
@@ -827,6 +833,24 @@ class Timeline(QWidget):
     def rect_of(self, ref):
         return next((rect for rf, rect, _c in self.items() if rf == ref), None)
 
+    @staticmethod
+    def key_times(c):
+        """Distinct keyframe times inside a clip (drawn as ◆ on it)."""
+        if not c.keyframes:
+            return []
+        ts = sorted({round(k[0], 2) for keys in c.keyframes.values() for k in keys})
+        return [t for t in ts if -0.001 <= t <= c.duration + 0.001]
+
+    def key_hit(self, pos):
+        """(ref, clip-start, key time) when pos is on a keyframe ◆, else None."""
+        for ref, rect, c in reversed(self.items()):
+            if not rect.adjusted(-6, 0, 6, 0).contains(pos) or abs(pos.y() - (rect.bottom() - 7)) > 7:
+                continue
+            for kt in self.key_times(c):
+                if abs(rect.left() + kt * self.pps - pos.x()) <= 6:
+                    return ref, self.t_of(rect.left()), kt
+        return None
+
     def item_at(self, pos):
         for ref, rect, _c in reversed(self.items()):
             if rect.contains(pos):
@@ -884,6 +908,8 @@ class Timeline(QWidget):
         if tr.kind == "video":
             out.append(("hide", QRectF(x, y, 30, 22), "◉" if not tr.hidden else "○", not tr.hidden)); x += 34
         out.append(("mute", QRectF(x, y, 30, 22), "🔊" if not tr.muted else "🔇", not tr.muted)); x += 34
+        if tr.kind == "audio":
+            out.append(("duck", QRectF(x, y, 30, 22), "↓♪", tr.duck)); x += 34
         out.append(("delete", QRectF(self.HEADER - 36, y, 28, 22), "✕", True))
         return out
 
@@ -1109,6 +1135,15 @@ class Timeline(QWidget):
         if c.fade_out > 0:
             fx = min(r.width(), c.fade_out * self.pps)
             p.drawLine(QPointF(r.right() - fx, r.top() + 18), QPointF(r.right(), r.bottom()))
+        kts = self.key_times(c)
+        if kts:
+            p.setPen(QPen(QColor(0, 0, 0, 160), 1))
+            p.setBrush(QColor(255, 194, 74))
+            yb = r.bottom() - 7
+            for kt in kts:
+                x = r.left() + kt * self.pps
+                if r.left() - 1 <= x <= r.right() + 1:
+                    p.drawPolygon([QPointF(x, yb - 5), QPointF(x + 5, yb), QPointF(x, yb + 5), QPointF(x - 5, yb)])
         p.restore()
         pen = QPen(QColor(ACCENT) if selected else QColor(0, 0, 0, 120), 2.5 if selected else 1)
         p.setPen(pen)
@@ -1378,6 +1413,13 @@ class Timeline(QWidget):
                         self.trackAction.emit(row["ti"], action)
                         return
             return
+        if e.button() == Qt.LeftButton and self.tool != "blade" and not e.modifiers():
+            hit = self.key_hit(pos)
+            if hit is not None:
+                ref, st, kt = hit
+                self._select(ref)
+                self.seekRequested.emit(st + kt)
+                return
         if e.button() == Qt.LeftButton and self.tool == "blade":
             ref = self.item_at(pos)
             if ref is not None:
@@ -1398,7 +1440,8 @@ class Timeline(QWidget):
                 c = self.clip_of(self.sel)
                 self.aboutToEdit.emit()
                 self._drag = {"mode": "trim", "edge": edge, "x0": pos.x(), "in": c.in_point,
-                              "out": c.out_point, "start": c.start, "dur": c.duration, "gap": c.gap_before}
+                              "out": c.out_point, "start": c.start, "dur": c.duration, "gap": c.gap_before,
+                              "kf": copy.deepcopy(c.keyframes or {})}
                 if self.sel[0] == -1 and self.sel[1] + 1 < len(self.project.clips):
                     self._drag["next_gap"] = self.project.clips[self.sel[1] + 1].gap_before
                 return
@@ -1588,6 +1631,10 @@ class Timeline(QWidget):
             else:
                 limit = 3600 if c.still else c.src_duration
                 c.out_point = max(c.in_point + 0.1, min(limit, d["out"] + ds))
+            if d["edge"] == "left" and d["kf"]:
+                # keyframes stay glued to the picture: shift by how much was trimmed off the front
+                c.keyframes = copy.deepcopy(d["kf"])
+                E.shift_keyframes(c, -(d["dur"] - c.duration))
             if tr == -1 and not self.magnet:
                 delta = d["dur"] - c.duration          # >0: clip got shorter
                 if d["edge"] == "left":
@@ -1764,10 +1811,13 @@ class Deck:
         self.container.setPen(Qt.NoPen)
         self.container.setFlag(QGraphicsItem.ItemClipsChildrenToShape, True)
         self.container.setZValue(z)
-        self.bg = QGraphicsRectItem(self.container)
+        # `motion` holds the picture and its bars; zoom / pan (Ken Burns) transforms it
+        self.motion = QGraphicsRectItem(self.container)
+        self.motion.setPen(Qt.NoPen); self.motion.setBrush(Qt.NoBrush)
+        self.bg = QGraphicsRectItem(self.motion)
         self.bg.setBrush(QColor(0, 0, 0)); self.bg.setPen(Qt.NoPen)
         # blurred copy of the picture behind it (canvas "Blur" background)
-        self.blur_bg = QGraphicsPixmapItem(self.container)
+        self.blur_bg = QGraphicsPixmapItem(self.motion)
         self.blur_bg.setTransformationMode(Qt.SmoothTransformation)
         from PySide6.QtWidgets import QGraphicsBlurEffect
         eff = QGraphicsBlurEffect(); eff.setBlurRadius(28); eff.setBlurHints(QGraphicsBlurEffect.PerformanceHint)
@@ -1776,7 +1826,7 @@ class Deck:
         self.blur_bg.setVisible(False)
         self._blur_key = None
         # the picture lives in `inner`, which clips + rescales it to show a crop
-        self.inner = QGraphicsPathItem(self.container)
+        self.inner = QGraphicsPathItem(self.motion)
         self.inner.setPen(Qt.NoPen)
         self.inner.setFlag(QGraphicsItem.ItemClipsChildrenToShape, True)
         self.video = QGraphicsVideoItem(self.inner)
@@ -1784,6 +1834,11 @@ class Deck:
         self.video.nativeSizeChanged.connect(lambda _s: self._recrop())
         self.image = QGraphicsPixmapItem(self.inner)
         self.image.setTransformationMode(Qt.SmoothTransformation)
+        # graded frame from ffmpeg (look / LUT / colour / green screen), shown while paused
+        self.still = QGraphicsPixmapItem(self.inner)
+        self.still.setTransformationMode(Qt.SmoothTransformation)
+        self.still.setVisible(False)
+        self.still_key = None
         self.text_bg = QGraphicsRectItem(self.container)
         self.text_bg.setPen(Qt.NoPen); self.text_bg.setBrush(QColor(0, 0, 0, 115))
         self.text = QGraphicsTextItem(self.container)
@@ -1865,6 +1920,7 @@ class Deck:
     # ---- drawing
     def layout(self, clip: E.Clip):
         W, H = self.preview.W, self.preview.H
+        self.set_still(None)
         self.bg.setRect(0, 0, W, H)
         self.bg.setVisible(not self.overlay and clip.kind != "text")
         self.tgroup.setVisible(clip.kind == "text")
@@ -1904,7 +1960,7 @@ class Deck:
         W, H = self.preview.W, self.preview.H
         dur = max(0.01, c.duration)
         A = min(0.5, dur / 3)
-        alpha, size, dy = 1.0, float(c.text_size), 0.0
+        alpha, size, dy = 1.0, float(c.text_size) * E.kf_value(c, "scale", local, 1.0), 0.0
         text = c.text if c.text.strip() else " "
         anim = c.text_anim
         if anim in ("fade", "slide", "pop", "type") and A > 0:
@@ -1924,7 +1980,7 @@ class Deck:
         lh = fm.height()
         maxw = max(fm.horizontalAdvance(ln) for ln in lines)
         total = lh * len(lines)
-        cx, cy = W * c.pip_x, H * c.pip_y + dy
+        cx, cy = W * E.kf_value(c, "x", local, c.pip_x), H * E.kf_value(c, "y", local, c.pip_y) + dy
         path = QPainterPath()
         for i, ln in enumerate(lines):
             path.addText(cx - maxw / 2, cy - total / 2 + i * lh + fm.ascent(), font, ln)
@@ -1935,8 +1991,45 @@ class Deck:
         self.tshadow.setPath(path.translated(4, 4)); self.tshadow.setVisible(c.shadow)
         self.tbox.setRect(cx - maxw / 2 - 18, cy - total / 2 - 18, maxw + 36, total + 36)
         self.tbox.setVisible(c.text_box)
+        if E.has_kf(c, "opacity"):
+            alpha *= E.kf_value(c, "opacity", local, c.opacity)
         self.tgroup.setOpacity(max(0.0, min(1.0, alpha)))
         self.tgroup.setVisible(True)
+
+    def set_still(self, pm: QPixmap | None, key=None):
+        """Show a graded frame in place of the live picture (None = back to live video)."""
+        if pm is None or pm.isNull():
+            if self.still.isVisible():
+                self.still.setVisible(False)
+                c = self._clip
+                if c is not None:
+                    self.video.setVisible(c.kind == "video")
+                    self.image.setVisible(c.kind == "image")
+            self.still_key = None
+            return
+        W, H = self.preview.W, self.preview.H
+        sc = min(W / pm.width(), H / pm.height())
+        self.still.setPixmap(pm)
+        self.still.setScale(sc)
+        self.still.setPos((W - pm.width() * sc) / 2, (H - pm.height() * sc) / 2)
+        self.still.setVisible(True)
+        self.video.setVisible(False); self.image.setVisible(False)
+        self.still_key = key
+
+    def apply_motion(self, clip: E.Clip, local: float):
+        """Zoom & pan of a main-track clip (static or keyframed), same maths as the export."""
+        W, H = self.preview.W, self.preview.H
+        if self.overlay or clip.kind not in ("video", "image"):
+            self.motion.setTransform(QTransform())
+            return
+        z = max(1.0, E.kf_value(clip, "scale", local, clip.zoom))
+        if z <= 1.0005:
+            self.motion.setTransform(QTransform())
+            return
+        px = min(1.0, max(0.0, E.kf_value(clip, "x", local, clip.pan_x)))
+        py = min(1.0, max(0.0, E.kf_value(clip, "y", local, clip.pan_y)))
+        ox, oy = (W - W / z) * px, (H - H / z) * py
+        self.motion.setTransform(QTransform().scale(z, z).translate(-ox, -oy))
 
     def update_blur(self, clip: E.Clip, src_t: float, enabled: bool):
         """Fill the letterbox bars with a blurred, zoomed copy of the picture."""
@@ -2047,17 +2140,18 @@ class Deck:
         self.text.setPos(x, y)
         self.text_bg.setRect(x - 14, y - 14, br.width() + 28, br.height() + 28)
 
-    def apply_pip(self, clip: E.Clip):
-        """Position/size/opacity of an overlay clip (picture-in-picture)."""
+    def apply_pip(self, clip: E.Clip, local: float = 0.0):
+        """Position/size/opacity of an overlay clip (picture-in-picture), keyframes included."""
         W, H = self.preview.W, self.preview.H
         self.reset_effect()
-        if clip.kind == "text":           # text positions itself; only opacity applies
-            self.container.setOpacity(max(0.0, min(1.0, clip.opacity)))
+        if clip.kind == "text":           # text positions itself (opacity keyframes in text_frame)
+            self.container.setOpacity(1.0 if E.has_kf(clip, "opacity") else max(0.0, min(1.0, clip.opacity)))
             return
         c = self.container
-        c.setScale(max(0.02, clip.pip_scale))
-        c.setPos((clip.pip_x - 0.5) * W, (clip.pip_y - 0.5) * H)
-        c.setOpacity(max(0.0, min(1.0, clip.opacity)))
+        c.setScale(max(0.02, E.kf_value(clip, "scale", local, clip.pip_scale)))
+        c.setPos((E.kf_value(clip, "x", local, clip.pip_x) - 0.5) * W,
+                 (E.kf_value(clip, "y", local, clip.pip_y) - 0.5) * H)
+        c.setOpacity(max(0.0, min(1.0, E.kf_value(clip, "opacity", local, clip.opacity))))
 
     def reset_effect(self):
         W, H = self.preview.W, self.preview.H
@@ -2199,6 +2293,24 @@ class PropertiesPanel(QScrollArea):
             s.setKeyboardTracking(False)
             return s
 
+        self.kf_btns = {}          # widget -> its keyframe ◆ button
+        self.local_t = 0.0         # playhead time inside the selected clip
+
+        def keyed(widget, tip_name, target=None):
+            """widget + a ◆ button that adds / removes a keyframe at the playhead."""
+            w = QWidget(); h = QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(4)
+            h.addWidget(widget, 1)
+            b = QToolButton(); b.setText("◇"); b.setCheckable(True); b.setAutoRaise(True)
+            b.setFixedWidth(24)
+            b.setToolTip(f"Keyframe {tip_name} here.\nSet keyframes at different times and "
+                         f"{tip_name} animates between them. Click again to remove.")
+            b.setStyleSheet("QToolButton{color:#8a93a6;font-size:15px;} QToolButton:checked{color:#ffc24a;}")
+            target = target or widget
+            b.clicked.connect(lambda _=False, wd=target: self._toggle_key(wd))
+            h.addWidget(b)
+            self.kf_btns[target] = b
+            return w
+
         g = QGroupBox("Timing"); f = QFormLayout(g)
         self.timing_form = f
         self.start_s = dspin(0, 36000, 0.1, 2, " s"); f.addRow("Starts at", self.start_s)
@@ -2214,7 +2326,7 @@ class PropertiesPanel(QScrollArea):
         self.vol_lbl = QLabel("100%")
         row = QHBoxLayout(); row.addWidget(self.vol); row.addWidget(self.vol_lbl)
         w = QWidget(); w.setLayout(row); row.setContentsMargins(0, 0, 0, 0)
-        f.addRow("Volume", w)
+        f.addRow("Volume", keyed(w, "the volume", self.vol))
         self.mute = QCheckBox("Mute clip"); f.addRow("", self.mute)
         lay.addWidget(g)
         self.audio_box = g
@@ -2232,10 +2344,11 @@ class PropertiesPanel(QScrollArea):
 
         g = QGroupBox("Position && size"); f = QFormLayout(g)
         self.pip_form = f
-        self.pip_x = dspin(-50, 150, 1, 0, " %"); f.addRow("Horizontal", self.pip_x)
-        self.pip_y = dspin(-50, 150, 1, 0, " %"); f.addRow("Vertical", self.pip_y)
-        self.pip_s = dspin(2, 300, 5, 0, " %"); f.addRow("Size", self.pip_s)
-        self.opac = dspin(0, 100, 5, 0, " %"); f.addRow("Opacity", self.opac)
+        self.pip_x = dspin(-50, 150, 1, 0, " %"); f.addRow("Horizontal", keyed(self.pip_x, "the position"))
+        self.pip_y = dspin(-50, 150, 1, 0, " %"); f.addRow("Vertical", keyed(self.pip_y, "the position"))
+        self.pip_s = dspin(2, 300, 5, 0, " %"); self._pip_s_row = keyed(self.pip_s, "the size")
+        f.addRow("Size", self._pip_s_row)
+        self.opac = dspin(0, 100, 5, 0, " %"); f.addRow("Opacity", keyed(self.opac, "the opacity"))
         presets = QWidget(); pg = QHBoxLayout(presets); pg.setContentsMargins(0, 0, 0, 0); pg.setSpacing(4)
         for label, vals, tip in (("Full", (50, 50, 100), "Fill the frame"),
                                  ("↖", (19, 20, 33), "Top-left corner"), ("↗", (81, 20, 33), "Top-right corner"),
@@ -2247,6 +2360,77 @@ class PropertiesPanel(QScrollArea):
         f.addRow(presets)
         lay.addWidget(g)
         self.pip_box = g
+
+        g = QGroupBox("Zoom && pan"); f = QFormLayout(g)
+        self.zoom_box = g
+        self.zoom_s = dspin(100, 400, 5, 0, " %"); f.addRow("Zoom", keyed(self.zoom_s, "the zoom"))
+        self.panx = dspin(0, 100, 5, 0, " %"); f.addRow("Pan left/right", keyed(self.panx, "the pan"))
+        self.pany = dspin(0, 100, 5, 0, " %"); f.addRow("Pan up/down", keyed(self.pany, "the pan"))
+        zr = QWidget(); zh = QHBoxLayout(zr); zh.setContentsMargins(0, 0, 0, 0); zh.setSpacing(4)
+        self.kenburns_b = QPushButton("Ken Burns"); self.kenburns_b.setToolTip("Slow zoom-in with a gentle drift across the whole clip")
+        self.kenburns_b.clicked.connect(self._ken_burns)
+        self.kenout_b = QPushButton("Zoom out"); self.kenout_b.setToolTip("Start zoomed in and slowly pull back")
+        self.kenout_b.clicked.connect(lambda: self._ken_burns(out=True))
+        zh.addWidget(self.kenburns_b); zh.addWidget(self.kenout_b)
+        f.addRow(zr)
+        self.clear_kf_b = QPushButton("Clear all keyframes")
+        self.clear_kf_b.clicked.connect(self._clear_keys)
+        f.addRow(self.clear_kf_b)
+        lay.addWidget(g)
+
+        g = QGroupBox("Look"); f = QFormLayout(g)
+        self.look_box = g
+        self.looks = QListWidget()
+        self.looks.setViewMode(QListView.IconMode)
+        self.looks.setIconSize(QSize(84, 48))
+        self.looks.setGridSize(QSize(96, 72))
+        self.looks.setMovement(QListView.Static)
+        self.looks.setResizeMode(QListView.Adjust)
+        self.looks.setWrapping(True)
+        self.looks.setFixedHeight(160)
+        self.looks.setSpacing(2)
+        for name in E.FILTERS:
+            it = QListWidgetItem(name); it.setData(Qt.UserRole, name)
+            it.setTextAlignment(Qt.AlignHCenter)
+            self.looks.addItem(it)
+        self.looks.setToolTip("One-click looks. Shown live in the preview when paused.")
+        f.addRow(self.looks)
+        self.fstrength = QSlider(Qt.Horizontal); self.fstrength.setRange(0, 100)
+        self.fstrength_lbl = QLabel("100%")
+        row = QHBoxLayout(); row.setContentsMargins(0, 0, 0, 0); row.addWidget(self.fstrength); row.addWidget(self.fstrength_lbl)
+        sw = QWidget(); sw.setLayout(row); f.addRow("Strength", sw)
+        lr = QWidget(); lh = QHBoxLayout(lr); lh.setContentsMargins(0, 0, 0, 0); lh.setSpacing(4)
+        self.lut_b = QPushButton("Load LUT (.cube)…"); self.lut_b.clicked.connect(self._load_lut)
+        self.lut_clear = QPushButton("✕"); self.lut_clear.setFixedWidth(28); self.lut_clear.setToolTip("Remove LUT")
+        self.lut_clear.clicked.connect(self._clear_lut)
+        lh.addWidget(self.lut_b, 1); lh.addWidget(self.lut_clear)
+        f.addRow("LUT", lr)
+        self.lut_lbl = QLabel(""); self.lut_lbl.setStyleSheet("color:#8a93a6;"); self.lut_lbl.setWordWrap(True)
+        f.addRow("", self.lut_lbl)
+        lay.addWidget(g)
+        self._look_thumbs = {}          # (path, src_t, filter) -> QIcon
+        self._look_queue = []
+        self._look_proc = None
+
+        g = QGroupBox("Green screen"); f = QFormLayout(g)
+        self.key_box = g
+        self.key_on = QCheckBox("Remove background colour (chroma key)")
+        self.key_on.setToolTip("Makes one colour transparent so the track below shows through")
+        f.addRow(self.key_on)
+        kr = QWidget(); kh = QHBoxLayout(kr); kh.setContentsMargins(0, 0, 0, 0); kh.setSpacing(4)
+        self.key_col = QPushButton(); self.key_col.clicked.connect(self._pick_key_color)
+        kh.addWidget(self.key_col, 1)
+        for label, col in (("Green", "#00ff00"), ("Blue", "#0000ff")):
+            b = QPushButton(label); b.clicked.connect(lambda _=False, c_=col: self._set_key_color(c_))
+            kh.addWidget(b)
+        f.addRow("Colour", kr)
+        self.key_sim = QSlider(Qt.Horizontal); self.key_sim.setRange(1, 60)
+        self.key_sim.setToolTip("How close a colour must be to the key colour to disappear")
+        f.addRow("Similarity", self.key_sim)
+        self.key_blend = QSlider(Qt.Horizontal); self.key_blend.setRange(0, 40)
+        self.key_blend.setToolTip("Softness of the cut-out edge")
+        f.addRow("Smoothness", self.key_blend)
+        lay.addWidget(g)
 
         g = QGroupBox("Color && transform"); f = QFormLayout(g)
         self.color_box = g
@@ -2288,6 +2472,13 @@ class PropertiesPanel(QScrollArea):
             s.valueChanged.connect(self._commit)
         self.tsize.valueChanged.connect(self._commit)
         self.vol.valueChanged.connect(self._commit)
+        for w in (self.zoom_s, self.panx, self.pany):
+            w.valueChanged.connect(self._commit)
+        self.fstrength.valueChanged.connect(self._commit)
+        self.key_on.toggled.connect(self._commit)
+        self.key_sim.valueChanged.connect(self._commit)
+        self.key_blend.valueChanged.connect(self._commit)
+        self.looks.currentItemChanged.connect(lambda *_: self._commit())
         for c in (self.mute, self.gray, self.flip, self.tbox, self.tbold, self.tshadow):
             c.toggled.connect(self._commit)
         self.tfont.currentIndexChanged.connect(self._commit)
@@ -2337,10 +2528,13 @@ class PropertiesPanel(QScrollArea):
         self.where = where
         is_text = where == "text"
         self.pip_box.setVisible(where in ("overlay", "text"))
-        self.pip_form.setRowVisible(self.pip_s, not is_text)
+        self.pip_form.setRowVisible(self._pip_s_row, not is_text)
         self.pip_form.setRowVisible(self.pip_presets, not is_text)
         self.trans_box.setVisible(where == "main")
         self.color_box.setVisible(where not in ("audio", "text"))
+        self.zoom_box.setVisible(where == "main")
+        self.look_box.setVisible(where in ("main", "overlay"))
+        self.key_box.setVisible(where == "overlay")
         self.title_box.setVisible(where != "audio")
         self.title_box.setTitle("Text" if is_text else "Title / caption")
         self.audio_box.setVisible(not is_text)
@@ -2390,11 +2584,223 @@ class PropertiesPanel(QScrollArea):
         self.tanim.setCurrentText(next((k for k, v in E.TEXT_ANIMS.items() if v == clip.text_anim), "None"))
         self._style_color()
         self.len_lbl.setText(fmt_time(clip.duration) if self.clip else "-")
+        self.zoom_s.setValue(clip.zoom * 100); self.panx.setValue(clip.pan_x * 100); self.pany.setValue(clip.pan_y * 100)
+        for i in range(self.looks.count()):
+            if self.looks.item(i).data(Qt.UserRole) == (clip.filter or "None"):
+                self.looks.setCurrentRow(i)
+        self.fstrength.setValue(int(round(clip.filter_strength * 100)))
+        self.fstrength_lbl.setText(f"{self.fstrength.value()}%")
+        self.lut_lbl.setText(os.path.basename(clip.lut_path) if clip.lut_path else "No LUT")
+        self.lut_clear.setEnabled(bool(clip.lut_path))
+        self.key_on.setChecked(clip.chroma_key)
+        self._style_key_color(clip.key_color)
+        self.key_sim.setValue(int(round(clip.key_similarity * 100)))
+        self.key_blend.setValue(int(round(clip.key_blend * 100)))
+        for w in (self.key_col, self.key_sim, self.key_blend):
+            w.setEnabled(clip.chroma_key)
         self._loading = False
+        self.set_time(self.local_t)
+        self._look_thumbs_for(self.clip)
+
+    # ---- keyframes
+    def _kf_map(self):
+        """widget -> (property, widget->value, value->widget) for the current kind of clip."""
+        pct = (lambda v: v / 100.0, lambda v: v * 100.0)
+        m = {self.vol: ("volume",) + pct}
+        if self.where == "overlay":
+            m.update({self.pip_x: ("x",) + pct, self.pip_y: ("y",) + pct,
+                      self.pip_s: ("scale",) + pct, self.opac: ("opacity",) + pct})
+        elif self.where == "text":
+            m = {self.pip_x: ("x",) + pct, self.pip_y: ("y",) + pct, self.opac: ("opacity",) + pct}
+        elif self.where == "main":
+            m.update({self.zoom_s: ("scale",) + pct, self.panx: ("x",) + pct, self.pany: ("y",) + pct})
+        return m
+
+    def _key_at(self, prop):
+        """Index of the keyframe at the playhead (within a frame), or -1."""
+        keys = (self.clip.keyframes or {}).get(prop) or []
+        for i, (kt, _v) in enumerate(keys):
+            if abs(kt - self.local_t) < 0.04:
+                return i
+        return -1
+
+    def set_time(self, local: float):
+        """Playhead moved: show animated values and which ◆ are on a keyframe."""
+        self.local_t = max(0.0, local)
+        m = self._kf_map() if self.clip else {}
+        for w, b in self.kf_btns.items():
+            b.setVisible(w in m)
+            if w not in m:
+                continue
+            prop, _to, frm = m[w]
+            on = self.clip is not None and E.has_kf(self.clip, prop)
+            b.setChecked(on and self._key_at(prop) >= 0)
+            b.setText("◆" if on else "◇")
+            if on:
+                default = self._base_value(prop)
+                v = frm(E.kf_value(self.clip, prop, self.local_t, default))
+                self._loading = True
+                if isinstance(w, QSlider):
+                    w.setValue(int(round(v)))
+                    self.vol_lbl.setText(f"{int(round(v))}%")
+                else:
+                    w.setValue(v)
+                self._loading = False
+
+    def _base_value(self, prop):
+        c = self.clip
+        if prop == "volume":
+            return c.volume
+        if prop == "opacity":
+            return c.opacity
+        if self.where == "main":
+            return {"scale": c.zoom, "x": c.pan_x, "y": c.pan_y}[prop]
+        return {"scale": c.pip_scale, "x": c.pip_x, "y": c.pip_y}[prop]
+
+    def _toggle_key(self, widget):
+        m = self._kf_map()
+        if not self.clip or widget not in m:
+            return
+        prop, to, _frm = m[widget]
+        self.aboutToChange.emit()
+        c = self.clip
+        if c.keyframes is None:
+            c.keyframes = {}
+        keys = c.keyframes.setdefault(prop, [])
+        i = self._key_at(prop)
+        if i >= 0:
+            keys.pop(i)
+            if not keys:
+                c.keyframes.pop(prop, None)
+        else:
+            if not keys:
+                # first keyframe: also pin the current value at the start so there is something to animate from
+                keys.append([0.0, self._base_value(prop)])
+            val = to(widget.value())
+            keys[:] = [k for k in keys if abs(k[0] - self.local_t) >= 0.04]
+            keys.append([round(self.local_t, 3), val])
+            keys.sort()
+        self.set_time(self.local_t)
+        self.changed.emit()
+
+    def _clear_keys(self):
+        if self.clip and self.clip.keyframes:
+            self.aboutToChange.emit()
+            self.clip.keyframes = {}
+            self.set_clip(self.clip, self.where)
+            self.changed.emit()
+
+    def _ken_burns(self, out=False):
+        if not self.clip:
+            return
+        import random
+        self.aboutToChange.emit()
+        c = self.clip
+        d = max(0.1, c.duration)
+        a, b = (1.25, 1.0) if out else (1.0, 1.25)
+        x0, x1 = random.choice([(0.35, 0.65), (0.65, 0.35), (0.5, 0.5)])
+        y0, y1 = random.choice([(0.4, 0.6), (0.6, 0.4), (0.5, 0.5)])
+        kf = dict(c.keyframes or {})
+        kf["scale"] = [[0.0, a], [round(d, 3), b]]
+        kf["x"] = [[0.0, x0], [round(d, 3), x1]]
+        kf["y"] = [[0.0, y0], [round(d, 3), y1]]
+        c.keyframes = kf
+        self.set_time(self.local_t)
+        self.changed.emit()
+
+    # ---- look / LUT / key
+    def _load_lut(self):
+        if not self.clip:
+            return
+        p, _ = QFileDialog.getOpenFileName(self, "Choose a LUT", os.path.expanduser("~"), "3D LUT (*.cube *.3dl)")
+        if p:
+            self.aboutToChange.emit()
+            self.clip.lut_path = p
+            self.set_clip(self.clip, self.where)
+            self.changed.emit()
+
+    def _clear_lut(self):
+        if self.clip and self.clip.lut_path:
+            self.aboutToChange.emit()
+            self.clip.lut_path = ""
+            self.set_clip(self.clip, self.where)
+            self.changed.emit()
+
+    def _style_key_color(self, col):
+        self.key_col.setText(col)
+        self.key_col.setStyleSheet(f"background:{col}; color:{'#000' if QColor(col).lightness() > 128 else '#fff'};")
+
+    def _set_key_color(self, col):
+        if self.clip:
+            self.aboutToChange.emit()
+            self.clip.key_color = col
+            self._style_key_color(col)
+            self.changed.emit()
+
+    def _pick_key_color(self):
+        if not self.clip:
+            return
+        c = QColorDialog.getColor(QColor(self.clip.key_color), self, "Colour to remove")
+        if c.isValid():
+            self._set_key_color(c.name())
+
+    def _look_thumbs_for(self, clip):
+        """Small previews of every look, rendered by ffmpeg in the background."""
+        if clip is None or self.where not in ("main", "overlay") or clip.kind not in ("video", "image"):
+            return
+        src_t = 0.0 if clip.kind == "image" else clip.in_point + min(1.0, clip.duration / 2) * clip.speed
+        self._look_queue = []
+        for i in range(self.looks.count()):
+            name = self.looks.item(i).data(Qt.UserRole)
+            key = (clip.path, round(src_t, 1), clip.rotation, clip.flip_h, name)
+            if key in self._look_thumbs:
+                self.looks.item(i).setIcon(self._look_thumbs[key])
+            else:
+                self.looks.item(i).setIcon(QIcon())
+                self._look_queue.append((i, key, src_t))
+        self._next_look_thumb()
+
+    def _next_look_thumb(self):
+        if self._look_proc is not None or not self._look_queue:
+            return
+        i, key, src_t = self._look_queue.pop(0)
+        path, _st, rot, flip, name = key
+        tmp = E.Clip(path=path, kind="image" if path.lower().endswith(tuple(E.IMAGE_EXT)) else "video",
+                     rotation=rot, flip_h=flip, filter=name)
+        out = os.path.join(tempfile.gettempdir(), f"clipforge_look_{os.getpid()}_{i}.png")
+        try:
+            args, wd = E.still_command(tmp, src_t, out, max_w=168)
+        except Exception:
+            return
+        proc = QProcess(self); proc.setWorkingDirectory(wd)
+        self._look_proc = proc
+
+        def done(code, _s):
+            self._look_proc = None
+            try:
+                proc.deleteLater()
+            except RuntimeError:       # app is closing
+                return
+            if code == 0 and os.path.isfile(out):
+                pm = QPixmap(out)
+                try: os.remove(out)
+                except OSError: pass
+                if not pm.isNull():
+                    icon = QIcon(pm.scaled(84, 48, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                                 .copy(0, 0, 84, 48))
+                    self._look_thumbs[key] = icon
+                    if i < self.looks.count():
+                        self.looks.item(i).setIcon(icon)
+            self._next_look_thumb()
+        proc.finished.connect(done)
+        proc.start(args[0], args[1:])
 
     def _commit(self, *_):
         if self._loading or not self.clip:
             return
+        sender = self.sender()
+        kmap = self._kf_map()
+        keyed = {w: v for w, v in kmap.items() if E.has_kf(self.clip, v[0])}
         now = time.monotonic()
         if now - self._last_snap > 1.0:   # coalesce rapid spin changes into one undo step
             self.aboutToChange.emit()
@@ -2404,7 +2810,8 @@ class PropertiesPanel(QScrollArea):
         c.out_point = max(self.out_s.value(), c.in_point + 0.1)
         if not c.still:
             c.speed = self.speed.value()
-        c.volume = self.vol.value() / 100.0
+        if self.vol not in keyed:
+            c.volume = self.vol.value() / 100.0
         self.vol_lbl.setText(f"{self.vol.value()}%")
         c.muted = self.mute.isChecked()
         c.fade_in, c.fade_out = self.fin.value(), self.fout.value()
@@ -2417,12 +2824,36 @@ class PropertiesPanel(QScrollArea):
             c.transition_duration = self.trans_d.value()
         else:
             c.start = self.start_s.value()
+        if self.where in ("overlay", "text"):
+            if self.pip_x not in keyed: c.pip_x = self.pip_x.value() / 100
+            if self.pip_y not in keyed: c.pip_y = self.pip_y.value() / 100
+            if self.opac not in keyed: c.opacity = self.opac.value() / 100
         if self.where == "overlay":
-            c.pip_x, c.pip_y = self.pip_x.value() / 100, self.pip_y.value() / 100
-            c.pip_scale, c.opacity = self.pip_s.value() / 100, self.opac.value() / 100
+            if self.pip_s not in keyed: c.pip_scale = self.pip_s.value() / 100
+        if self.where in ("main", "overlay"):
+            it = self.looks.currentItem()
+            c.filter = it.data(Qt.UserRole) if it else "None"
+            c.filter_strength = self.fstrength.value() / 100.0
+            self.fstrength_lbl.setText(f"{self.fstrength.value()}%")
+        if self.where == "main":
+            if self.zoom_s not in keyed: c.zoom = self.zoom_s.value() / 100
+            if self.panx not in keyed: c.pan_x = self.panx.value() / 100
+            if self.pany not in keyed: c.pan_y = self.pany.value() / 100
+        if self.where == "overlay":
+            c.chroma_key = self.key_on.isChecked()
+            c.key_similarity = self.key_sim.value() / 100.0
+            c.key_blend = self.key_blend.value() / 100.0
+            for w in (self.key_col, self.key_sim, self.key_blend):
+                w.setEnabled(c.chroma_key)
+        # moving a keyframed control sets (or adds) the keyframe at the playhead
+        if sender in keyed:
+            prop, to, _frm = keyed[sender]
+            keys = c.keyframes.setdefault(prop, [])
+            keys[:] = [k for k in keys if abs(k[0] - self.local_t) >= 0.04]
+            keys.append([round(self.local_t, 3), to(sender.value())])
+            keys.sort()
+            self.kf_btns[sender].setChecked(True)
         if self.where == "text":
-            c.pip_x, c.pip_y = self.pip_x.value() / 100, self.pip_y.value() / 100
-            c.opacity = self.opac.value() / 100
             c.font, c.bold = self.tfont.currentText(), self.tbold.isChecked()
             c.outline, c.shadow = self.toutline.value(), self.tshadow.isChecked()
             c.text_anim = E.TEXT_ANIMS.get(self.tanim.currentText(), "none")
@@ -2447,28 +2878,99 @@ RESOLUTIONS = {
 }
 
 
+EXPORT_PRESETS = {
+    # name: (format, resolution key or None = keep canvas, fps or None, quality)
+    "Custom": None,
+    "YouTube 1080p": ("MP4 (H.264)", "1080p  (1920×1080)", 30, "High"),
+    "YouTube 4K": ("MP4 (H.264)", "4K  (3840×2160)", 30, "High"),
+    "TikTok / Reels / Shorts": ("MP4 (H.264)", "Vertical 9:16  (1080×1920)", 30, "High"),
+    "Instagram post (4:5)": ("MP4 (H.264)", "Portrait 4:5  (1080×1350)", 30, "High"),
+    "Instagram square": ("MP4 (H.264)", "Square 1:1  (1080×1080)", 30, "High"),
+    "WhatsApp / small file": ("MP4 (H.264)", "720p  (1280×720)", 30, "Small file"),
+    "Animated GIF": ("GIF", "480p  (854×480)", 15, "Balanced"),
+    "Audio only (MP3)": ("MP3 (audio)", None, None, "Balanced"),
+}
+
+
 class ExportDialog(QDialog):
-    def __init__(self, project: E.Project, parent=None):
+    def __init__(self, project: E.Project, parent=None, gpus=None):
         super().__init__(parent)
         self.setWindowTitle("Export video")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(460)
+        self.project = project
         f = QFormLayout(self)
+        self.preset = QComboBox(); self.preset.addItems(EXPORT_PRESETS.keys())
+        self.preset.setToolTip("Pick where the video is going; you can still change the settings below")
+        f.addRow("Preset", self.preset)
         self.fmt = QComboBox(); self.fmt.addItems(E.FORMATS.keys()); f.addRow("Format", self.fmt)
         self.res = QComboBox(); self.res.addItems(RESOLUTIONS.keys())
         cur = next((k for k, v in RESOLUTIONS.items() if v == (project.width, project.height)), None)
         if cur: self.res.setCurrentText(cur)
         f.addRow("Resolution", self.res)
-        self.fps = QComboBox(); self.fps.addItems(["24", "25", "30", "50", "60"])
+        self.fps = QComboBox(); self.fps.addItems(["15", "24", "25", "30", "50", "60"])
         self.fps.setCurrentText(str(project.fps)); f.addRow("Frame rate", self.fps)
         self.q = QComboBox(); self.q.addItems(E.QUALITY.keys()); self.q.setCurrentText("Balanced")
         f.addRow("Quality", self.q)
-        self.info = QLabel(f"Length: {fmt_time(project.duration)}  ·  {len(project.clips)} clip(s)")
-        self.info.setStyleSheet("color:#9aa;")
+        self.enc = QComboBox()
+        gpus = list(gpus or [])
+        self.enc.addItem("Auto (fastest available)" if gpus else "CPU (x264)")
+        for g in gpus:
+            self.enc.addItem("GPU: " + g)
+        if gpus:
+            self.enc.addItem("CPU (x264)")
+        self.enc.setToolTip("Graphics-card encoding is several times faster. "
+                            "If it fails, ClipForge automatically retries on the CPU.")
+        f.addRow("Encoder", self.enc)
+        self.gpu_note = QLabel("No graphics-card encoder found — using the CPU." if not gpus else
+                               f"Graphics card found: {', '.join(gpus)}")
+        self.gpu_note.setStyleSheet("color:#8a93a6;")
+        f.addRow("", self.gpu_note)
+        self.info = QLabel(); self.info.setStyleSheet("color:#9aa;")
         f.addRow(self.info)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Export…")
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         f.addRow(bb)
+        self.gpus = gpus
+        self.preset.currentTextChanged.connect(self._preset)
+        for w in (self.fmt, self.res, self.fps, self.q):
+            w.currentTextChanged.connect(self._info)
+            w.activated.connect(lambda *_: self.preset.setCurrentText("Custom") if not self._applying else None)
+        self._applying = False
+        self._info()
+
+    def _preset(self, name):
+        p = EXPORT_PRESETS.get(name)
+        if not p:
+            return
+        self._applying = True
+        fmt, res, fps, q = p
+        self.fmt.setCurrentText(fmt)
+        if res:
+            self.res.setCurrentText(res)
+        if fps:
+            self.fps.setCurrentText(str(fps))
+        self.q.setCurrentText(q)
+        self._applying = False
+        self._info()
+
+    def _info(self, *_):
+        w, h = RESOLUTIONS[self.res.currentText()]
+        mismatch = (w / h > 1) != (self.project.width / self.project.height > 1) and abs(w / h - self.project.width / self.project.height) > 0.05
+        self.info.setText(f"Length: {fmt_time(self.project.duration)}  ·  {len(self.project.clips)} clip(s)"
+                          + ("\nNote: this shape differs from your canvas, so the picture will have bars. "
+                             "Set Bars → Blur under the preview to fill them." if mismatch else ""))
+        audio = self.fmt.currentText() == "MP3 (audio)"
+        for wdg in (self.res, self.fps, self.q, self.enc):
+            wdg.setEnabled(not audio)
+
+    def encoder(self) -> str:
+        t = self.enc.currentText()
+        if t.startswith("GPU: "):
+            return E.GPU_ENCODERS.get(t[5:], "")
+        if t.startswith("Auto") and self.gpus:
+            return E.GPU_ENCODERS.get(self.gpus[0], "")
+        return ""
 
     def values(self):
         w, h = RESOLUTIONS[self.res.currentText()]
@@ -2794,6 +3296,18 @@ class MainWindow(QMainWindow):
         self.playing = False
         self._clock_ref = None
         self.tick = QTimer(self, interval=30, timeout=self._on_tick)
+        self.gpu_encoders: list = []
+        self.still_timer = QTimer(self, singleShot=True, interval=250, timeout=self.update_still)
+        self._still_cache: dict = {}
+        self._still_pending: dict = {}
+        import threading
+        def _detect():
+            try:
+                self.gpu_encoders = E.detect_gpu_encoders()
+                log(f"GPU encoders: {self.gpu_encoders or 'none'}")
+            except Exception as ex:
+                log(f"GPU detection failed: {ex}")
+        threading.Thread(target=_detect, daemon=True).start()
 
         self._build_ui()
         self._build_actions()
@@ -2841,6 +3355,10 @@ class MainWindow(QMainWindow):
         # preview + transport
         mid = QWidget(); ml = QVBoxLayout(mid); ml.setContentsMargins(0, 0, 0, 0)
         self.preview = Preview()
+        self.music_player = QMediaPlayer(self)
+        self.music_out = QAudioOutput(self)
+        self.music_out.setVolume(0)
+        self.music_player.setAudioOutput(self.music_out)
         ml.addWidget(self.preview, 1)
         self.scrub = QSlider(Qt.Horizontal)
         self.scrub.setToolTip("Drag to scrub through the video")
@@ -2967,6 +3485,28 @@ class MainWindow(QMainWindow):
         self.music_vol.setToolTip("Background music volume")
         self.music_vol.valueChanged.connect(self._music_vol)
         bar.addWidget(self.music_vol)
+        duck = tbtn("duck", "Auto-ducking: music gets quieter while someone speaks", checkable=True)
+        self.duck_btn = duck
+        duck.setPopupMode(QToolButton.MenuButtonPopup)
+        duck.setFixedSize(52, 36)
+        dm = QMenu(duck)
+        self.duck_actions = {}
+        from PySide6.QtGui import QActionGroup
+        g1 = QActionGroup(dm)
+        for key, label in (("off", "Off"), ("voice", "Under voice-overs / audio tracks"),
+                           ("all", "Under all clip sound")):
+            a = dm.addAction(label); a.setCheckable(True); g1.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self.set_duck(mode=k))
+            self.duck_actions[key] = a
+        dm.addSeparator()
+        g2 = QActionGroup(dm)
+        self.duck_level_actions = {}
+        for label, lvl in E.DUCK_LEVELS.items():
+            a = dm.addAction(f"{label} ({int(lvl * 100)}% volume)"); a.setCheckable(True); g2.addAction(a)
+            a.triggered.connect(lambda _=False, v=lvl: self.set_duck(level=v))
+            self.duck_level_actions[lvl] = a
+        duck.setMenu(dm)
+        duck.clicked.connect(lambda on: self.set_duck(mode=("voice" if on else "off")))
         sep()
         tbtn("fit", "Zoom to fit (Ctrl+0)", lambda: self.timeline.zoom_to_fit())
         tbtn("zoom_out", "Zoom out (Ctrl+−)", lambda: self.timeline.zoom(1 / 1.5))
@@ -3138,6 +3678,13 @@ class MainWindow(QMainWindow):
         self.music_vol.blockSignals(True)
         self.music_vol.setValue(int(self.project.music_volume * 100))
         self.music_vol.blockSignals(False)
+        self.duck_btn.blockSignals(True)
+        self.duck_btn.setChecked(self.project.duck != "off")
+        self.duck_btn.blockSignals(False)
+        for k, a in self.duck_actions.items():
+            a.setChecked(k == self.project.duck)
+        for lvl, a in self.duck_level_actions.items():
+            a.setChecked(abs(lvl - self.project.duck_level) < 1e-3)
         self._show_props()
         self.t = min(self.t, self.project.duration)
         self.reload_preview()
@@ -3167,6 +3714,7 @@ class MainWindow(QMainWindow):
             where = "audio"
         if c.kind == "text":
             where = "text"
+        self.props.local_t = max(0.0, self.t - self.clip_start(tl.sel))
         self.props.set_clip(c, where)
 
     def _selection_changed(self, *_):
@@ -3325,6 +3873,33 @@ class MainWindow(QMainWindow):
                 tr.hidden = not tr.hidden
             elif action == "mute":
                 tr.muted = not tr.muted
+            elif action == "duck":
+                tr.duck = not tr.duck
+                if tr.duck and self.project.duck == "off":
+                    self.project.duck = "voice"
+                self.statusBar().showMessage(
+                    f"“{tr.name}” {'is treated as music: it dips under voices' if tr.duck else 'no longer ducks'}", 3500)
+        self._refresh_all()
+
+    def set_duck(self, mode=None, level=None):
+        """Auto-ducking: lower the music (and ducked tracks) while voices play."""
+        self.snapshot()
+        if mode is not None:
+            self.project.duck = mode
+        if level is not None:
+            self.project.duck_level = level
+            if self.project.duck == "off":
+                self.project.duck = "voice"
+        p = self.project
+        n = len(E.voice_intervals(p))
+        if p.duck == "off":
+            msg = "Auto-ducking off"
+        elif n == 0:
+            msg = ("Auto-ducking on — add a voice-over (audio track or Record) and the music will dip under it")
+        else:
+            msg = f"Auto-ducking on: music drops to {int(p.duck_level * 100)}% during {n} voice section(s)"
+        self.statusBar().showMessage(msg, 4000)
+        self.dirty = True
         self._refresh_all()
 
     def choose_music(self):
@@ -3907,6 +4482,7 @@ class MainWindow(QMainWindow):
                 cut = c.in_point + local * c.speed
                 c.out_point = cut; b.in_point = cut
             b.start = self.t
+            E.shift_keyframes(b, -local)
             c.fade_out = 0; b.fade_in = 0
             lst = self.project.tracks[sel[0]].clips
             lst.insert(sel[1] + 1, b)
@@ -3931,6 +4507,7 @@ class MainWindow(QMainWindow):
         else:
             c.out_point = cut; b.in_point = cut
         c.fade_out = 0; b.fade_in = 0
+        E.shift_keyframes(b, -local)
         b.gap_before = 0.0
         c.transition = "none"      # the outgoing transition stays at the end of the second half
         self.project.clips.insert(idx + 1, b)
@@ -3947,6 +4524,7 @@ class MainWindow(QMainWindow):
                 c.out_point -= local
             else:
                 c.in_point += local * c.speed
+            E.shift_keyframes(c, -local)
             c.start = self.t
             self._refresh_all()
             return
@@ -3961,6 +4539,7 @@ class MainWindow(QMainWindow):
                 c.out_point -= local
             else:
                 c.in_point += local * c.speed
+            E.shift_keyframes(c, -local)
             self.timeline.selected = idx
             if self.timeline.magnet:
                 self.t = start
@@ -4184,24 +4763,36 @@ class MainWindow(QMainWindow):
             if id(d) not in used:
                 d.release()
         # visuals + audio levels
-        def vol(c):
-            return 0.0 if c.muted or c.still else min(1.0, c.volume)
+        starts = dict(active)
+        def vol(c, i):
+            if c.muted or c.still:
+                return 0.0
+            return max(0.0, min(1.0, E.kf_value(c, "volume", t - starts[i], c.volume)))
         if len(active) == 2:
             (i0, _s0), (i1, s1) = active
             d = proj.transition_length(i0)
             p = (t - s1) / d if d > 0 else 1.0
             self.preview.apply_transition(proj.clips[i0].transition, p, decks[i0 % 2], decks[i1 % 2])
-            decks[i0 % 2].audio.setVolume(vol(proj.clips[i0]) * (1 - p))
-            decks[i1 % 2].audio.setVolume(vol(proj.clips[i1]) * p)
+            decks[i0 % 2].audio.setVolume(vol(proj.clips[i0], i0) * (1 - p))
+            decks[i1 % 2].audio.setVolume(vol(proj.clips[i1], i1) * p)
         elif len(active) == 1:
             i = active[0][0]
             decks[i % 2].reset_effect()
             decks[i % 2].container.setZValue(2)
             self.preview.flash.setVisible(False)
-            decks[i % 2].audio.setVolume(vol(proj.clips[i]))
+            decks[i % 2].audio.setVolume(vol(proj.clips[i], i))
         else:
             self.preview.flash.setVisible(False)
+        for i, st in active:
+            decks[i % 2].apply_motion(proj.clips[i], t - st)
         self.render_tracks(t, playing, exact)
+        self.render_music(t, playing)
+        if playing:
+            self.still_timer.stop()
+            for d in list(decks) + list(self.preview.extra.values()):
+                d.set_still(None)
+        else:
+            self.still_timer.start()
         self.preview.placeholder.setVisible(not active and not self.preview.extra)
 
     def render_tracks(self, t, playing, exact):
@@ -4233,14 +4824,106 @@ class MainWindow(QMainWindow):
                                   tolerance_ms=(250 if playing else (0 if exact else 15)))
             show = live and tr.kind == "video" and c.kind != "audio"
             if show:
-                deck.apply_pip(c)
+                deck.apply_pip(c, t - c.start)
                 if c.kind == "text":
                     deck.text_frame(c, t - c.start)
                 # higher tracks sit on top; within a track, later clips on top
                 deck.container.setZValue(10 + ti + ci * 0.001)
             deck.container.setVisible(show)
             audible = live and not tr.muted and not c.muted and not c.still
-            deck.audio.setVolume(min(1.0, c.volume) if audible else 0.0)
+            v = max(0.0, min(1.0, E.kf_value(c, "volume", t - c.start, c.volume))) if audible else 0.0
+            if audible and tr.kind == "audio" and tr.duck:
+                v *= E.duck_gain(proj, t)
+            deck.audio.setVolume(v)
+
+    def render_music(self, t, playing):
+        """Background music bed in the preview (looped, with ducking and the end fade)."""
+        proj = self.project
+        mp = self.music_player
+        if not proj.music_path or not os.path.isfile(proj.music_path) or t >= proj.duration:
+            if mp.playbackState() == QMediaPlayer.PlayingState:
+                mp.pause()
+            self.music_out.setVolume(0)
+            return
+        url = QUrl.fromLocalFile(proj.music_path)
+        if mp.source() != url:
+            mp.setSource(url)
+        mdur = mp.duration() / 1000.0
+        pos = t % mdur if mdur > 0.5 else t
+        vol = proj.music_volume * E.duck_gain(proj, t)
+        if proj.music_fade_out > 0:
+            vol *= max(0.0, min(1.0, (proj.duration - t) / proj.music_fade_out))
+        self.music_out.setVolume(max(0.0, min(1.0, vol)))
+        if playing:
+            if mp.playbackState() != QMediaPlayer.PlayingState:
+                mp.setPosition(int(pos * 1000)); mp.play()
+            elif abs(mp.position() / 1000.0 - pos) > 0.3:
+                mp.setPosition(int(pos * 1000))
+        else:
+            if mp.playbackState() == QMediaPlayer.PlayingState:
+                mp.pause()
+
+    # ---- graded still while paused (looks, LUTs, colour, green screen)
+    def update_still(self):
+        """When paused on a clip with colour work, ask ffmpeg for the exact graded frame."""
+        if self.playing:
+            return
+        t = self.t
+        proj = self.project
+        jobs = []
+        for idx, st in proj.active_at(t) if proj.clips else []:
+            c = proj.clips[idx]
+            jobs.append((self.preview.decks[idx % 2], c, c.in_point + (t - st) * (1 if c.still else c.speed)))
+        for (ti, ci), deck in self.preview.extra.items():
+            if ti < len(proj.tracks) and ci < len(proj.tracks[ti].clips):
+                c = proj.tracks[ti].clips[ci]
+                if c.start <= t < c.start + c.duration:
+                    jobs.append((deck, c, c.in_point + (t - c.start) * (1 if c.still else c.speed)))
+        for deck, c, src_t in jobs:
+            if not E.needs_grade(c):
+                deck.set_still(None)
+                continue
+            key = (repr(sorted(c.__dict__.items())), round(src_t, 2) if c.kind != "image" else 0)
+            if deck.still_key == key:
+                continue
+            pm = self._still_cache.get(key)
+            if pm is not None:
+                deck.set_still(pm, key)
+                continue
+            self._request_still(deck, c, src_t, key)
+
+    def _request_still(self, deck, c, src_t, key):
+        if key in self._still_pending:
+            return
+        out = os.path.join(tempfile.gettempdir(), f"clipforge_still_{hashlib.md5(repr(key).encode()).hexdigest()[:12]}.png")
+        try:
+            args, wd = E.still_command(c, src_t, out)
+        except Exception as ex:
+            log(f"still failed: {ex}"); return
+        proc = QProcess(self)
+        proc.setWorkingDirectory(wd)
+        self._still_pending[key] = proc
+
+        def done(code, _st):
+            self._still_pending.pop(key, None)
+            if code != 0 or not os.path.isfile(out):
+                try:
+                    log("graded still failed: " + bytes(proc.readAllStandardError()).decode("utf-8", "replace")[-600:])
+                except RuntimeError:
+                    pass
+                return
+            pm = QPixmap(out)
+            try: os.remove(out)
+            except OSError: pass
+            if pm.isNull():
+                return
+            if len(self._still_cache) > 40:
+                self._still_cache.pop(next(iter(self._still_cache)))
+            self._still_cache[key] = pm
+            if not self.playing:
+                self.update_still()
+        proc.finished.connect(done)
+        proc.start(args[0], args[1:])
 
     def seek(self, t: float):
         t = max(0.0, min(t, self.project.duration))
@@ -4299,7 +4982,17 @@ class MainWindow(QMainWindow):
         self.render(t, True)
         self._update_time()
 
+    def clip_start(self, ref):
+        if ref is None:
+            return 0.0
+        if ref[0] == -1:
+            return self.project.start_of(ref[1]) if ref[1] < len(self.project.clips) else 0.0
+        c = self.timeline.clip_of(ref)
+        return c.start if c is not None else 0.0
+
     def _update_time(self):
+        if self.props.clip is not None:
+            self.props.set_time(self.t - self.clip_start(self.timeline.sel))
         self.timeline.playhead = self.t
         if not self.timeline._drag:      # don't fight the user while they drag in the timeline
             self.timeline.ensure_visible(self.t)
@@ -4408,10 +5101,11 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_NAME, "Add some clips to the timeline first.")
             return
         self.pause()
-        dlg = ExportDialog(self.project, self)
+        dlg = ExportDialog(self.project, self, self.gpu_encoders)
         if dlg.exec() != QDialog.Accepted:
             return
         fmt, w, h, fps, quality = dlg.values()
+        encoder = dlg.encoder()
         ext = E.FORMATS[fmt]["ext"]
         base = os.path.splitext(os.path.basename(self.project_path or "my_video"))[0]
         default = os.path.join(self.settings.value("export_dir", os.path.expanduser("~/Videos")), base + ext)
@@ -4423,10 +5117,15 @@ class MainWindow(QMainWindow):
         self.settings.setValue("export_dir", os.path.dirname(out))
         proj = copy.deepcopy(self.project)
         proj.width, proj.height, proj.fps = w, h, fps
+        self.run_export(proj, out, fmt, quality, encoder)
+
+    def run_export(self, proj, out, fmt, quality, encoder="", on_finished=None):
+        """Render with ffmpeg and a progress dialog. A failed GPU encode is retried on the CPU."""
         try:
-            args, workdir = E.build_export_command(proj, out, fmt, quality)
+            args, workdir = E.build_export_command(proj, out, fmt, quality, encoder=encoder)
         except Exception as ex:
             QMessageBox.critical(self, "Export failed", str(ex)); return
+        log(f"export {fmt} {proj.width}x{proj.height} encoder={encoder or 'cpu'} -> {out}")
 
         total = max(proj.duration, 0.01)
         prog = QProgressDialog("Rendering…", "Cancel", 0, 1000, self)
@@ -4436,7 +5135,7 @@ class MainWindow(QMainWindow):
         prog.setValue(0)
         proc = QProcess(self)
         proc.setWorkingDirectory(workdir)
-        log = []
+        log_lines = []
         cancelled = {"v": False}
         started = time.monotonic()
 
@@ -4453,7 +5152,7 @@ class MainWindow(QMainWindow):
                                       f"{int(frac * 100)}%" + (f"  ·  ~{int(eta)}s left" if eta else ""))
 
         def on_err():
-            log.append(bytes(proc.readAllStandardError()).decode("utf-8", "replace"))
+            log_lines.append(bytes(proc.readAllStandardError()).decode("utf-8", "replace"))
 
         def on_done(code, _status):
             prog.canceled.disconnect()   # closing a QProgressDialog emits canceled()
@@ -4463,14 +5162,36 @@ class MainWindow(QMainWindow):
                 except OSError: pass
                 self.statusBar().showMessage("Export cancelled", 3000)
                 return
-            if code == 0:
-                r = QMessageBox.information(self, "Export complete", f"Saved to:\n{out}",
-                                            QMessageBox.Open | QMessageBox.Ok)
-                if r == QMessageBox.Open:
-                    from PySide6.QtGui import QDesktopServices
+            if code == 0 and on_finished is not None:      # scripted export (self-test)
+                self.last_export = out
+                on_finished(True, encoder)
+            elif code == 0:
+                self.last_export = out
+                took = time.monotonic() - started
+                box = QMessageBox(QMessageBox.Information, "Export complete",
+                                  f"Saved to:\n{out}\n\nRendered in {int(took)} s"
+                                  + (" on the graphics card." if encoder else "."), parent=self)
+                play_b = box.addButton("Play video", QMessageBox.AcceptRole)
+                folder_b = box.addButton("Show in folder", QMessageBox.ActionRole)
+                box.addButton(QMessageBox.Ok)
+                box.exec()
+                from PySide6.QtGui import QDesktopServices
+                if box.clickedButton() is play_b:
                     QDesktopServices.openUrl(QUrl.fromLocalFile(out))
+                elif box.clickedButton() is folder_b:
+                    if sys.platform == "win32":
+                        QProcess.startDetached("explorer.exe", ["/select,", os.path.normpath(out)])
+                    else:
+                        QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(out)))
+            elif encoder:
+                log("GPU export failed, retrying on CPU:\n" + "".join(log_lines)[-2000:])
+                self.statusBar().showMessage("Graphics-card export failed — retrying on the CPU…", 5000)
+                self.run_export(proj, out, fmt, quality, "", on_finished)
+            elif on_finished is not None:
+                log("export failed:\n" + "".join(log_lines)[-2000:])
+                on_finished(False, encoder)
             else:
-                tail = "".join(log)[-2500:]
+                tail = "".join(log_lines)[-2500:]
                 QMessageBox.critical(self, "Export failed", f"FFmpeg exited with code {code}.\n\n{tail}")
 
         proc.readyReadStandardOutput.connect(on_out)
@@ -4984,12 +5705,156 @@ def run_selftest(app, win) -> None:
         check(len(P.clips) == nclips, "restore from auto-save")
         win.clear_autosave()
         check(not os.path.exists(ap), "auto-save removed after a normal save/close")
+        batch3_test()
+
+    def batch3_test():
+        """Keyframes, looks/LUTs, ducking, export presets + GPU fallback, green screen."""
+        tl = win.timeline
+        P = win.project
+        pp = win.props
+        P.clips.clear(); P.tracks.clear(); P.markers.clear(); win._refresh_all()
+        win.add_to_timeline([img, vid])
+        # --- 1. keyframes: Ken Burns on the photo (main track)
+        tl.sel = (-1, 0); win.seek(0.0); win._show_props()
+        check(pp.zoom_box.isVisible() or not pp.isVisible(), "zoom & pan group for main clips")
+        pp._ken_burns()
+        c0 = P.clips[0]
+        check(E.has_kf(c0, "scale") and c0.keyframes["scale"][-1][1] > 1.1, "Ken Burns adds zoom keyframes")
+        d0 = c0.duration
+        win.seek(0.0)
+        z_a = win.preview.decks[0].motion.transform().m11()
+        win.seek(d0 - 0.05)
+        z_b = win.preview.decks[0].motion.transform().m11()
+        check(z_a < 1.02 and z_b > 1.15, f"preview zoom animates ({z_a:.2f} -> {z_b:.2f})")
+        check(len(tl.key_times(c0)) >= 2, "keyframe diamonds on the clip")
+        # keyframe the volume of the video clip via the ◆ button
+        tl.sel = (-1, 1); st1 = P.start_of(1)
+        win.seek(st1 + 0.2); win._show_props()
+        pp.vol.setValue(100); pp._toggle_key(pp.vol)
+        win.seek(st1 + 1.5); pp.set_time(win.t - st1)
+        pp.vol.setValue(20)            # moving a keyed control adds a key at the playhead
+        c1 = P.clips[1]
+        keys = c1.keyframes.get("volume", [])
+        check(len(keys) >= 2 and abs(E.kf_value(c1, "volume", 1.5, 1) - 0.2) < 0.02,
+              f"volume keyframes ({keys})")
+        # trimming the front keeps keys glued to the picture
+        win.seek(st1 + 0.5); before = E.kf_value(c1, "volume", 1.0, 1)
+        win.trim_start()
+        after = E.kf_value(P.clips[1], "volume", 0.5, 1)
+        check(abs(before - after) < 0.02, f"keyframes follow a front trim ({before:.2f} vs {after:.2f})")
+        # --- 2. looks + strength + LUT
+        lut = os.path.join(work, "warm.cube")
+        with open(lut, "w") as fh:
+            fh.write("LUT_3D_SIZE 2\n")
+            for b in (0, 1):
+                for g_ in (0, 1):
+                    for r in (0, 1):
+                        fh.write(f"{min(1, r * 1.0 + 0.1):.3f} {g_ * 0.9:.3f} {b * 0.7:.3f}\n")
+        tl.sel = (-1, 1); win._show_props()
+        for i in range(pp.looks.count()):
+            if pp.looks.item(i).data(Qt.UserRole) == "Teal & orange":
+                pp.looks.setCurrentRow(i)
+        pp.fstrength.setValue(70)
+        P.clips[1].lut_path = lut
+        check(P.clips[1].filter == "Teal & orange" and abs(P.clips[1].filter_strength - 0.7) < 1e-6,
+              "pick a look and its strength")
+        # --- 5. green screen on an overlay
+        green = os.path.join(work, "green.png")
+        gp = QPixmap(320, 180); gp.fill(QColor(0, 255, 0))
+        qp = QPainter(gp); qp.fillRect(110, 40, 100, 100, QColor(220, 40, 40)); qp.end()
+        gp.save(green)
+        ti = win.add_track("video", snapshot=False)
+        win.add_to_track([green], ti, st1, snapshot=False)
+        tl.sel = (ti, 0); win._show_props()
+        check(pp.key_box.isVisible() or not pp.isVisible(), "green screen group for overlays")
+        pp.key_on.setChecked(True)
+        check(P.tracks[ti].clips[0].chroma_key, "turn on the chroma key")
+        # --- 3. ducking: music bed + a voice-over track
+        win.project.music_path = mus
+        ai = win.add_track("audio", snapshot=False)
+        win.add_to_track([mus], ai, 1.0, snapshot=False)
+        win.set_duck(mode="voice", level=E.DUCK_LEVELS["Strong"])
+        g_in = E.duck_gain(P, 1.0 + 0.5)
+        g_out = E.duck_gain(P, 0.2)
+        check(g_in < 0.2 and g_out > 0.99, f"music ducks under the voice-over ({g_out:.2f} -> {g_in:.2f})")
+        check(win.duck_btn.isChecked(), "ducking button shows it's on")
+        # paused graded still (look + LUT on the main clip, key on the overlay)
+        win.pause(); win.seek(st1 + 0.4)
+        state = {"n": 0}
+
+        def wait_still():
+            state["n"] += 1
+            d = win.preview.decks[1]
+            ov = win.preview.extra.get((ti, 0))
+            ok_main = d.still.isVisible()
+            ok_key = ov is not None and ov.still.isVisible()
+            if (ok_main and ok_key) or state["n"] > 60:
+                check(ok_main, "paused preview shows the graded look")
+                check(ok_key, "paused preview shows the keyed overlay")
+                if ok_key:
+                    im = ov.still.pixmap().toImage()
+                    a_edge = QColor.fromRgba(im.pixel(5, 5)).alpha()
+                    a_mid = QColor.fromRgba(im.pixel(im.width() // 2, im.height() // 2)).alpha()
+                    check(a_edge < 40 and a_mid > 200, f"green removed, subject kept (alpha {a_edge}/{a_mid})")
+                export_test()
+                return
+            QTimer.singleShot(250, guarded(wait_still))
+        QTimer.singleShot(300, guarded(wait_still))
+
+    def export_test():
+        # --- 4. presets + GPU export with automatic CPU fallback
+        P = win.project
+        dlg = ExportDialog(P, win, ["NVIDIA (NVENC)"])
+        dlg.preset.setCurrentText("TikTok / Reels / Shorts")
+        fmt, w, h, fps, q = dlg.values()
+        check((w, h) == (1080, 1920) and fmt.startswith("MP4"), "TikTok preset sets 1080×1920")
+        check(dlg.encoder() == "h264_nvenc", "Auto picks the graphics card")
+        dlg.preset.setCurrentText("WhatsApp / small file")
+        check(dlg.values()[1:3] == (1280, 720) and dlg.values()[4] == "Small file", "WhatsApp preset")
+        dlg.deleteLater()
+        proj = copy.deepcopy(P)
+        proj.width, proj.height, proj.fps = 640, 360, 25
+        out = os.path.join(work, "batch3.mp4")
+        # force a GPU encoder that this machine doesn't have: it must fall back to the CPU
+        fake = "h264_nvenc" if "NVIDIA (NVENC)" not in win.gpu_encoders else "h264_amf"
+
+        def done(ok, enc):
+            check(ok and enc == "" and os.path.isfile(out), f"GPU export falls back to CPU (ok={ok}, enc={enc!r})")
+            info = E.probe(out) if ok else None
+            check(info is not None and abs(info.duration - proj.duration) < 0.6,
+                  f"export with keyframes, look, LUT, key, ducking ({info.duration if info else 0:.1f}s)")
+            shot_and_finish()
+        win.run_export(proj, out, "MP4 (H.264)", "Small file", fake, on_finished=guarded_cb(done))
+
+    def guarded_cb(fn):
+        def run(*a):
+            try:
+                fn(*a)
+            except Exception:
+                _SELFTEST_FAILURES.append(traceback.format_exc())
+                log("ERROR\n" + traceback.format_exc())
+                finish()
+        return run
+
+    def shot_and_finish():
+        tl = win.timeline
         shot = os.environ.get("CLIPFORGE_SHOT")
         if shot:
-            win.showNormal(); win.resize(1600, 940); tl.sel = (0, 0); win._show_props()
+            win.showNormal(); win.resize(1600, 940)
+            win.statusBar().clearMessage()
+            tl.sel = (0, 0); win._show_props()
             for _ in range(5):
                 QApplication.processEvents()
-            tl.zoom_to_fit(); tl.voffset = 0; tl._sync_bar(); win.seek(3.0); QApplication.processEvents(); win.grab().save(shot)
+            tl.zoom_to_fit(); tl.voffset = 0; tl._sync_bar()
+            win.seek(win.project.tracks[0].clips[0].start + 0.4)
+            win.props.ensureWidgetVisible(win.props.key_box, 0, 0)
+
+            def grab():
+                QApplication.processEvents()
+                win.grab().save(shot)
+                finish()
+            QTimer.singleShot(900, grab)
+            return
         finish()
 
     def finish():
@@ -5014,7 +5879,7 @@ def run_selftest(app, win) -> None:
     after_transition_play = guarded(after_transition_play)
     tools_test = guarded(tools_test)
     QTimer.singleShot(500, guarded(step1))
-    QTimer.singleShot(120000, lambda: (_SELFTEST_FAILURES.append("timeout"), finish()))
+    QTimer.singleShot(240000, lambda: (_SELFTEST_FAILURES.append("timeout"), finish()))
 
 
 def main():

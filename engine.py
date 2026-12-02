@@ -93,6 +93,228 @@ def find_font_file(family: str = "Arial", bold: bool = True) -> str | None:
     return find_font()
 
 
+# Colour looks: name -> ffmpeg filter chain (applied with a strength mix)
+FILTERS = {
+    "None": "",
+    "Warm": "colorbalance=rs=0.08:gs=0.02:bs=-0.08:rm=0.06:bm=-0.06,eq=saturation=1.1",
+    "Cool": "colorbalance=rs=-0.06:bs=0.08:rm=-0.04:bm=0.06",
+    "Cinematic": "curves=preset=medium_contrast,colorbalance=rs=-0.06:bs=0.08:rh=0.08:bh=-0.06,eq=saturation=0.9",
+    "Teal & orange": "colorbalance=rs=-0.12:gs=0.02:bs=0.12:rh=0.12:gh=0.02:bh=-0.12,eq=saturation=1.15",
+    "Vintage": "curves=preset=vintage,eq=saturation=0.85",
+    "Vivid": "eq=saturation=1.45:contrast=1.08",
+    "Faded": "curves=all='0/0.12 1/0.92',eq=saturation=0.8",
+    "B&W film": "hue=s=0,curves=preset=strong_contrast",
+    "Noir": "hue=s=0,eq=contrast=1.45:brightness=-0.05",
+    "Sepia": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
+    "Dreamy": "eq=brightness=0.04:saturation=1.2,curves=all='0/0.06 1/1'",
+}
+DUCK_LEVELS = {"Light": 0.55, "Medium": 0.3, "Strong": 0.12}
+KF_PROPS = ("scale", "x", "y", "opacity", "volume")
+
+
+def kf_value(c, prop: str, t: float, default: float) -> float:
+    """Value of a keyframed property at time t (seconds into the clip)."""
+    keys = c.keyframes.get(prop) if c.keyframes else None
+    if not keys:
+        return default
+    keys = sorted(keys)
+    if t <= keys[0][0]:
+        return keys[0][1]
+    for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
+        if t <= t1:
+            return v0 + (v1 - v0) * (t - t0) / max(1e-6, t1 - t0)
+    return keys[-1][1]
+
+
+def kf_expr(c, prop: str, default: float, var: str = "t") -> str:
+    """The same piecewise-linear curve as an ffmpeg expression in `var`."""
+    keys = sorted(c.keyframes.get(prop) or []) if c.keyframes else []
+    if not keys:
+        return f"{default:.5f}"
+    expr = f"{keys[-1][1]:.5f}"
+    for (t0, v0), (t1, v1) in reversed(list(zip(keys, keys[1:]))):
+        seg = f"{v0:.5f}+({v1 - v0:.5f})*(({var})-{t0:.4f})/{max(1e-6, t1 - t0):.4f}"
+        expr = f"if(lt({var},{t1:.4f}),{seg},{expr})"
+    return f"if(lt({var},{keys[0][0]:.4f}),{keys[0][1]:.5f},{expr})"
+
+
+def has_kf(c, prop: str) -> bool:
+    return bool(c.keyframes and c.keyframes.get(prop))
+
+
+def shift_keyframes(c, dt: float):
+    """Move all keyframes of c by dt seconds (used when the clip's start is trimmed)."""
+    if c.keyframes:
+        c.keyframes = {p: [[t + dt, v] for t, v in keys] for p, keys in c.keyframes.items()}
+
+
+def needs_grade(c) -> bool:
+    """Does this clip have colour work the live preview can't show (shown on pause instead)?"""
+    return (c.kind in ("video", "image") and
+            (c.filter not in ("", "None") or bool(c.lut_path) or c.grayscale or c.chroma_key or
+             abs(c.brightness) > 1e-3 or abs(c.contrast - 1) > 1e-3 or abs(c.saturation - 1) > 1e-3))
+
+
+def _color_chain(c, tag: str, workdir: str | None, lut_name: str | None = None, fmt: str = "yuv420p") -> list:
+    """eq / grayscale / look / LUT filters (strings joined with ',' by the caller)."""
+    v = []
+    if abs(c.brightness) > 1e-3 or abs(c.contrast - 1) > 1e-3 or abs(c.saturation - 1) > 1e-3:
+        v.append(f"eq=brightness={c.brightness:.3f}:contrast={c.contrast:.3f}:saturation={c.saturation:.3f}")
+    if c.grayscale:
+        v.append("hue=s=0")
+    look = []
+    if c.lut_path and os.path.isfile(c.lut_path):
+        name = lut_name
+        if name is None and workdir:
+            name = f"lut_{tag}.cube"
+            shutil.copyfile(c.lut_path, os.path.join(workdir, name))
+        if name:
+            look.append(f"lut3d=file={name}")
+    f = FILTERS.get(c.filter, "")
+    if f:
+        look.append(f)
+    if look:
+        s = max(0.0, min(1.0, c.filter_strength))
+        if s >= 0.999:
+            v.append(",".join(look))
+        else:   # mix the graded picture with the original
+            v.append(f"split[lo{tag}][lg{tag}];[lg{tag}]{','.join(look)},format={fmt}[lgo{tag}];"
+                     f"[lo{tag}]format={fmt}[loo{tag}];"
+                     f"[lgo{tag}][loo{tag}]blend=all_mode=normal:all_opacity={s:.3f}")
+    return v
+
+
+def _key_chain(c) -> list:
+    if not c.chroma_key:
+        return []
+    col = c.key_color.lstrip("#")
+    v = [f"chromakey=color=0x{col}:similarity={max(0.01, c.key_similarity):.3f}:blend={max(0.0, c.key_blend):.3f}"]
+    r, g, b = int(col[0:2], 16), int(col[2:4], 16), int(col[4:6], 16)
+    if g > r and g > b:
+        v.append("despill=type=green")
+    elif b > r and b > g:
+        v.append("despill=type=blue")
+    return v
+
+
+def still_command(c, src_t: float, out: str, max_w: int = 960) -> tuple[list, str]:
+    """ffmpeg command for one graded frame (rotation, mirror, colour, look, LUT, key) — for the
+    paused preview. Returns (args, cwd)."""
+    wd = tempfile.mkdtemp(prefix="clipforge_still_")
+    v = []
+    if c.rotation == 90:
+        v.append("transpose=1")
+    elif c.rotation == 180:
+        v.append("hflip,vflip")
+    elif c.rotation == 270:
+        v.append("transpose=2")
+    if c.flip_h:
+        v.append("hflip")
+    v.append(f"scale='min({max_w},iw)':-2")
+    v.append("format=yuv420p")
+    v += _color_chain(c, "s", wd, fmt="yuv420p")
+    if c.chroma_key:
+        v.append("format=yuva420p")
+        v += _key_chain(c)
+    v.append("format=rgba")
+    ff = find_ffmpeg()
+    args = [ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
+    if c.kind != "image":
+        args += ["-ss", f"{max(0.0, src_t):.4f}"]
+    args += ["-i", os.path.abspath(c.path), "-frames:v", "1", "-filter_complex", "[0:v]" + ",".join(v), os.path.abspath(out)]
+    return args, wd
+
+
+def voice_intervals(project) -> list:
+    """Merged [start, end] spans where speech / sound plays (what ducking reacts to)."""
+    spans = []
+    if project.duck == "off":
+        return spans
+    for tr in project.tracks:
+        if tr.muted or (tr.kind == "audio" and tr.duck):
+            continue
+        for c in tr.clips:
+            if c.still or c.muted or not c.has_audio or c.volume <= 0:
+                continue
+            if tr.kind == "audio" or project.duck == "all":
+                spans.append([c.start, c.start + c.duration])
+    if project.duck == "all":
+        for s0, c in zip(project.starts(), project.clips):
+            if not (c.still or c.muted or not c.has_audio or c.volume <= 0):
+                spans.append([s0, s0 + c.duration])
+    spans.sort()
+    merged = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1] + 0.6:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return merged[:300]
+
+
+DUCK_RAMP = 0.3
+
+
+def duck_gain(project, t: float) -> float:
+    lvl = max(0.0, min(1.0, project.duck_level))
+    g = 0.0
+    for a, b in voice_intervals(project):
+        g = max(g, min(1.0, max(0.0, (t - a + DUCK_RAMP) / DUCK_RAMP)) * min(1.0, max(0.0, (b + DUCK_RAMP - t) / DUCK_RAMP)))
+    return 1.0 - (1.0 - lvl) * g
+
+
+def duck_expr(project, offset: float = 0.0) -> str | None:
+    """ffmpeg volume expression (t = local time + offset on the timeline) or None."""
+    spans = voice_intervals(project)
+    if not spans:
+        return None
+    lvl = max(0.0, min(1.0, project.duck_level))
+    T = f"(t+{offset:.4f})" if offset else "t"
+    r = DUCK_RAMP
+    parts = [f"min(1,max(0,({T}-{a:.3f}+{r})/{r}))*min(1,max(0,({b:.3f}+{r}-{T})/{r}))" for a, b in spans]
+    return f"1-{1 - lvl:.3f}*min(1," + "+".join(parts) + ")"
+
+
+# GPU encoders: name -> (ffmpeg encoder, extra args builder)
+GPU_ENCODERS = {
+    "NVIDIA (NVENC)": "h264_nvenc",
+    "AMD (AMF)": "h264_amf",
+    "Intel (Quick Sync)": "h264_qsv",
+}
+
+
+def gpu_args(encoder: str, crf: int) -> list:
+    if encoder == "h264_nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", str(crf), "-b:v", "0", "-pix_fmt", "yuv420p"]
+    if encoder == "h264_amf":
+        return ["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", str(crf), "-qp_p", str(crf),
+                "-pix_fmt", "yuv420p"]
+    if encoder == "h264_qsv":
+        return ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", str(crf), "-pix_fmt", "nv12"]
+    return []
+
+
+def detect_gpu_encoders() -> list:
+    """Encoders that actually work on this PC (tested with a tiny encode)."""
+    ok = []
+    try:
+        ff = find_ffmpeg()
+        listing = run_quiet([ff, "-hide_banner", "-encoders"], timeout=20).stdout.decode("utf-8", "replace")
+    except Exception:
+        return ok
+    for label, enc in GPU_ENCODERS.items():
+        if enc not in listing:
+            continue
+        try:
+            r = run_quiet([ff, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=256x256:r=30",
+                           "-frames:v", "5"] + gpu_args(enc, 23) + ["-f", "null", "-"], timeout=20)
+            if r.returncode == 0:
+                ok.append(label)
+        except Exception:
+            pass
+    return ok
+
+
 # --------------------------------------------------------------------------- model
 # Transition name shown in the UI -> ffmpeg xfade transition name
 TRANSITIONS = {
@@ -250,6 +472,21 @@ class Clip:
     reversed_from: str = ""           # original file when this clip plays a reversed copy
     rev_in: float = 0.0               # ... and the original in/out range that was reversed
     rev_out: float = 0.0
+    # main-track framing (Ken Burns): zoom >= 1 and the point the zoom is centred on
+    zoom: float = 1.0
+    pan_x: float = 0.5
+    pan_y: float = 0.5
+    # keyframes: property -> [[time in clip (s), value], ...]; property is one of KF_PROPS
+    keyframes: dict = field(default_factory=dict)
+    # colour look
+    filter: str = "None"
+    filter_strength: float = 1.0
+    lut_path: str = ""
+    # green screen (overlay clips)
+    chroma_key: bool = False
+    key_color: str = "#00ff00"
+    key_similarity: float = 0.15
+    key_blend: float = 0.08
 
     @classmethod
     def from_media(cls, info: MediaInfo) -> "Clip":
@@ -298,6 +535,7 @@ class Track:
     clips: list = field(default_factory=list)
     muted: bool = False
     hidden: bool = False
+    duck: bool = False         # audio track: gets quieter under voice-overs (music tracks)
 
     def end(self) -> float:
         return max((c.start + c.duration for c in self.clips), default=0.0)
@@ -315,6 +553,8 @@ class Project:
     fps: int = 30
     markers: list = field(default_factory=list)    # marker times in seconds
     bg_fill: str = "black"                          # black | blur: what fills letterbox bars
+    duck: str = "off"                               # off | voice | all: lower music under speech
+    duck_level: float = 0.3                         # music volume while ducked (fraction)
 
     def transition_length(self, i: int) -> float:
         """Effective overlap between clip i and clip i+1 (0 for a cut)."""
@@ -401,9 +641,10 @@ class Project:
         for t in d.get("tracks", []):
             tracks.append(Track(kind=t.get("kind", "video"), name=t.get("name", ""),
                                 clips=[mk(c) for c in t.get("clips", [])],
-                                muted=t.get("muted", False), hidden=t.get("hidden", False)))
+                                muted=t.get("muted", False), hidden=t.get("hidden", False),
+                                duck=t.get("duck", False)))
         p = cls(clips=clips, tracks=tracks)
-        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers", "bg_fill"):
+        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level"):
             if k in d:
                 setattr(p, k, d[k])
         return p
@@ -460,16 +701,20 @@ def _add_input(args: list, c: Clip, fps: int, W: int = 1920, H: int = 1080):
 def _text_expr(c: Clip, dur: float):
     """(alpha, x, y, fontsize) drawtext expressions for a text clip's animation."""
     A = min(0.5, dur / 3)
-    x = f"w*{c.pip_x:.4f}-text_w/2"
-    y = f"h*{c.pip_y:.4f}-text_h/2"
+    x = f"w*({kf_expr(c, 'x', c.pip_x)})-text_w/2"
+    y = f"h*({kf_expr(c, 'y', c.pip_y)})-text_h/2"
     alpha, size = "1", str(int(c.text_size))
+    if has_kf(c, "scale"):
+        size = f"{int(c.text_size)}*({kf_expr(c, 'scale', 1.0)})"
     anim = c.text_anim
     if anim in ("fade", "slide", "pop", "type") and A > 0:
         alpha = f"if(lt(t,{A:.3f}),t/{A:.3f},if(gt(t,{dur - A:.3f}),max(0,({dur:.3f}-t)/{A:.3f}),1))"
     if anim == "slide" and A > 0:
         y += f"+h*0.06*max(0,1-t/{A:.3f})"
     if anim == "pop" and A > 0:
-        size = f"{int(c.text_size)}*(0.6+0.4*min(1,t/{A:.3f}))"
+        size = f"({size})*(0.6+0.4*min(1,t/{A:.3f}))"
+    if has_kf(c, "opacity"):
+        alpha = f"({alpha})*min(1,max(0,{kf_expr(c, 'opacity', c.opacity)}))"
     return alpha, x, y, size
 
 
@@ -494,8 +739,8 @@ def _text_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: s
                 with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:
                     fh.write(text[:i])
                 t0, t1 = A * (i - 1) / n, (A * i / n if i < n else dur + 1)
-                v.append(_drawtext(c, fname, txt, f"w*{c.pip_x:.4f}-tw/2".replace("tw", "text_w"),
-                                   f"h*{c.pip_y:.4f}-text_h/2", str(int(c.text_size)), "1")
+                _a, tx, ty, tsz = _text_expr(c, dur)
+                v.append(_drawtext(c, fname, txt, tx, ty, tsz, "1")
                          + f":enable='between(t,{t0:.3f},{t1:.3f})'")
         else:
             txt = f"text{k}.txt"
@@ -509,7 +754,7 @@ def _text_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: s
     if c.fade_out > 0:
         fo = min(c.fade_out, dur)
         v.append(f"fade=t=out:st={max(0.0, dur - fo):.3f}:d={fo:.3f}" + (":alpha=1" if overlay else ""))
-    if overlay and c.opacity < 0.999:
+    if overlay and c.opacity < 0.999 and not has_kf(c, "opacity"):
         v.append(f"colorchannelmixer=aa={max(0.0, c.opacity):.3f}")
     v.append(f"trim=duration={dur:.4f},setpts=PTS-STARTPTS")
     if overlay:
@@ -563,11 +808,14 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
         l, r_, t_, b = (max(0.0, min(0.95, x)) for x in (c.crop_l, c.crop_r, c.crop_t, c.crop_b))
         v.append(f"crop=iw*{max(0.05, 1 - l - r_):.4f}:ih*{max(0.05, 1 - t_ - b):.4f}:iw*{l:.4f}:ih*{t_:.4f}")
     if overlay:
-        bw = max(2, int(W * c.pip_scale) // 2 * 2)
-        bh = max(2, int(H * c.pip_scale) // 2 * 2)
+        # with size keyframes: work at the largest size here, animate the size at the very end
+        top = max([c.pip_scale] + [k_[1] for k_ in c.keyframes.get("scale", [])]) if has_kf(c, "scale") else c.pip_scale
+        bw = max(2, int(W * min(3.0, top)) // 2 * 2)
+        bh = max(2, int(H * min(3.0, top)) // 2 * 2)
         v.append(f"scale={bw}:{bh}:force_original_aspect_ratio=decrease")
         v.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
         v.append(f"setsar=1,fps={FPS},format=yuva420p")
+        v += _key_chain(c)
     elif bg == "blur":
         # letterbox bars filled with a blurred, zoomed copy of the picture
         v.append(f"setsar=1,split[fg{k}][bg{k}];"
@@ -580,10 +828,19 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
         v.append(f"scale={W}:{H}:force_original_aspect_ratio=decrease")
         v.append(f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black")
         v.append(f"setsar=1,fps={FPS},format=yuv420p")
-    if abs(c.brightness) > 1e-3 or abs(c.contrast - 1) > 1e-3 or abs(c.saturation - 1) > 1e-3:
-        v.append(f"eq=brightness={c.brightness:.3f}:contrast={c.contrast:.3f}:saturation={c.saturation:.3f}")
-    if c.grayscale:
-        v.append("hue=s=0")
+    if not overlay and (abs(c.zoom - 1) > 1e-3 or has_kf(c, "scale") or has_kf(c, "x") or has_kf(c, "y")):
+        tv = f"on/{FPS}"
+        Z = kf_expr(c, "scale", c.zoom, tv)
+        PX = kf_expr(c, "x", c.pan_x, tv)
+        PY = kf_expr(c, "y", c.pan_y, tv)
+        # zoom in on a 2x larger frame so slow zooms don't wobble
+        v.append(f"scale={W * 2}:{H * 2}:flags=bicubic")
+        v.append(f"zoompan=z='max(1,{Z})':x='(iw-iw/zoom)*min(1,max(0,{PX}))':y='(ih-ih/zoom)*min(1,max(0,{PY}))'"
+                 f":d=1:s={W}x{H}:fps={FPS},setsar=1,format=yuv420p")
+    col = _color_chain(c, str(k), workdir, fmt="yuva420p" if overlay else "yuv420p")
+    if col:
+        v += col
+        v.append("format=yuva420p" if overlay else "format=yuv420p")
     if c.text.strip() and font_name:
         txt = f"caption{k}.txt"
         with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:
@@ -601,16 +858,24 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
     if c.fade_out > 0:
         fo = min(c.fade_out, dur)
         v.append(f"fade=t=out:st={max(0.0, dur - fo):.3f}:d={fo:.3f}{alpha}")
-    if overlay and c.opacity < 0.999:
+    if overlay and has_kf(c, "opacity"):
+        OP = kf_expr(c, "opacity", c.opacity, "T")
+        v.append(f"geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*min(1,max(0,{OP}))'")
+    elif overlay and c.opacity < 0.999:
         v.append(f"colorchannelmixer=aa={max(0.0, c.opacity):.3f}")
+    if overlay and has_kf(c, "scale"):
+        S = kf_expr(c, "scale", c.pip_scale)
+        # fit inside (W*S x H*S), keeping the aspect ratio; evaluated every frame
+        v.append(f"scale=w='max(2,trunc(min({W}*({S}),{H}*({S})*iw/ih)/2)*2)':h=-2:eval=frame")
     v.append(f"trim=duration={dur:.4f},setpts=PTS-STARTPTS")
     if overlay:
         v.append(f"setpts=PTS+{c.start:.4f}/TB")
     return ",".join(v)
 
 
-def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0) -> str | None:
-    if c.still or not c.has_audio or c.muted or c.volume * volume_mult <= 0:
+def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0,
+                 duck: str | None = None) -> str | None:
+    if c.still or not c.has_audio or c.muted or (c.volume * volume_mult <= 0 and not has_kf(c, "volume")):
         return None
     dur = c.duration
     sp = max(c.speed, 0.01)
@@ -619,8 +884,12 @@ def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0) 
         a += _atempo_chain(sp)
     a.append("aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo")
     vol = c.volume * volume_mult
-    if abs(vol - 1.0) > 1e-3:
+    if has_kf(c, "volume"):
+        a.append(f"volume='max(0,{kf_expr(c, 'volume', c.volume)})*{volume_mult:.3f}':eval=frame")
+    elif abs(vol - 1.0) > 1e-3:
         a.append(f"volume={vol:.3f}")
+    if duck:
+        a.append(f"volume='{duck}':eval=frame")
     if c.fade_in > 0:
         a.append(f"afade=t=in:st=0:d={min(c.fade_in, dur):.3f}")
     if c.fade_out > 0:
@@ -633,7 +902,8 @@ def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0) 
 
 
 def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)",
-                         quality: str = "Balanced", workdir: str | None = None) -> tuple[list[str], str]:
+                         quality: str = "Balanced", workdir: str | None = None,
+                         encoder: str = "") -> tuple[list[str], str]:
     """Build the ffmpeg argument list. Returns (args, workdir).
 
     Font and caption text files are copied into `workdir` and ffmpeg runs there,
@@ -740,14 +1010,17 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
             if tr.kind == "video" and c.kind in ("video", "image", "text"):
                 filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=True) + f"[{tag}v]")
                 end = c.start + c.duration
-                ox, oy = ("0", "0") if c.kind == "text" else (f"main_w*{c.pip_x:.4f}-overlay_w/2",
-                                                              f"main_h*{c.pip_y:.4f}-overlay_h/2")
+                lt = f"(t-{c.start:.4f})"
+                ox, oy = ("0", "0") if c.kind == "text" else (
+                    f"'main_w*({kf_expr(c, 'x', c.pip_x, lt)})-overlay_w/2'",
+                    f"'main_h*({kf_expr(c, 'y', c.pip_y, lt)})-overlay_h/2'")
                 filters.append(f"{base_v}[{tag}v]overlay=x={ox}"
                                f":y={oy}:eof_action=pass"
                                f":enable='between(t,{c.start:.4f},{end:.4f})'[{tag}o]")
                 base_v = f"[{tag}o]"
             if not tr.muted:
-                ach = _audio_chain(k, c, delay=c.start)
+                dk = duck_expr(project, c.start) if (tr.kind == "audio" and tr.duck) else None
+                ach = _audio_chain(k, c, delay=c.start, duck=dk)
                 if ach:
                     filters.append(ach + f"[{tag}a]")
                     mix.append(f"[{tag}a]")
@@ -757,6 +1030,9 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
         args += ["-stream_loop", "-1", "-i", os.path.abspath(project.music_path)]
         m = [f"[{k}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
              f"volume={project.music_volume:.3f}", f"atrim=duration={total:.4f}"]
+        dk = duck_expr(project)
+        if dk:
+            m.append(f"volume='{dk}':eval=frame")
         if project.music_fade_out > 0:
             fo = min(project.music_fade_out, total)
             m.append(f"afade=t=out:st={max(0.0, total - fo):.3f}:d={fo:.3f}")
@@ -791,10 +1067,13 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
 
     crf = QUALITY.get(quality, 23)
     if not audio_only and not is_gif:
-        args += spec["v"]
-        if "libx264" in spec["v"]:
+        if encoder and "libx264" in spec["v"]:
+            args += gpu_args(encoder, crf)
+        elif "libx264" in spec["v"]:
+            args += spec["v"]
             args += ["-preset", SPEED_PRESETS.get(quality, "medium"), "-crf", str(crf), "-pix_fmt", "yuv420p"]
         else:
+            args += spec["v"]
             args += ["-crf", str(crf + 8), "-pix_fmt", "yuv420p"]
         args += ["-r", str(FPS)]
     if spec["a"] is not None:
