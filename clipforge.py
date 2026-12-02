@@ -16,13 +16,14 @@ import time
 from PySide6.QtCore import (Qt, QTimer, QUrl, QRectF, QSizeF, QPointF, QObject, Signal,
                             QRunnable, QThreadPool, QProcess, QMimeData, QSettings)
 from PySide6.QtGui import (QAction, QColor, QFont, QPainter, QPen, QBrush, QPixmap, QIcon,
-                           QKeySequence, QPalette, QPainterPath, QLinearGradient, QFontMetrics)
+                           QKeySequence, QPalette, QPainterPath, QLinearGradient, QFontMetrics, QTransform)
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QListWidget,
     QListWidgetItem, QPushButton, QLabel, QFileDialog, QMessageBox, QGraphicsView,
     QGraphicsScene, QGraphicsPixmapItem, QGraphicsTextItem, QGraphicsRectItem, QFormLayout,
+    QGraphicsPathItem, QGraphicsItem, QTabWidget, QMenu,
     QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QLineEdit, QGroupBox, QScrollArea,
     QDialog, QDialogButtonBox, QProgressDialog, QToolButton, QSlider, QColorDialog, QStyle,
     QAbstractItemView, QSizePolicy, QFrame, QPlainTextEdit)
@@ -228,6 +229,33 @@ class MediaBin(QListWidget):
         e.acceptProposedAction()
 
 
+# =========================================================================== transitions list
+TRANSITION_MIME = "application/x-clipforge-transition"
+
+
+class TransitionList(QListWidget):
+    applyRequested = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setDragEnabled(True)
+        self.setSpacing(2)
+        for label, name in E.TRANSITIONS.items():
+            if name == "none":
+                continue
+            it = QListWidgetItem("⇄  " + label)
+            it.setData(Qt.UserRole, name)
+            it.setSizeHint(QSizeF(100, 36).toSize())
+            self.addItem(it)
+        self.itemDoubleClicked.connect(lambda it: self.applyRequested.emit(it.data(Qt.UserRole)))
+
+    def mimeData(self, items):
+        md = QMimeData()
+        if items:
+            md.setData(TRANSITION_MIME, items[0].data(Qt.UserRole).encode())
+        return md
+
+
 # =========================================================================== timeline
 class Timeline(QWidget):
     seekRequested = Signal(float)
@@ -235,6 +263,7 @@ class Timeline(QWidget):
     edited = Signal()          # model changed (after undo snapshot was taken)
     aboutToEdit = Signal()     # take undo snapshot
     filesDropped = Signal(list, int)
+    transitionRequested = Signal(int, str)   # cut index, xfade name ("" = open menu)
 
     RULER_H = 30
     TRACK_H = 90
@@ -250,6 +279,8 @@ class Timeline(QWidget):
         self.selected = -1
         self._drag = None
         self._drop_index = None
+        self._drop_cut = None
+        self._hover_cut = None
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -265,28 +296,52 @@ class Timeline(QWidget):
         return max(0.0, (x - 12 + self.offset) / self.pps)
 
     def clip_rects(self):
-        rects, t = [], 0.0
+        rects = []
         y = self.RULER_H + 6
-        for c in self.project.clips:
+        for c, t in zip(self.project.clips, self.project.starts()):
             x0, x1 = self.x_of(t), self.x_of(t + c.duration)
             rects.append(QRectF(x0, y, max(2.0, x1 - x0), self.TRACK_H))
-            t += c.duration
         return rects
 
     def index_at(self, x, y):
-        for i, r in enumerate(self.clip_rects()):
-            if r.contains(x, y):
+        rects = self.clip_rects()
+        for i in reversed(range(len(rects))):   # later clips are drawn on top
+            if rects[i].contains(x, y):
                 return i
         return -1
 
     def insert_index_at(self, x):
         t = self.t_of(x)
-        acc = 0.0
-        for i, c in enumerate(self.project.clips):
-            if t < acc + c.duration / 2:
+        for i, (c, s0) in enumerate(zip(self.project.clips, self.project.starts())):
+            if t < s0 + c.duration / 2:
                 return i
-            acc += c.duration
         return len(self.project.clips)
+
+    def cut_rects(self):
+        """[(i, rect)] for the join between clip i and i+1 — where transitions go."""
+        out = []
+        st = self.project.starts()
+        y = self.RULER_H + 6
+        for i in range(len(self.project.clips) - 1):
+            d = self.project.transition_length(i)
+            if d > 0:
+                x0, x1 = self.x_of(st[i + 1]), self.x_of(st[i + 1] + d)
+            else:
+                xc = self.x_of(st[i + 1]); x0, x1 = xc - 9, xc + 9
+            if x1 - x0 < 18:
+                xc = (x0 + x1) / 2; x0, x1 = xc - 9, xc + 9
+            out.append((i, QRectF(x0, y + self.TRACK_H - 30, x1 - x0, 26)))
+        return out
+
+    def cut_at(self, x, y=None):
+        best, bd = -1, 1e9
+        for i, r in self.cut_rects():
+            if y is not None and not r.adjusted(-4, -60, 4, 4).contains(x, y):
+                continue
+            dd = abs(r.center().x() - x)
+            if dd < bd:
+                best, bd = i, dd
+        return best
 
     def zoom(self, factor, anchor_x=None):
         anchor_x = self.width() / 2 if anchor_x is None else anchor_x
@@ -407,6 +462,22 @@ class Timeline(QWidget):
                 p.fillRect(QRectF(r.left() + 1, r.top() + 18, 4, r.height() - 18), QColor(ACCENT))
                 p.fillRect(QRectF(r.right() - 5, r.top() + 18, 4, r.height() - 18), QColor(ACCENT))
 
+        # transition markers on each join
+        for i, r in self.cut_rects():
+            c = self.project.clips[i]
+            has = self.project.transition_length(i) > 0
+            path = QPainterPath(); path.addRoundedRect(r, 6, 6)
+            hl = self._hover_cut == i
+            p.fillPath(path, QColor("#ffb020") if has else QColor(20, 22, 26, 200 if hl else 140))
+            p.setPen(QPen(QColor("#ffd27a") if (has or hl) else QColor(120, 125, 135), 1.5))
+            p.drawPath(path)
+            p.setPen(QColor(20, 20, 20) if has else QColor(200, 205, 215))
+            p.setFont(QFont("Segoe UI", 9, QFont.Bold))
+            label = "⇄"
+            if has and r.width() > 70:
+                label = "⇄ " + E.TRANSITION_LABEL.get(c.transition, c.transition)
+            p.drawText(r, Qt.AlignCenter, fm.elidedText(label, Qt.ElideRight, int(r.width() - 4)))
+
         if not self.project.clips:
             p.setPen(QColor(120, 125, 135))
             p.setFont(QFont("Segoe UI", 10))
@@ -426,6 +497,11 @@ class Timeline(QWidget):
             p.drawText(QRectF(12, my, W, self.MUSIC_H), Qt.AlignVCenter, "♪ Music track — drop an audio file here")
 
         # drop indicator
+        if self._drop_cut is not None and self._drop_cut >= 0:
+            for i, r in self.cut_rects():
+                if i == self._drop_cut:
+                    p.setPen(QPen(QColor("#ffd84f"), 3)); p.setBrush(Qt.NoBrush)
+                    p.drawRoundedRect(r.adjusted(-3, -3, 3, 3), 7, 7)
         if self._drop_index is not None:
             x = self.x_of(self.project.start_of(self._drop_index))
             p.setPen(QPen(QColor("#ffd84f"), 3))
@@ -456,10 +532,16 @@ class Timeline(QWidget):
         pos = e.position()
         if e.button() != Qt.LeftButton:
             return
-        if pos.y() < self.RULER_H:
+        if pos.y() < self.RULER_H or abs(pos.x() - self.x_of(self.playhead)) <= 6:
+            # ruler, or grabbing the red playhead line itself → scrub
             self._drag = {"mode": "scrub"}
             self.seekRequested.emit(self.t_of(pos.x()))
             return
+        for i, r in self.cut_rects():
+            if r.contains(pos):
+                self._drag = None
+                self.transitionRequested.emit(i, "")
+                return
         edge = self._hit_edge(pos)
         if edge:
             c = self.project.clips[self.selected]
@@ -482,7 +564,17 @@ class Timeline(QWidget):
         d = self._drag
         if not d:
             edge = self._hit_edge(pos)
-            self.setCursor(Qt.SizeHorCursor if edge else Qt.ArrowCursor)
+            hov = next((i for i, r in self.cut_rects() if r.contains(pos)), None)
+            if hov != self._hover_cut:
+                self._hover_cut = hov
+                self.update()
+            on_head = abs(pos.x() - self.x_of(self.playhead)) <= 6 or pos.y() < self.RULER_H
+            self.setCursor(Qt.SizeHorCursor if (edge or on_head) else
+                           Qt.PointingHandCursor if hov is not None else Qt.ArrowCursor)
+            if hov is not None:
+                self.setToolTip("Click to choose a transition")
+            else:
+                self.setToolTip("")
             return
         if d["mode"] == "scrub":
             self.seekRequested.emit(self.t_of(pos.x()))
@@ -534,20 +626,34 @@ class Timeline(QWidget):
 
     # ---------- drag & drop of files
     def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls():
+        if e.mimeData().hasUrls() or e.mimeData().hasFormat(TRANSITION_MIME):
             e.acceptProposedAction()
 
     def dragMoveEvent(self, e):
-        if e.mimeData().hasUrls():
+        if e.mimeData().hasFormat(TRANSITION_MIME):
+            self._drop_cut = self.cut_at(e.position().x())
+            self.update()
+            e.acceptProposedAction()
+        elif e.mimeData().hasUrls():
             self._drop_index = self.insert_index_at(e.position().x())
             self.update()
             e.acceptProposedAction()
 
     def dragLeaveEvent(self, _e):
         self._drop_index = None
+        self._drop_cut = None
         self.update()
 
     def dropEvent(self, e):
+        if e.mimeData().hasFormat(TRANSITION_MIME):
+            cut = self.cut_at(e.position().x())
+            self._drop_cut = None
+            if cut >= 0:
+                kind = bytes(e.mimeData().data(TRANSITION_MIME)).decode()
+                self.transitionRequested.emit(cut, kind)
+            e.acceptProposedAction()
+            self.update()
+            return
         paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
         idx = self.insert_index_at(e.position().x())
         self._drop_index = None
@@ -557,6 +663,161 @@ class Timeline(QWidget):
 
 
 # =========================================================================== preview
+class Deck:
+    """One layer of the preview: its own media player plus the items that draw one clip.
+    Two decks let the preview blend the outgoing and incoming clip during a transition."""
+
+    def __init__(self, preview: "Preview", z: float):
+        self.preview = preview
+        # container clips its children to its path, which is how wipes/circles are drawn
+        self.container = QGraphicsPathItem()
+        self.container.setPen(Qt.NoPen)
+        self.container.setFlag(QGraphicsItem.ItemClipsChildrenToShape, True)
+        self.container.setZValue(z)
+        self.bg = QGraphicsRectItem(self.container)
+        self.bg.setBrush(QColor(0, 0, 0)); self.bg.setPen(Qt.NoPen)
+        self.video = QGraphicsVideoItem(self.container)
+        self.video.setAspectRatioMode(Qt.KeepAspectRatio)
+        self.image = QGraphicsPixmapItem(self.container)
+        self.image.setTransformationMode(Qt.SmoothTransformation)
+        self.text_bg = QGraphicsRectItem(self.container)
+        self.text_bg.setPen(Qt.NoPen); self.text_bg.setBrush(QColor(0, 0, 0, 115))
+        self.text = QGraphicsTextItem(self.container)
+        self.player = QMediaPlayer(preview)
+        self.audio = QAudioOutput(preview)
+        self.player.setAudioOutput(self.audio)
+        self.player.setVideoOutput(self.video)
+        self.clip_index = -1       # which timeline clip this deck currently shows
+        self.clip_sig = None       # snapshot of clip settings, to notice edits
+        self.pending_pos = None    # position to apply once the media finishes loading
+        self.want_play = False
+        self._img_path = None
+        self._src_pm = QPixmap()
+        self.player.mediaStatusChanged.connect(self._status)
+
+    # ---- media
+    def _status(self, st):
+        if st in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia) and self.pending_pos is not None:
+            self.player.setPosition(self.pending_pos)
+            self.pending_pos = None
+            # play() or pause() is needed to leave StoppedState, otherwise no frame is drawn
+            self.player.play() if self.want_play else self.player.pause()
+
+    def is_ready(self):
+        return self.player.mediaStatus() in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia,
+                                             QMediaPlayer.BufferingMedia, QMediaPlayer.EndOfMedia)
+
+    def set_position(self, ms: int, play: bool, tolerance_ms: int = 0):
+        self.want_play = play
+        if not self.is_ready():
+            self.pending_pos = ms
+            return
+        playing = self.player.playbackState() == QMediaPlayer.PlayingState
+        if not play:
+            if abs(self.player.position() - ms) > tolerance_ms or self.pending_pos is not None:
+                self.player.setPosition(ms)
+            if self.player.playbackState() != QMediaPlayer.PausedState:
+                self.player.pause()
+        else:
+            if not playing:
+                self.player.setPosition(ms)
+                self.player.play()
+            elif abs(self.player.position() - ms) > tolerance_ms:
+                self.player.setPosition(ms)   # resync drift
+
+    def release(self):
+        self.container.setVisible(False)
+        self.want_play = False
+        if self.player.playbackState() == QMediaPlayer.PlayingState:
+            self.player.pause()
+        self.audio.setVolume(0)
+
+    def load(self, index: int, clip: E.Clip):
+        sig = repr(sorted(clip.__dict__.items()))
+        if index == self.clip_index and sig == self.clip_sig:
+            return
+        self.clip_index, self.clip_sig = index, sig
+        if clip.kind != "image":
+            url = QUrl.fromLocalFile(clip.path)
+            if self.player.source() != url:
+                self.pending_pos = int(clip.in_point * 1000)
+                self.player.setSource(url)
+            self.player.setPlaybackRate(clip.speed)
+        else:
+            self.player.pause()
+        self.layout(clip)
+
+    # ---- drawing
+    def layout(self, clip: E.Clip):
+        W, H = self.preview.W, self.preview.H
+        self.bg.setRect(0, 0, W, H)
+        if clip.kind == "image":
+            self.video.setVisible(False)
+            if self._img_path != clip.path:
+                self._src_pm = QPixmap(clip.path)
+                self._img_path = clip.path
+            pm = self._src_pm
+            rot = clip.rotation % 360
+            boxw, boxh = (H, W) if rot in (90, 270) else (W, H)
+            if not pm.isNull():
+                pm = pm.scaled(int(boxw), int(boxh), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.image.setPixmap(pm)
+            self._place(self.image, pm.width(), pm.height(), clip, False)
+            self.image.setVisible(True)
+        else:
+            self.image.setVisible(False)
+            self._place(self.video, 0, 0, clip, True)
+            self.video.setVisible(True)
+        self._layout_text(clip)
+
+    def _place(self, item, w, h, clip: E.Clip, is_video: bool):
+        """Fit content of size (w,h) into the canvas honoring rotation & mirror."""
+        W, H = self.preview.W, self.preview.H
+        rot = clip.rotation % 360
+        boxw, boxh = (H, W) if rot in (90, 270) else (W, H)
+        item.setRotation(0)
+        item.setTransform(QTransform())
+        if is_video:
+            item.setSize(QSizeF(boxw, boxh))
+            cw, ch = boxw, boxh
+        else:
+            cw, ch = w, h
+        item.setTransformOriginPoint(cw / 2, ch / 2)
+        item.setPos((W - cw) / 2, (H - ch) / 2)
+        item.setRotation(rot)
+        if clip.flip_h:
+            item.setTransform(QTransform().translate(cw / 2, 0).scale(-1, 1).translate(-cw / 2, 0))
+
+    def _layout_text(self, clip):
+        W, H = self.preview.W, self.preview.H
+        t = clip.text.strip()
+        self.text.setVisible(bool(t))
+        self.text_bg.setVisible(bool(t) and clip.text_box)
+        if not t:
+            return
+        f = QFont("Arial"); f.setBold(True); f.setPixelSize(max(6, int(clip.text_size)))
+        self.text.setFont(f)
+        self.text.setDefaultTextColor(QColor(clip.text_color))
+        self.text.setPlainText(clip.text)
+        self.text.document().setDocumentMargin(0)
+        br = self.text.boundingRect()
+        x = (W - br.width()) / 2
+        y = {"top": H * 0.07, "center": (H - br.height()) / 2}.get(clip.text_pos, H - br.height() - H * 0.07)
+        self.text.setPos(x, y)
+        self.text_bg.setRect(x - 14, y - 14, br.width() + 28, br.height() + 28)
+
+    def reset_effect(self):
+        W, H = self.preview.W, self.preview.H
+        c = self.container
+        path = QPainterPath(); path.addRect(0, 0, W, H)
+        c.setPath(path)
+        c.setPos(0, 0)
+        c.setOpacity(1.0)
+        c.setTransformOriginPoint(W / 2, H / 2)
+        c.setScale(1.0)
+        c.setVisible(True)
+
+
 class Preview(QGraphicsView):
     def __init__(self):
         super().__init__()
@@ -567,36 +828,33 @@ class Preview(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFrameShape(QFrame.NoFrame)
         self.setRenderHint(QPainter.SmoothPixmapTransform)
+        self.W, self.H = 1920, 1080
         self.canvas = QGraphicsRectItem()
         self.canvas.setBrush(QColor(0, 0, 0)); self.canvas.setPen(Qt.NoPen)
         self.scene_.addItem(self.canvas)
-        self.video = QGraphicsVideoItem()
-        self.video.setAspectRatioMode(Qt.KeepAspectRatio)
-        self.scene_.addItem(self.video)
-        self.image = QGraphicsPixmapItem()
-        self.image.setTransformationMode(Qt.SmoothTransformation)
-        self.scene_.addItem(self.image)
-        self.text = QGraphicsTextItem()
-        self.text.setZValue(10)
-        self.scene_.addItem(self.text)
-        self.text_bg = QGraphicsRectItem()
-        self.text_bg.setZValue(9); self.text_bg.setPen(Qt.NoPen); self.text_bg.setBrush(QColor(0, 0, 0, 115))
-        self.scene_.addItem(self.text_bg)
+        self.decks = [Deck(self, 1), Deck(self, 2)]
+        for d in self.decks:
+            self.scene_.addItem(d.container)
+            d.container.setVisible(False)
+        self.flash = QGraphicsRectItem()          # used by fade-to-black / fade-to-white
+        self.flash.setPen(Qt.NoPen); self.flash.setZValue(50); self.flash.setVisible(False)
+        self.scene_.addItem(self.flash)
         self.placeholder = QGraphicsTextItem("No clip")
         self.placeholder.setDefaultTextColor(QColor(110, 110, 120))
         self.scene_.addItem(self.placeholder)
-        self.W, self.H = 1920, 1080
-        self._img_path = None
         self.set_canvas(1920, 1080)
 
     def set_canvas(self, w, h):
         self.W, self.H = w, h
         self.canvas.setRect(0, 0, w, h)
+        self.flash.setRect(0, 0, w, h)
         self.scene_.setSceneRect(0, 0, w, h)
         f = QFont("Segoe UI"); f.setPixelSize(int(h * 0.05))
         self.placeholder.setFont(f)
         br = self.placeholder.boundingRect()
         self.placeholder.setPos((w - br.width()) / 2, (h - br.height()) / 2)
+        for d in self.decks:
+            d.clip_sig = None          # force re-layout at the new size
         self.refit()
 
     def refit(self):
@@ -606,71 +864,41 @@ class Preview(QGraphicsView):
         super().resizeEvent(e)
         self.refit()
 
-    def _place(self, item, w, h, clip: E.Clip, is_video: bool):
-        """Fit content of size (w,h) into canvas honoring rotation & flip."""
-        rot = clip.rotation % 360
-        boxw, boxh = (self.H, self.W) if rot in (90, 270) else (self.W, self.H)
-        item.setTransformOriginPoint(0, 0)
-        item.setRotation(0)
-        item.setTransform(item.transform().fromScale(1, 1))
-        if is_video:
-            item.setSize(QSizeF(boxw, boxh))
-            cw, ch = boxw, boxh
-        else:
-            cw, ch = w, h
-        item.setTransformOriginPoint(cw / 2, ch / 2)
-        item.setPos((self.W - cw) / 2, (self.H - ch) / 2)
-        item.setRotation(rot)
-        if clip.flip_h:
-            from PySide6.QtGui import QTransform
-            t = QTransform().translate(cw / 2, 0).scale(-1, 1).translate(-cw / 2, 0)
-            item.setTransform(t)
-        else:
-            from PySide6.QtGui import QTransform
-            item.setTransform(QTransform())
-
-    def show_clip(self, clip: E.Clip | None):
-        self.placeholder.setVisible(clip is None)
-        if clip is None:
-            self.video.setVisible(False); self.image.setVisible(False)
-            self.text.setVisible(False); self.text_bg.setVisible(False)
-            return
-        if clip.kind == "image":
-            self.video.setVisible(False)
-            if self._img_path != clip.path:
-                self._src_pm = QPixmap(clip.path)
-                self._img_path = clip.path
-            pm = self._src_pm
-            rot = clip.rotation % 360
-            boxw, boxh = (self.H, self.W) if rot in (90, 270) else (self.W, self.H)
-            if not pm.isNull():
-                pm = pm.scaled(int(boxw), int(boxh), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.image.setPixmap(pm)
-            self._place(self.image, pm.width(), pm.height(), clip, False)
-            self.image.setVisible(True)
-        else:
-            self.image.setVisible(False)
-            self._place(self.video, 0, 0, clip, True)
-            self.video.setVisible(True)
-        self._update_text(clip)
-
-    def _update_text(self, clip):
-        t = clip.text.strip()
-        self.text.setVisible(bool(t))
-        self.text_bg.setVisible(bool(t) and clip.text_box)
-        if not t:
-            return
-        f = QFont("Arial"); f.setBold(True); f.setPixelSize(max(6, int(clip.text_size)))
-        self.text.setFont(f)
-        self.text.setDefaultTextColor(QColor(clip.text_color))
-        self.text.setPlainText(clip.text)
-        doc = self.text.document(); doc.setDocumentMargin(0)
-        br = self.text.boundingRect()
-        x = (self.W - br.width()) / 2
-        y = {"top": self.H * 0.07, "center": (self.H - br.height()) / 2}.get(
-            clip.text_pos, self.H - br.height() - self.H * 0.07)
-        self.text.setPos(x, y)
-        self.text_bg.setRect(x - 14, y - 14, br.width() + 28, br.height() + 28)
+    def apply_transition(self, kind: str, p: float, out_deck: Deck, in_deck: Deck):
+        """Draw transition `kind` at progress p (0..1) between two decks, mirroring ffmpeg's xfade."""
+        W, H = self.W, self.H
+        p = max(0.0, min(1.0, p))
+        out_deck.reset_effect(); in_deck.reset_effect()
+        out_deck.container.setZValue(1); in_deck.container.setZValue(2)
+        self.flash.setVisible(False)
+        c = in_deck.container
+        if kind in ("wipeleft", "wiperight", "wipeup", "wipedown"):
+            r = {"wipeleft": QRectF(W * (1 - p), 0, W * p, H), "wiperight": QRectF(0, 0, W * p, H),
+                 "wipeup": QRectF(0, H * (1 - p), W, H * p), "wipedown": QRectF(0, 0, W, H * p)}[kind]
+            path = QPainterPath(); path.addRect(r); c.setPath(path)
+        elif kind in ("slideleft", "slideright", "slideup", "slidedown"):
+            dx, dy = {"slideleft": (-W, 0), "slideright": (W, 0), "slideup": (0, -H), "slidedown": (0, H)}[kind]
+            out_deck.container.setPos(dx * p, dy * p)
+            c.setPos(-dx * (1 - p), -dy * (1 - p))
+        elif kind in ("circleopen", "circleclose"):
+            R = (W ** 2 + H ** 2) ** 0.5 / 2
+            if kind == "circleopen":
+                path = QPainterPath(); path.addEllipse(QPointF(W / 2, H / 2), R * p, R * p)
+            else:
+                full = QPainterPath(); full.addRect(0, 0, W, H)
+                hole = QPainterPath(); hole.addEllipse(QPointF(W / 2, H / 2), R * (1 - p), R * (1 - p))
+                path = full.subtracted(hole)
+            c.setPath(path)
+        elif kind in ("fadeblack", "fadewhite"):
+            self.flash.setBrush(QColor(0, 0, 0) if kind == "fadeblack" else QColor(255, 255, 255))
+            self.flash.setOpacity(p * 2 if p < 0.5 else (1 - p) * 2)
+            self.flash.setVisible(True)
+            c.setVisible(p >= 0.5)
+        elif kind == "zoomin":
+            out_deck.container.setScale(1 + p)
+            c.setOpacity(p)
+        else:  # fade, dissolve, pixelize, radial…: show as a cross-dissolve
+            c.setOpacity(p)
 
 
 # =========================================================================== properties
@@ -718,6 +946,12 @@ class PropertiesPanel(QScrollArea):
         self.fout = dspin(0, 30, 0.25, 2, " s"); f.addRow("Fade out", self.fout)
         lay.addWidget(g)
 
+        g = QGroupBox("Transition to next clip"); f = QFormLayout(g)
+        self.trans = QComboBox(); self.trans.addItems(E.TRANSITIONS.keys()); f.addRow("Type", self.trans)
+        self.trans_d = dspin(0.1, 10, 0.25, 2, " s"); f.addRow("Length", self.trans_d)
+        lay.addWidget(g)
+        self.trans_box = g
+
         g = QGroupBox("Color && transform"); f = QFormLayout(g)
         self.bright = dspin(-1, 1, 0.05); f.addRow("Brightness", self.bright)
         self.contrast = dspin(0, 3, 0.05); f.addRow("Contrast", self.contrast)
@@ -745,6 +979,8 @@ class PropertiesPanel(QScrollArea):
         for c in (self.mute, self.gray, self.flip, self.tbox):
             c.toggled.connect(self._commit)
         self.rot.currentIndexChanged.connect(self._commit)
+        self.trans.currentIndexChanged.connect(self._commit)
+        self.trans_d.valueChanged.connect(self._commit)
         self.tpos.currentIndexChanged.connect(self._commit)
         self._text_timer = QTimer(self, singleShot=True, interval=350, timeout=self._commit)
         self.text.textChanged.connect(self._text_timer.start)
@@ -789,6 +1025,8 @@ class PropertiesPanel(QScrollArea):
         self.gray.setChecked(clip.grayscale)
         self.rot.setCurrentIndex((clip.rotation // 90) % 4)
         self.flip.setChecked(clip.flip_h)
+        self.trans.setCurrentText(E.TRANSITION_LABEL.get(clip.transition, "None (cut)"))
+        self.trans_d.setValue(clip.transition_duration)
         if self.text.toPlainText() != clip.text:
             self.text.setPlainText(clip.text)
         self.tsize.setValue(clip.text_size); self.tpos.setCurrentText(clip.text_pos)
@@ -817,6 +1055,8 @@ class PropertiesPanel(QScrollArea):
         c.grayscale = self.gray.isChecked()
         c.rotation = self.rot.currentIndex() * 90
         c.flip_h = self.flip.isChecked()
+        c.transition = E.TRANSITIONS.get(self.trans.currentText(), "none")
+        c.transition_duration = self.trans_d.value()
         c.text = self.text.toPlainText()
         c.text_size = self.tsize.value()
         c.text_pos = self.tpos.currentText()
@@ -881,18 +1121,11 @@ class MainWindow(QMainWindow):
         # playback state
         self.t = 0.0
         self.playing = False
-        self.cur_index = -1
-        self._pending_pos = None
         self._clock_ref = None
-        self.player = QMediaPlayer(self)
-        self.audio = QAudioOutput(self)
-        self.player.setAudioOutput(self.audio)
-        self.player.mediaStatusChanged.connect(self._media_status)
         self.tick = QTimer(self, interval=30, timeout=self._on_tick)
 
         self._build_ui()
         self._build_actions()
-        self.player.setVideoOutput(self.preview.video)
         self.resize(1500, 920)
         self.showMaximized()
         self._refresh_all()
@@ -918,12 +1151,35 @@ class MainWindow(QMainWindow):
         hint = QLabel("Double-click or drag to the timeline.\nAudio files become background music.")
         hint.setStyleSheet("color:#6c7385; font-size:13px;")
         ll.addWidget(hint)
-        top.addWidget(left)
+        trw = QWidget(); tl_ = QVBoxLayout(trw); tl_.setContentsMargins(0, 6, 0, 0)
+        self.transitions = TransitionList()
+        self.transitions.applyRequested.connect(self.apply_transition_here)
+        tl_.addWidget(self.transitions, 1)
+        th = QLabel("Drag a transition onto the join between two clips,\n"
+                    "or double-click to add it at the playhead.\n"
+                    "Click a ⇄ marker on the timeline to change it.")
+        th.setStyleSheet("color:#6c7385; font-size:13px;")
+        tl_.addWidget(th)
+        self.left_tabs = QTabWidget()
+        self.left_tabs.addTab(left, "Media")
+        self.left_tabs.addTab(trw, "Transitions")
+        top.addWidget(self.left_tabs)
 
         # preview + transport
         mid = QWidget(); ml = QVBoxLayout(mid); ml.setContentsMargins(0, 0, 0, 0)
         self.preview = Preview()
         ml.addWidget(self.preview, 1)
+        self.scrub = QSlider(Qt.Horizontal)
+        self.scrub.setToolTip("Drag to scrub through the video")
+        self.scrub.setRange(0, 1000)
+        self.scrub.valueChanged.connect(lambda v: self.seek(v / 1000.0))
+        self.scrub.sliderPressed.connect(self.pause)
+        self.scrub.setStyleSheet("QSlider { min-height: 26px; }"
+                                 "QSlider::groove:horizontal { height: 8px; background:#3a3e48; border-radius:4px; }"
+                                 "QSlider::sub-page:horizontal { background:#4f8cff; border-radius:4px; }"
+                                 "QSlider::handle:horizontal { width: 20px; margin: -7px 0; border-radius: 10px;"
+                                 " background: white; }")
+        ml.addWidget(self.scrub)
         tr = QHBoxLayout()
 
         def tb(icon, tip, slot):
@@ -993,6 +1249,7 @@ class MainWindow(QMainWindow):
         self.timeline.aboutToEdit.connect(self.snapshot)
         self.timeline.edited.connect(self._clip_edited)
         self.timeline.filesDropped.connect(lambda paths, idx: self.add_to_timeline(paths, idx))
+        self.timeline.transitionRequested.connect(self.on_transition_request)
         tll.addWidget(self.timeline, 1)
         vsplit.addWidget(tl)
         vsplit.setSizes([560, 270])
@@ -1034,6 +1291,10 @@ class MainWindow(QMainWindow):
         act(m, "Move clip &right", lambda: self.move_clip(1), "Ctrl+Right")
         act(m, "Trim start to playhead", self.trim_start, "Q")
         act(m, "Trim end to playhead", self.trim_end, "W")
+        m.addSeparator()
+        act(m, "Add crossfade at playhead", lambda: self.apply_transition_here("fade"), "T")
+        act(m, "Crossfade between all clips", self.crossfade_all)
+        act(m, "Remove all transitions", self.remove_all_transitions)
 
         m = mb.addMenu("&Playback")
         act(m, "Play / Pause", self.toggle_play, "Space")
@@ -1094,9 +1355,9 @@ class MainWindow(QMainWindow):
         self.music_vol.blockSignals(False)
         sel = self.timeline.selected
         self.props.set_clip(self.project.clips[sel] if 0 <= sel < len(self.project.clips) else None)
-        self.cur_index = -1
-        self.seek(min(self.t, self.project.duration))
-        self.timeline.update()
+        self.t = min(self.t, self.project.duration)
+        self.reload_preview()
+        self._update_time()
         self._update_title()
 
     def _clip_edited(self):
@@ -1105,9 +1366,9 @@ class MainWindow(QMainWindow):
         sel = self.timeline.selected
         if 0 <= sel < len(self.project.clips) and self.sender() is self.timeline:
             self.props.set_clip(self.project.clips[sel])
-        self.cur_index = -1   # force reload so trims/speed apply in preview
-        self.seek(min(self.t, self.project.duration))
-        self.timeline.update()
+        self.t = min(self.t, self.project.duration)
+        self.reload_preview()      # so trims/speed/effects apply in the preview
+        self._update_time()
 
     def _selection_changed(self, idx):
         self.props.set_clip(self.project.clips[idx] if 0 <= idx < len(self.project.clips) else None)
@@ -1118,8 +1379,7 @@ class MainWindow(QMainWindow):
             self.snapshot()
             self.project.width, self.project.height = w, h
             self.preview.set_canvas(w, h)
-            self.cur_index = -1
-            self.seek(self.t)
+            self.reload_preview()
 
     # ---------------------------------------------------------------- media
     def import_dialog(self):
@@ -1225,6 +1485,7 @@ class MainWindow(QMainWindow):
         else:
             c.out_point = cut; b.in_point = cut
         c.fade_out = 0; b.fade_in = 0
+        c.transition = "none"      # the outgoing transition stays at the end of the second half
         self.project.clips.insert(idx + 1, b)
         self.timeline.selected = idx + 1
         self._refresh_all()
@@ -1261,6 +1522,72 @@ class MainWindow(QMainWindow):
             self.timeline.selected = idx
             self._refresh_all()
 
+    # ---------------------------------------------------------------- transitions
+    def set_transition(self, cut: int, kind: str, duration: float | None = None):
+        if not (0 <= cut < len(self.project.clips) - 1):
+            return
+        self.snapshot()
+        c = self.project.clips[cut]
+        c.transition = kind
+        if duration is not None:
+            c.transition_duration = duration
+        self.timeline.selected = cut
+        self._refresh_all()
+        name = E.TRANSITION_LABEL.get(kind, kind)
+        self.statusBar().showMessage(f"Transition: {name}" if kind != "none" else "Transition removed", 2500)
+        if kind != "none":   # jump to just before the transition so it can be previewed with Space
+            self.seek(max(0.0, self.project.start_of(cut + 1) - 0.5))
+
+    def nearest_cut(self, t: float) -> int:
+        st = self.project.starts()
+        if len(st) < 2:
+            return -1
+        return min(range(len(st) - 1), key=lambda i: abs(st[i + 1] - t))
+
+    def apply_transition_here(self, kind: str):
+        cut = self.nearest_cut(self.t)
+        if cut < 0:
+            self.statusBar().showMessage("Add at least two clips to use transitions", 3000)
+            return
+        self.set_transition(cut, kind)
+
+    def on_transition_request(self, cut: int, kind: str):
+        if kind:
+            self.set_transition(cut, kind)
+            return
+        from PySide6.QtGui import QCursor
+        c = self.project.clips[cut]
+        menu = QMenu(self)
+        menu.addSection("Transition")
+        for label, name in E.TRANSITIONS.items():
+            a = menu.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(c.transition == name or (name == "none" and c.transition in ("", "none")))
+            a.triggered.connect(lambda _=False, n=name: self.set_transition(cut, n))
+        menu.addSection("Duration")
+        for d in (0.5, 1.0, 1.5, 2.0, 3.0):
+            a = menu.addAction(f"{d:g} s")
+            a.setCheckable(True)
+            a.setChecked(abs(c.transition_duration - d) < 1e-6)
+            a.triggered.connect(lambda _=False, dd=d: self.set_transition(
+                cut, c.transition if c.transition not in ("", "none") else "fade", dd))
+        menu.exec(QCursor.pos())
+
+    def crossfade_all(self):
+        if len(self.project.clips) < 2:
+            return
+        self.snapshot()
+        for c in self.project.clips[:-1]:
+            if c.transition in ("", "none"):
+                c.transition = "fade"
+        self._refresh_all()
+
+    def remove_all_transitions(self):
+        self.snapshot()
+        for c in self.project.clips:
+            c.transition = "none"
+        self._refresh_all()
+
     def duplicate(self):
         i = self._sel()
         if i < 0:
@@ -1291,48 +1618,77 @@ class MainWindow(QMainWindow):
         self._refresh_all()
 
     # ---------------------------------------------------------------- playback
-    def _load_clip(self, idx):
-        """Make the preview show clip idx (loading its media if needed)."""
-        self.cur_index = idx
-        clip = self.project.clips[idx] if 0 <= idx < len(self.project.clips) else None
-        self.preview.show_clip(clip)
-        if clip is None or clip.kind == "image":
-            self.player.pause()
-            return
-        url = QUrl.fromLocalFile(clip.path)
-        if self.player.source() != url:
-            self.player.setSource(url)
-        self.player.setPlaybackRate(clip.speed)
-        self.audio.setVolume(0 if clip.muted else min(1.0, clip.volume))
+    # Clip i always plays on deck i % 2, so during a transition the outgoing and
+    # incoming clips are on different decks and can be blended.
+    @property
+    def player(self):          # main deck's player (kept for convenience / tests)
+        idx, _ = self.project.clip_at(self.t)
+        return self.preview.decks[max(idx, 0) % 2].player
 
-    def _media_status(self, st):
-        if st in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia) and self._pending_pos is not None:
-            self.player.setPosition(self._pending_pos)
-            self._pending_pos = None
-            if self.playing:
-                self.player.play()
+    @property
+    def audio(self):
+        idx, _ = self.project.clip_at(self.t)
+        return self.preview.decks[max(idx, 0) % 2].audio
+
+    def reload_preview(self):
+        for d in self.preview.decks:
+            d.clip_sig = None
+        self.render(self.t, self.playing, exact=True)
+
+    def render(self, t: float, playing: bool, exact: bool = False):
+        """Make the preview show timeline time t (playing or paused)."""
+        proj = self.project
+        decks = self.preview.decks
+        active = proj.active_at(t) if proj.clips else []
+        self.preview.placeholder.setVisible(not active)
+        used = set()
+        for idx, start in active:
+            deck = decks[idx % 2]
+            used.add(id(deck))
+            c = proj.clips[idx]
+            deck.load(idx, c)
+            if c.kind != "image":
+                pos = int((c.in_point + (t - start) * c.speed) * 1000)
+                pos = min(pos, int(c.out_point * 1000) - 1)
+                deck.set_position(pos, playing, tolerance_ms=(250 if playing else (0 if exact else 15)))
+        # preload the next clip so cuts and transitions start without a hiccup
+        if active:
+            nxt = active[-1][0] + 1
+            if nxt < len(proj.clips) and t > proj.start_of(nxt) - 1.5:
+                deck = decks[nxt % 2]
+                if id(deck) not in used:
+                    c = proj.clips[nxt]
+                    deck.load(nxt, c)
+                    if c.kind != "image":
+                        deck.set_position(int(c.in_point * 1000), False, tolerance_ms=50)
+                    deck.container.setVisible(False)
+                    deck.audio.setVolume(0)
+                    used.add(id(deck))
+        for d in decks:
+            if id(d) not in used:
+                d.release()
+        # visuals + audio levels
+        def vol(c):
+            return 0.0 if c.muted or c.kind == "image" else min(1.0, c.volume)
+        if len(active) == 2:
+            (i0, _s0), (i1, s1) = active
+            d = proj.transition_length(i0)
+            p = (t - s1) / d if d > 0 else 1.0
+            self.preview.apply_transition(proj.clips[i0].transition, p, decks[i0 % 2], decks[i1 % 2])
+            decks[i0 % 2].audio.setVolume(vol(proj.clips[i0]) * (1 - p))
+            decks[i1 % 2].audio.setVolume(vol(proj.clips[i1]) * p)
+        elif len(active) == 1:
+            i = active[0][0]
+            decks[i % 2].reset_effect()
+            decks[i % 2].container.setZValue(2)
+            self.preview.flash.setVisible(False)
+            decks[i % 2].audio.setVolume(vol(proj.clips[i]))
 
     def seek(self, t: float):
         t = max(0.0, min(t, self.project.duration))
         self.t = t
-        if not self.project.clips:
-            self._load_clip(-1)
-            self._update_time()
-            return
-        idx, start = self.project.clip_at(t)
-        if idx != self.cur_index:
-            self._load_clip(idx)
-        c = self.project.clips[idx]
-        if c.kind != "image":
-            pos = int((c.in_point + (t - start) * c.speed) * 1000)
-            if self.player.mediaStatus() in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia,
-                                             QMediaPlayer.BufferingMedia, QMediaPlayer.EndOfMedia):
-                self.player.setPosition(pos)
-                if not self.playing:
-                    self.player.pause()  # renders the frame at the new position
-            else:
-                self._pending_pos = pos
         self._clock_ref = (time.monotonic(), t)
+        self.render(t, self.playing, exact=not self.playing)
         self._update_time()
 
     def step(self, frames):
@@ -1349,50 +1705,39 @@ class MainWindow(QMainWindow):
         if not self.project.clips:
             return
         if self.t >= self.project.duration - 0.05:
-            self.seek(0)
+            self.t = 0.0
         self.playing = True
         self.play_btn.setIcon(self.style().standardIcon(QStyle.SP_MediaPause))
-        idx, _ = self.project.clip_at(self.t)
-        if self.project.clips[idx].kind != "image":
-            self.player.play()
         self._clock_ref = (time.monotonic(), self.t)
+        self.render(self.t, True, exact=True)
         self.tick.start()
 
     def pause(self):
+        was = self.playing
         self.playing = False
         self.play_btn.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay))
-        self.player.pause()
         self.tick.stop()
+        if was:
+            self.render(self.t, False)
 
     def _on_tick(self):
         if not self.project.clips:
             self.pause(); return
-        idx = self.cur_index
-        if not (0 <= idx < len(self.project.clips)):
-            self.seek(self.t); return
-        c = self.project.clips[idx]
-        start = self.project.start_of(idx)
-        if c.kind == "image" or self._pending_pos is not None:
-            t0, base = self._clock_ref
-            t = base + (time.monotonic() - t0)
-        else:
-            t = start + (self.player.position() / 1000.0 - c.in_point) / max(c.speed, 0.01)
-            t = max(t, start)
-        end = start + c.duration
-        if t >= end - 0.02 or (c.kind != "image" and self.player.mediaStatus() == QMediaPlayer.EndOfMedia):
-            if idx + 1 >= len(self.project.clips):
-                self.pause()
-                self.seek(self.project.duration)
-                return
-            self._load_clip(idx + 1)
-            self.seek(end)
-            nc = self.project.clips[idx + 1]
-            if nc.kind != "image":
-                self.player.play()
-            else:
-                self.player.pause()
+        t0, base = self._clock_ref
+        t = base + (time.monotonic() - t0)
+        # if the main clip's media is still loading, hold the clock so audio/video don't jump
+        idx, _ = self.project.clip_at(self.t)
+        deck = self.preview.decks[idx % 2]
+        if self.project.clips[idx].kind != "image" and deck.pending_pos is not None:
+            self._clock_ref = (time.monotonic(), self.t)
+            return
+        if t >= self.project.duration:
+            self.t = self.project.duration
+            self.pause()
+            self.seek(self.project.duration)
             return
         self.t = t
+        self.render(t, True)
         self._update_time()
 
     def _update_time(self):
@@ -1400,7 +1745,13 @@ class MainWindow(QMainWindow):
         if self.playing:
             self.timeline.ensure_visible(self.t)
         self.timeline.update()
-        self.time_lbl.setText(f"{fmt_time(self.t)} / {fmt_time(self.project.duration)}")
+        dur = self.project.duration
+        self.time_lbl.setText(f"{fmt_time(self.t)} / {fmt_time(dur)}")
+        if not self.scrub.isSliderDown():
+            self.scrub.blockSignals(True)
+            self.scrub.setRange(0, max(1, int(dur * 1000)))
+            self.scrub.setValue(int(self.t * 1000))
+            self.scrub.blockSignals(False)
 
     # ---------------------------------------------------------------- project files
     def _confirm_discard(self) -> bool:
@@ -1471,7 +1822,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):
         if self._confirm_discard():
-            self.player.stop()
+            for d in self.preview.decks:
+                d.player.stop()
             e.accept()
         else:
             e.ignore()
@@ -1581,6 +1933,7 @@ J / L — Back / forward 5 seconds
 Home / End — Start / end of timeline
 S — Split clip at playhead
 Q / W — Trim clip start / end to playhead
+T — Add a crossfade at the cut nearest the playhead
 Delete — Delete selected clip
 Ctrl+D — Duplicate clip
 Ctrl+← / Ctrl+→ — Move clip earlier / later
@@ -1591,7 +1944,8 @@ Ctrl+S — Save project
 Ctrl+mouse wheel — Zoom timeline
 
 Timeline: drag clips to reorder, drag the blue edges of the
-selected clip to trim, click the ruler to scrub.""".strip())
+selected clip to trim, drag the ruler or the red playhead to scrub.
+Click a ⇄ marker between clips to pick a transition.""".strip())
 
 
 # =========================================================================== theme / main
@@ -1768,6 +2122,48 @@ def run_selftest(app, win) -> None:
         check(win.player.error() == QMediaPlayer.NoError, f"media player error: {win.player.errorString()}")
         win.pause()
         check(vid in THUMBS.pix, "thumbnail generated")
+        # scrubbing while paused must show the frame at that time
+        win.seek(0.5)
+        QTimer.singleShot(900, scrub_a)
+
+    def frame_time(deck):
+        f = deck.video.videoSink().videoFrame()
+        return f.startTime() / 1e6 if f.isValid() and f.startTime() >= 0 else -1.0
+
+    def scrub_a():
+        deck = win.preview.decks[0]
+        ft = frame_time(deck)
+        check(abs(ft - 0.5) < 0.25, f"paused scrub to 0.5s shows frame at {ft:.2f}s")
+        win.seek(3.0)
+        QTimer.singleShot(900, scrub_b)
+
+    def scrub_b():
+        ft = frame_time(win.preview.decks[0])
+        check(abs(ft - 3.0) < 0.25, f"paused scrub to 3.0s shows frame at {ft:.2f}s")
+        win.scrub.setValue(1500)   # the seek bar under the preview
+        check(abs(win.t - 1.5) < 0.01, f"seek bar moves playhead (t={win.t:.2f})")
+        # transitions
+        win.set_transition(0, "fade", 1.0)
+        st = win.project.starts()
+        check(abs(st[1] - 3.0) < 0.01 and abs(win.project.duration - 8.0) < 0.01,
+              f"crossfade overlaps clips (starts {st}, length {win.project.duration:.2f})")
+        win.seek(3.5)
+        d0, d1 = win.preview.decks
+        both = d0.container.isVisible() and d1.container.isVisible()
+        check(both and 0.3 < d1.container.opacity() < 0.7,
+              f"preview blends both clips mid-transition (opacity {d1.container.opacity():.2f})")
+        win.set_transition(0, "slideleft", 1.0)
+        win.seek(3.5)
+        check(d0.container.pos().x() < -100 and d1.container.pos().x() > 100,
+              f"slide moves both clips ({d0.container.pos().x():.0f}, {d1.container.pos().x():.0f})")
+        win.set_transition(0, "fade", 1.0)
+        # play through the transition
+        win.seek(2.5); win.play()
+        QTimer.singleShot(2000, after_transition_play)
+
+    def after_transition_play():
+        check(win.t > 3.9, f"playback runs through the transition (t={win.t:.2f})")
+        win.pause()
         frames = STRIPS.frames.get(vid, [])
         check(len(frames) >= 6, f"timeline filmstrip has {len(frames)} frames from across the video")
         # export, exactly as the Export button does it
@@ -1776,7 +2172,7 @@ def run_selftest(app, win) -> None:
         r = E.run_quiet(args, cwd=wd)
         if r.returncode != 0:
             log(r.stderr.decode("utf-8", "replace")[-3000:])
-        check(r.returncode == 0 and os.path.exists(out), f"export mp4 (code {r.returncode})")
+        check(r.returncode == 0 and os.path.exists(out), f"export mp4 with transition (code {r.returncode})")
         if os.path.exists(out):
             d = E.probe(out).duration
             check(abs(d - win.project.duration) < 0.3, f"export duration {d:.2f} vs {win.project.duration:.2f}")
@@ -1799,6 +2195,9 @@ def run_selftest(app, win) -> None:
         return run
 
     step2 = guarded(step2)
+    scrub_a = guarded(scrub_a)
+    scrub_b = guarded(scrub_b)
+    after_transition_play = guarded(after_transition_play)
     QTimer.singleShot(500, guarded(step1))
     QTimer.singleShot(60000, lambda: (_SELFTEST_FAILURES.append("timeout"), finish()))
 

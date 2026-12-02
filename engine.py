@@ -65,6 +65,30 @@ def find_font() -> str | None:
 
 
 # --------------------------------------------------------------------------- model
+# Transition name shown in the UI -> ffmpeg xfade transition name
+TRANSITIONS = {
+    "None (cut)": "none",
+    "Crossfade": "fade",
+    "Dissolve": "dissolve",
+    "Fade to black": "fadeblack",
+    "Fade to white": "fadewhite",
+    "Wipe left": "wipeleft",
+    "Wipe right": "wiperight",
+    "Wipe up": "wipeup",
+    "Wipe down": "wipedown",
+    "Slide left": "slideleft",
+    "Slide right": "slideright",
+    "Slide up": "slideup",
+    "Slide down": "slidedown",
+    "Circle open": "circleopen",
+    "Circle close": "circleclose",
+    "Zoom in": "zoomin",
+    "Pixelize": "pixelize",
+    "Radial": "radial",
+}
+TRANSITION_LABEL = {v: k for k, v in TRANSITIONS.items()}
+
+
 @dataclass
 class MediaInfo:
     path: str
@@ -172,6 +196,8 @@ class Clip:
     text_color: str = "#ffffff"
     text_pos: str = "bottom"    # top | center | bottom
     text_box: bool = True
+    transition: str = "none"          # transition INTO THE NEXT clip (ffmpeg xfade name)
+    transition_duration: float = 1.0
 
     @classmethod
     def from_media(cls, info: MediaInfo) -> "Clip":
@@ -201,21 +227,56 @@ class Project:
     height: int = 1080
     fps: int = 30
 
+    def transition_length(self, i: int) -> float:
+        """Effective overlap between clip i and clip i+1 (0 for a cut)."""
+        if i < 0 or i >= len(self.clips) - 1:
+            return 0.0
+        a, b = self.clips[i], self.clips[i + 1]
+        if a.transition in ("", "none") or a.transition_duration <= 0:
+            return 0.0
+        # never let a transition eat more than half of either clip
+        return max(0.0, min(a.transition_duration, a.duration / 2, b.duration / 2))
+
+    def starts(self) -> list:
+        out, t = [], 0.0
+        for i, c in enumerate(self.clips):
+            out.append(t)
+            t += c.duration - self.transition_length(i)
+        return out
+
     @property
     def duration(self) -> float:
-        return sum(c.duration for c in self.clips)
+        if not self.clips:
+            return 0.0
+        return self.starts()[-1] + self.clips[-1].duration
 
     def clip_at(self, t: float):
-        """Return (index, clip_start_time) for timeline time t."""
-        start = 0.0
-        for i, c in enumerate(self.clips):
-            if t < start + c.duration or i == len(self.clips) - 1:
-                return i, start
-            start += c.duration
-        return -1, 0.0
+        """Return (index, clip_start_time) of the main clip at timeline time t
+        (during a transition that is the incoming clip)."""
+        st = self.starts()
+        if not st:
+            return -1, 0.0
+        idx = 0
+        for i, s0 in enumerate(st):
+            if t >= s0 - 1e-9:
+                idx = i
+        return idx, st[idx]
+
+    def active_at(self, t: float) -> list:
+        """Clips visible at time t, oldest first: [(index, start)] — two during a transition."""
+        idx, s0 = self.clip_at(t)
+        if idx < 0:
+            return []
+        out = [(idx, s0)]
+        if idx > 0:
+            ps = self.starts()[idx - 1]
+            if t < ps + self.clips[idx - 1].duration - 1e-6:
+                out.insert(0, (idx - 1, ps))
+        return out
 
     def start_of(self, index: int) -> float:
-        return sum(c.duration for c in self.clips[:index])
+        st = self.starts()
+        return st[index] if index < len(st) else self.duration
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -367,9 +428,36 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
                            f"aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]")
         alabels.append(f"[a{i}]")
 
+    # Join clips: runs of plain cuts are concatenated, then groups are blended with xfade/acrossfade.
     n = len(project.clips)
-    inter = "".join(v + a for v, a in zip(vlabels, alabels))
-    filters.append(f"{inter}concat=n={n}:v=1:a=1[vcat][acat]")
+    groups, cur = [], [0]
+    for i in range(1, n):
+        if project.transition_length(i - 1) > 0:
+            groups.append(cur); cur = [i]
+        else:
+            cur.append(i)
+    groups.append(cur)
+    glabels = []
+    for g_i, g in enumerate(groups):
+        inter = "".join(vlabels[i] + alabels[i] for i in g)
+        filters.append(f"{inter}concat=n={len(g)}:v=1:a=1[gv{g_i}r][ga{g_i}]")
+        filters.append(f"[gv{g_i}r]settb=AVTB,fps={FPS}[gv{g_i}]")
+        glen = sum(project.clips[i].duration for i in g)
+        glabels.append((f"[gv{g_i}]", f"[ga{g_i}]", glen, g))
+    cv, ca, clen, _g = glabels[0]
+    for g_i in range(1, len(glabels)):
+        gv, ga, glen, g = glabels[g_i]
+        prev = g[0] - 1
+        d = project.transition_length(prev)
+        kind = project.clips[prev].transition
+        if kind not in TRANSITION_LABEL:
+            kind = "fade"
+        off = max(0.0, clen - d)
+        filters.append(f"{cv}{gv}xfade=transition={kind}:duration={d:.4f}:offset={off:.4f}[xv{g_i}]")
+        filters.append(f"{ca}{ga}acrossfade=d={d:.4f}[xa{g_i}]")
+        cv, ca, clen = f"[xv{g_i}]", f"[xa{g_i}]", clen + glen - d
+    filters.append(f"{cv}null[vcat]")
+    filters.append(f"{ca}anull[acat]")
     total = project.duration
     final_a = "[acat]"
 

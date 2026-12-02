@@ -8,6 +8,10 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Edit**: split at playhead, trim to playhead, duplicate, delete, unlimited undo/redo
 - **Per-clip settings**: in/out points, speed (0.1×–16×, audio pitch-preserved), volume, mute,
   fade in/out, brightness/contrast/saturation, black & white, rotate, mirror
+- **Transitions** between clips: crossfade, dissolve, fade to black/white, wipes, slides,
+  circle open/close, zoom, pixelize, radial. Drag one from the *Transitions* tab onto a join,
+  click a ⇄ marker on the timeline, or press **T** for a crossfade at the playhead
+- **Scrubbing**: seek bar under the preview, drag the red playhead or the ruler
 - **Titles/captions** with size, color, position and background box (live in the preview)
 - **Background music** track with volume control and automatic fade-out
 - **Canvas presets**: 1080p, 720p, 4K, vertical 9:16 (TikTok/Reels/Shorts), square, 4:5
@@ -26,12 +30,13 @@ Double-click **`build.bat`**. It creates:
 ## Keyboard shortcuts
 | Key | Action | Key | Action |
 |---|---|---|---|
-| Space | Play / pause | S | Split at playhead |
+| Space | Play / pause | S | Split at playhead | 
 | ← / → | Frame step | Q / W | Trim start / end to playhead |
 | J / L | −5 s / +5 s | Delete | Delete clip |
 | Home / End | Start / end | Ctrl+D | Duplicate |
 | Ctrl+Z / Ctrl+Y | Undo / redo | Ctrl+← / → | Move clip |
 | Ctrl+E | Export | Ctrl+S | Save project |
+| T | Crossfade at playhead | F1 | All shortcuts |
 
 ## Files
 - `clipforge.py`: the application (UI, timeline, preview, playback)
