@@ -131,6 +131,23 @@ def make_thumbnail(path: str, out_png: str, at: float = 0.5, width: int = 240) -
     return os.path.exists(out_png)
 
 
+def make_filmstrip(path: str, duration: float, out_dir: str, count: int, height: int = 90) -> list:
+    """Extract `count` frames spread evenly across the video. Returns [(source_seconds, png_path), ...]."""
+    ff = find_ffmpeg()
+    os.makedirs(out_dir, exist_ok=True)
+    frames = []
+    for i in range(count):
+        t = (i + 0.5) * duration / count
+        out = os.path.join(out_dir, f"f{i:03d}.jpg")
+        if not os.path.exists(out):
+            # -ss before -i seeks fast (keyframe-based), which is plenty for a timeline strip
+            run_quiet([ff, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i", path,
+                       "-frames:v", "1", "-vf", f"scale=-2:{height}", "-q:v", "4", out])
+        if os.path.exists(out):
+            frames.append((t, out))
+    return frames
+
+
 @dataclass
 class Clip:
     path: str

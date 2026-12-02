@@ -95,7 +95,68 @@ class ThumbCache(QObject):
             self.updated.emit(path)
 
 
+class _StripSignals(QObject):
+    done = Signal(str, object)
+
+
+class StripJob(QRunnable):
+    def __init__(self, path, duration, out_dir, count, signals):
+        super().__init__()
+        self.args = (path, duration, out_dir, count)
+        self.signals = signals
+
+    def run(self):
+        try:
+            frames = E.make_filmstrip(*self.args)
+            self.signals.done.emit(self.args[0], frames)
+        except Exception:
+            pass
+
+
+class FilmstripCache(QObject):
+    """Frames from across each video, so the timeline shows how the clip changes over time."""
+    updated = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.frames: dict[str, list] = {}     # path -> [(source_t, QPixmap)]
+        self.scaled: dict[tuple, list] = {}   # (path, height) -> [QPixmap]
+        self.pending = set()
+        self.sig = _StripSignals()
+        self.sig.done.connect(self._done)
+        self.pool = QThreadPool.globalInstance()
+
+    def get(self, path: str, duration: float):
+        if path in self.frames:
+            return self.frames[path]
+        if path not in self.pending and duration > 0:
+            self.pending.add(path)
+            count = int(min(60, max(6, duration / 2)))
+            try:
+                stamp = str(os.path.getmtime(path))
+            except OSError:
+                stamp = ""
+            key = hashlib.md5(f"{path}|{stamp}|{count}".encode("utf-8")).hexdigest()
+            self.pool.start(StripJob(path, duration, os.path.join(THUMB_DIR, "strip_" + key), count, self.sig))
+        return None
+
+    def scaled_frames(self, path: str, height: int):
+        k = (path, height)
+        if k not in self.scaled:
+            self.scaled[k] = [pm.scaledToHeight(height, Qt.SmoothTransformation) for _t, pm in self.frames[path]]
+        return self.scaled[k]
+
+    def _done(self, path, frames):
+        loaded = [(t, QPixmap(f)) for t, f in frames]
+        loaded = [(t, pm) for t, pm in loaded if not pm.isNull()]
+        if loaded:
+            self.frames[path] = loaded
+            self.scaled = {k: v for k, v in self.scaled.items() if k[0] != path}
+            self.updated.emit(path)
+
+
 THUMBS: ThumbCache | None = None
+STRIPS: FilmstripCache | None = None
 
 
 # =========================================================================== media bin
@@ -105,8 +166,8 @@ class MediaBin(QListWidget):
     def __init__(self):
         super().__init__()
         self.setViewMode(QListWidget.IconMode)
-        self.setIconSize(QSizeF(128, 72).toSize())
-        self.setGridSize(QSizeF(146, 110).toSize())
+        self.setIconSize(QSizeF(144, 81).toSize())
+        self.setGridSize(QSizeF(164, 130).toSize())
         self.setResizeMode(QListWidget.Adjust)
         self.setMovement(QListWidget.Static)
         self.setWordWrap(True)
@@ -175,9 +236,9 @@ class Timeline(QWidget):
     aboutToEdit = Signal()     # take undo snapshot
     filesDropped = Signal(list, int)
 
-    RULER_H = 26
-    TRACK_H = 74
-    MUSIC_H = 34
+    RULER_H = 30
+    TRACK_H = 90
+    MUSIC_H = 42
     EDGE = 7
 
     def __init__(self, project: E.Project):
@@ -194,6 +255,7 @@ class Timeline(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumHeight(self.RULER_H + self.TRACK_H + self.MUSIC_H + 30)
         THUMBS.updated.connect(lambda _p: self.update())
+        STRIPS.updated.connect(lambda _p: self.update())
 
     # ---------- geometry
     def x_of(self, t):
@@ -258,7 +320,7 @@ class Timeline(QWidget):
         step = next(s for s in (0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600) if s * self.pps >= 70)
         sub = step / 5
         k = int(self.t_of(0) / sub)
-        p.setFont(QFont("Segoe UI", 8))
+        p.setFont(QFont("Segoe UI", 9))
         while self.x_of(k * sub) < W:
             t = round(k * sub, 3)
             x = self.x_of(t)
@@ -276,7 +338,7 @@ class Timeline(QWidget):
         p.fillRect(QRectF(0, my, W, self.MUSIC_H), QColor(28, 30, 34))
 
         # clips
-        fm = QFontMetrics(QFont("Segoe UI", 9))
+        fm = QFontMetrics(QFont("Segoe UI", 10))
         for i, (c, r) in enumerate(zip(self.project.clips, self.clip_rects())):
             if r.right() < 0 or r.left() > W:
                 continue
@@ -286,20 +348,36 @@ class Timeline(QWidget):
             p.fillPath(path, base.darker(160))
             p.save()
             p.setClipPath(path)
-            pm = THUMBS.get(c.path)
-            if pm and r.width() > 20:
-                th = r.height() - 22
-                sp = pm.scaledToHeight(int(th), Qt.SmoothTransformation)
-                x = r.left() + 1
-                while x < r.right():
-                    p.setOpacity(0.85)
-                    p.drawPixmap(QPointF(x, r.top() + 18), sp)
-                    x += sp.width() + 2
+            th = int(r.height() - 20)
+            strip = STRIPS.get(c.path, c.src_duration) if c.kind == "video" else None
+            pm = None if strip else THUMBS.get(c.path)
+            if (strip or pm) and r.width() > 20:
+                p.setOpacity(0.9)
+                if strip:
+                    tiles = STRIPS.scaled_frames(c.path, th)
+                    times = [t for t, _pm in strip]
+                    tw = max(20, tiles[0].width())
+                    x = r.left() + 1
+                    if x < 0:  # skip tiles scrolled off the left edge, keeping them aligned to the clip
+                        x += int(-x // (tw + 1)) * (tw + 1)
+                    while x < min(r.right(), W):
+                        # which moment of the source video does this tile represent?
+                        local = (x + tw / 2 - r.left()) / self.pps
+                        src_t = c.in_point + local * c.speed
+                        j = min(range(len(times)), key=lambda k: abs(times[k] - src_t))
+                        p.drawPixmap(QPointF(x, r.top() + 19), tiles[j])
+                        x += tw + 1
+                else:
+                    sp = pm.scaledToHeight(th, Qt.SmoothTransformation)
+                    x = r.left() + 1
+                    while x < min(r.right(), W):
+                        p.drawPixmap(QPointF(x, r.top() + 19), sp)
+                        x += sp.width() + 1
                 p.setOpacity(1)
             band = QRectF(r.left(), r.top(), r.width(), 18)
             p.fillRect(band, base)
             p.setPen(Qt.white)
-            p.setFont(QFont("Segoe UI", 9))
+            p.setFont(QFont("Segoe UI", 10))
             label = c.name
             badges = []
             if abs(c.speed - 1) > 1e-3 and c.kind != "image":
@@ -608,7 +686,7 @@ class PropertiesPanel(QScrollArea):
         body = QWidget(); self.setWidget(body)
         lay = QVBoxLayout(body); lay.setContentsMargins(8, 8, 8, 8)
         self.title = QLabel("No clip selected")
-        self.title.setStyleSheet("font-weight:600; font-size:13px;")
+        self.title.setStyleSheet("font-weight:600; font-size:16px;")
         self.title.setWordWrap(True)
         lay.addWidget(self.title)
 
@@ -815,7 +893,8 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_actions()
         self.player.setVideoOutput(self.preview.video)
-        self.resize(1400, 860)
+        self.resize(1500, 920)
+        self.showMaximized()
         self._refresh_all()
 
     # ---------------------------------------------------------------- UI
@@ -837,7 +916,7 @@ class MainWindow(QMainWindow):
         self.bin.addRequested.connect(lambda p: self.add_to_timeline([p]))
         ll.addWidget(self.bin, 1)
         hint = QLabel("Double-click or drag to the timeline.\nAudio files become background music.")
-        hint.setStyleSheet("color:#6c7385; font-size:11px;")
+        hint.setStyleSheet("color:#6c7385; font-size:13px;")
         ll.addWidget(hint)
         top.addWidget(left)
 
@@ -849,15 +928,19 @@ class MainWindow(QMainWindow):
 
         def tb(icon, tip, slot):
             btn = QToolButton(); btn.setIcon(self.style().standardIcon(icon)); btn.setToolTip(tip)
+            btn.setIconSize(QSizeF(26, 26).toSize()); btn.setMinimumSize(44, 40)
             btn.clicked.connect(slot); btn.setAutoRaise(True); tr.addWidget(btn); return btn
 
         tb(QStyle.SP_MediaSkipBackward, "Go to start (Home)", lambda: self.seek(0))
         tb(QStyle.SP_MediaSeekBackward, "Previous frame (←)", lambda: self.step(-1))
         self.play_btn = tb(QStyle.SP_MediaPlay, "Play / Pause (Space)", self.toggle_play)
+        self.play_btn.setIconSize(QSizeF(34, 34).toSize()); self.play_btn.setMinimumSize(56, 46)
+        self.play_btn.setStyleSheet(f"QToolButton {{ background:{ACCENT}; border-radius:23px; }}"
+                                    "QToolButton:hover { background:#6a9dff; }")
         tb(QStyle.SP_MediaSeekForward, "Next frame (→)", lambda: self.step(1))
         tb(QStyle.SP_MediaSkipForward, "Go to end (End)", lambda: self.seek(self.project.duration))
         self.time_lbl = QLabel("00:00.00 / 00:00.00")
-        self.time_lbl.setStyleSheet("font-family:Consolas,monospace; font-size:13px; padding-left:8px;")
+        self.time_lbl.setStyleSheet("font-family:Consolas,monospace; font-size:17px; padding-left:12px;")
         tr.addWidget(self.time_lbl)
         tr.addStretch(1)
         tr.addWidget(QLabel("Canvas"))
@@ -872,7 +955,7 @@ class MainWindow(QMainWindow):
         self.props.aboutToChange.connect(self.snapshot)
         self.props.changed.connect(self._clip_edited)
         top.addWidget(self.props)
-        top.setSizes([280, 800, 320])
+        top.setSizes([300, 760, 360])
         top.setStretchFactor(1, 1)
         vsplit.addWidget(top)
 
@@ -890,17 +973,17 @@ class MainWindow(QMainWindow):
         bb("Move right ⟶", "Move clip later (Ctrl+→)", lambda: self.move_clip(1))
         bar.addSpacing(16)
         bb("♪ Music…", "Set background music", self.choose_music)
-        self.music_vol = QSlider(Qt.Horizontal); self.music_vol.setRange(0, 150); self.music_vol.setFixedWidth(110)
+        self.music_vol = QSlider(Qt.Horizontal); self.music_vol.setRange(0, 150); self.music_vol.setFixedWidth(140)
         self.music_vol.setToolTip("Music volume")
         self.music_vol.valueChanged.connect(self._music_vol)
         bar.addWidget(self.music_vol)
-        bb("✕", "Remove music", self.remove_music).setFixedWidth(30)
+        bb("✕", "Remove music", self.remove_music).setFixedWidth(40)
         bar.addStretch(1)
-        bb("−", "Zoom out (Ctrl+wheel)", lambda: self.timeline.zoom(1 / 1.3)).setFixedWidth(30)
+        bb("−", "Zoom out (Ctrl+wheel)", lambda: self.timeline.zoom(1 / 1.3)).setFixedWidth(40)
         bb("Fit", "Zoom to fit", lambda: self.timeline.zoom_to_fit())
-        bb("+", "Zoom in (Ctrl+wheel)", lambda: self.timeline.zoom(1.3)).setFixedWidth(30)
+        bb("+", "Zoom in (Ctrl+wheel)", lambda: self.timeline.zoom(1.3)).setFixedWidth(40)
         self.export_btn = QPushButton("⇪  Export")
-        self.export_btn.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; padding:6px 18px;")
+        self.export_btn.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; font-size:15px; padding:8px 26px;")
         self.export_btn.clicked.connect(self.export)
         bar.addWidget(self.export_btn)
         tll.addLayout(bar)
@@ -912,7 +995,7 @@ class MainWindow(QMainWindow):
         self.timeline.filesDropped.connect(lambda paths, idx: self.add_to_timeline(paths, idx))
         tll.addWidget(self.timeline, 1)
         vsplit.addWidget(tl)
-        vsplit.setSizes([560, 230])
+        vsplit.setSizes([560, 270])
         root.addWidget(vsplit)
         self.statusBar().showMessage("Ready — import media to get started (Ctrl+I)")
 
@@ -1531,9 +1614,17 @@ def apply_dark_theme(app: QApplication):
     pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(110, 114, 124))
     pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(110, 114, 124))
     app.setPalette(pal)
-    app.setFont(QFont("Segoe UI", 9))
+    app.setFont(QFont("Segoe UI", 11))
     app.setStyleSheet("""
-        QPushButton { padding: 5px 10px; border: 1px solid #3a3e48; border-radius: 5px; background: #2c2f36; }
+        QPushButton { padding: 7px 14px; min-height: 24px; border: 1px solid #3a3e48; border-radius: 6px; background: #2c2f36; }
+        QAbstractSpinBox, QComboBox, QLineEdit { min-height: 28px; padding: 0 6px; }
+        QCheckBox { min-height: 26px; }
+        QCheckBox::indicator { width: 18px; height: 18px; }
+        QSlider::groove:horizontal { height: 6px; background: #3a3e48; border-radius: 3px; }
+        QSlider::handle:horizontal { width: 18px; margin: -7px 0; border-radius: 9px; background: #4f8cff; }
+        QMenuBar::item { padding: 6px 12px; }
+        QMenu::item { padding: 7px 28px 7px 20px; }
+        QStatusBar { min-height: 26px; }
         QPushButton:hover { background: #363a43; }
         QPushButton:pressed { background: #23262c; }
         QGroupBox { border: 1px solid #353943; border-radius: 6px; margin-top: 14px; padding-top: 6px; }
@@ -1677,6 +1768,8 @@ def run_selftest(app, win) -> None:
         check(win.player.error() == QMediaPlayer.NoError, f"media player error: {win.player.errorString()}")
         win.pause()
         check(vid in THUMBS.pix, "thumbnail generated")
+        frames = STRIPS.frames.get(vid, [])
+        check(len(frames) >= 6, f"timeline filmstrip has {len(frames)} frames from across the video")
         # export, exactly as the Export button does it
         out = os.path.join(work, "export.mp4")
         args, wd = E.build_export_command(win.project, out, "MP4 (H.264)", "Balanced")
@@ -1711,7 +1804,7 @@ def run_selftest(app, win) -> None:
 
 
 def main():
-    global THUMBS
+    global THUMBS, STRIPS
     selftest = "--selftest" in sys.argv
     if sys.platform == "win32":
         try:  # own taskbar icon/group instead of python.exe
@@ -1725,6 +1818,7 @@ def main():
     log(f"---- {APP_NAME} start  python={sys.version.split()[0]}  frozen={getattr(sys, 'frozen', False)}")
     apply_dark_theme(app)
     THUMBS = ThumbCache()
+    STRIPS = FilmstripCache()
     try:
         log("ffmpeg: " + E.find_ffmpeg())
     except FileNotFoundError as ex:
