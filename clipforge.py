@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QLineEdit, QGroupBox, QScrollArea,
     QDialog, QDialogButtonBox, QProgressDialog, QToolButton, QSlider, QColorDialog, QStyle,
     QAbstractItemView, QSizePolicy, QFrame, QPlainTextEdit, QScrollBar, QStyledItemDelegate,
-    QWidgetAction, QInputDialog, QListView, QProgressBar, QButtonGroup)
+    QWidgetAction, QInputDialog, QListView, QProgressBar, QButtonGroup, QStackedWidget)
 
 import engine as E
 import speech as S
@@ -231,6 +231,16 @@ def make_icon(name: str, color: str = "#dfe3ea") -> QIcon:
         p.drawEllipse(QPointF(42, 52), 6, 5)
         p.drawLine(48, 52, 48, 34); p.drawLine(48, 34, 58, 38)
         p.setPen(QPen(col, 3, Qt.DashLine)); p.drawLine(10, 40, 30, 40)
+    elif name == "transition":   # two frames crossing
+        p.drawRect(QRectF(6, 14, 30, 30))
+        p.setBrush(col); p.setOpacity(0.55); p.drawRect(QRectF(28, 22, 30, 30)); p.setOpacity(1.0)
+        p.setBrush(Qt.NoBrush)
+    elif name == "filter":       # three overlapping circles
+        for cx, cy in ((24, 24), (40, 24), (32, 38)):
+            p.drawEllipse(QPointF(cx, cy), 14, 14)
+    elif name == "media":        # photo + play
+        p.drawRoundedRect(QRectF(6, 10, 52, 44), 6, 6)
+        poly((26, 22), (42, 32), (26, 42), close=True, fill=True)
     elif name == "proxy":        # small film frame with a fast arrow
         p.drawRect(QRectF(6, 14, 34, 36))
         poly((46, 22), (58, 32), (46, 42))
@@ -374,6 +384,71 @@ def dropped_paths(md, parent=None) -> list:
                                 "Drag video, photo or audio files from File Explorer. Files on a phone, in a zip, "
                                 "or in a web browser need to be saved to your PC first.")
     return out
+
+
+# ready-made title styles for the Text panel: name -> clip settings
+TEXT_PRESETS = {
+    "Simple": dict(text_color="#ffffff", text_size=96, outline=0, shadow=True, text_box=False, text_anim="fade"),
+    "Outlined": dict(text_color="#ffffff", text_size=100, outline=5, shadow=False, text_box=False, text_anim="pop"),
+    "Bold yellow": dict(text_color="#ffd84a", text_size=110, outline=6, shadow=True, text_box=False, text_anim="pop"),
+    "Boxed": dict(text_color="#ffffff", text_size=80, outline=0, shadow=False, text_box=True, text_anim="fade"),
+    "Lower third": dict(text_color="#ffffff", text_size=60, outline=0, shadow=False, text_box=True, text_anim="slide",
+                        pip_y=0.84, text="Name Surname"),
+    "Neon": dict(text_color="#5ee7ff", text_size=104, outline=3, shadow=True, text_box=False, text_anim="fade"),
+    "Typewriter": dict(text_color="#ffffff", text_size=84, outline=2, shadow=False, text_box=False, text_anim="type",
+                       font="Courier New"),
+    "Big title": dict(text_color="#ffffff", text_size=160, outline=7, shadow=True, text_box=False, text_anim="slide",
+                      font="Impact", bold=False, text="TITLE"),
+}
+
+
+def subprocess_run(args, cwd=None, timeout=60) -> int:
+    """Run a command quietly (no console window); return its exit code."""
+    import subprocess
+    try:
+        return subprocess.run(args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=timeout, creationflags=E._NO_WINDOW).returncode
+    except Exception:
+        return -1
+
+
+def text_preset_icon(name: str, w: int = 112, h: int = 64) -> QIcon:
+    """A small card showing what a title style looks like."""
+    st = TEXT_PRESETS[name]
+    pm = QPixmap(w, h); pm.fill(Qt.transparent)
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+    bg = QPainterPath(); bg.addRoundedRect(QRectF(0, 0, w, h), 8, 8)
+    p.fillPath(bg, QColor("#3a3f4b"))
+    f = QFont(st.get("font", "Arial")); f.setBold(st.get("bold", True)); f.setPixelSize(22 if name != "Big title" else 26)
+    word = "Aa" if name not in ("Lower third", "Big title") else ("Name" if name == "Lower third" else "TITLE")
+    path = QPainterPath()
+    fm = QFontMetrics(f)
+    tw = fm.horizontalAdvance(word)
+    y = h * (0.78 if name == "Lower third" else 0.5) + fm.ascent() / 2 - 2
+    path.addText((w - tw) / 2, y, f, word)
+    if st.get("text_box"):
+        r = path.boundingRect().adjusted(-7, -5, 7, 5)
+        p.fillRect(r, QColor(0, 0, 0, 150))
+    if st.get("shadow"):
+        p.fillPath(path.translated(2, 2), QColor(0, 0, 0, 150))
+    if st.get("outline"):
+        p.strokePath(path, QPen(QColor(0, 0, 0), min(5, st["outline"]), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.fillPath(path, QColor(st["text_color"]))
+    p.end()
+    return QIcon(pm)
+
+
+def side_card_list(icon_w=112, icon_h=64, grid_w=128, grid_h=94) -> QListWidget:
+    """An icon grid for the side panel (filters, text styles)."""
+    lw = QListWidget()
+    lw.setViewMode(QListView.IconMode); lw.setMovement(QListView.Static); lw.setResizeMode(QListView.Adjust)
+    lw.setIconSize(QSize(icon_w, icon_h)); lw.setGridSize(QSize(grid_w, grid_h)); lw.setWrapping(True)
+    lw.setSpacing(2); lw.setUniformItemSizes(True); lw.setWordWrap(True)
+    lw.setStyleSheet("QListWidget { background:#1b1c21; border:none; } QListWidget::item { color:#c9ceda; }"
+                     "QListWidget::item:hover { background:#2a2d35; border-radius:6px; }"
+                     "QListWidget::item:selected { background:#2b3f63; border-radius:6px; }")
+    lw.setCursor(Qt.PointingHandCursor)
+    return lw
 
 
 # =========================================================================== media bin
@@ -3982,10 +4057,7 @@ class MainWindow(QMainWindow):
                     "Click a ⇄ marker on the timeline to change it.")
         th.setStyleSheet("color:#6c7385; font-size:13px;")
         tl_.addWidget(th)
-        self.left_tabs = QTabWidget()
-        self.left_tabs.addTab(left, "Media")
-        self.left_tabs.addTab(trw, "Transitions")
-        top.addWidget(self.left_tabs)
+        top.addWidget(self._build_side_panel(left, trw))
 
         # preview + transport
         mid = QWidget(); ml = QVBoxLayout(mid); ml.setContentsMargins(0, 0, 0, 0)
@@ -3999,6 +4071,14 @@ class MainWindow(QMainWindow):
         self.music_out = QAudioOutput(self)
         self.music_out.setVolume(0)
         self.music_player.setAudioOutput(self.music_out)
+        ph = QFrame(); ph.setStyleSheet("QFrame { background:#202228; border-top-left-radius:6px;"
+                                        " border-top-right-radius:6px; } QLabel { background:transparent; }")
+        phl = QHBoxLayout(ph); phl.setContentsMargins(12, 6, 12, 6)
+        pl = QLabel("Player"); pl.setStyleSheet("color:#c9ceda; font-weight:600;")
+        self.project_lbl = QLabel("Untitled"); self.project_lbl.setStyleSheet("color:#8d93a1;")
+        self.project_lbl.setAlignment(Qt.AlignCenter)
+        phl.addWidget(pl); phl.addWidget(self.project_lbl, 1); phl.addSpacing(pl.sizeHint().width())
+        ml.addWidget(ph)
         ml.addWidget(self.preview, 1)
         self.scrub = QSlider(Qt.Horizontal)
         self.scrub.setToolTip("Drag to scrub through the video")
@@ -4076,7 +4156,7 @@ class MainWindow(QMainWindow):
         self.props.aboutToChange.connect(self.snapshot)
         self.props.changed.connect(self._clip_edited)
         top.addWidget(self.props)
-        top.setSizes([300, 760, 360])
+        top.setSizes([360, 760, 360])
         top.setStretchFactor(1, 1)
         vsplit.addWidget(top)
 
@@ -4109,37 +4189,51 @@ class MainWindow(QMainWindow):
             return a
         from PySide6.QtGui import QActionGroup
 
-        # --- create: the four things people do most
-        media = tbtn("add", "Import videos, photos and audio (Ctrl+I) — arrow for tracks and music",
-                     self.import_dialog, text="Media")
-        mm = QMenu(media)
-        mm.addAction(make_icon("import"), "Import media…  (Ctrl+I)", self.import_dialog)
-        mm.addSeparator()
-        mm.addAction("Add video track  (overlay / picture-in-picture)", lambda: self.add_track("video"))
-        mm.addAction("Add audio track  (voice-over / sound effects)", lambda: self.add_track("audio"))
-        media.setMenu(mm); media.setPopupMode(QToolButton.MenuButtonPopup)
-        tbtn("title", "Add text at the playhead (Ctrl+T)", self.add_text, text="Text")
-        tbtn("cc", "Auto captions: turn the speech into subtitles (works offline)", self.auto_captions, text="Captions")
-        tbtn("mic", "Record a voice-over from your microphone (Ctrl+R)", self.record_voice, text="Record")
+        # one row of icon tools right above the timeline (names + shortcuts in the tooltips)
+        def tool(name, label, tip, slot=None, checkable=False, checked=False):
+            b = QToolButton(); b.setIcon(make_icon(name)); b.setText(label)
+            b.setAutoRaise(True); b.setIconSize(QSizeF(20, 20).toSize())
+            b.setToolButtonStyle(Qt.ToolButtonIconOnly); b.setFixedSize(36, 32)
+            b.setToolTip(f"{label} — {tip}" if not tip.lower().startswith(label.lower()) else tip)
+            b.setCheckable(checkable); b.setChecked(checked)
+            if slot:
+                (b.toggled if checkable else b.clicked).connect(slot)
+            bar.addWidget(b)
+            self.toolbar_buttons[name] = b
+            return b
+
+        self.tool_actions = {}
+        tg = QButtonGroup(self); tg.setExclusive(True)
+        for key, icon, label, tip in (("select", "select", "Select", "Select tool: click and drag clips  (V)"),
+                                      ("blade", "blade", "Split tool", "Split tool: click clips to cut them  (B)")):
+            b = tool(icon, label, tip, checkable=True, checked=(key == "select"))
+            b.clicked.connect(lambda _=False, k=key: self.set_tool(k))
+            tg.addButton(b)
+            self.tool_actions[key] = b
         sep()
-        # --- edit
-        tbtn("undo", "Undo (Ctrl+Z)", self.undo)
-        tbtn("redo", "Redo (Ctrl+Y)", self.redo)
-        tbtn("split", "Split at the playhead (S)", self.split)
-        tbtn("delete", "Delete the selected clip (Del)", self.delete_clip)
-        # the edit tools and switches live on their own row right above the timeline (built below)
-        bar2 = QHBoxLayout(); bar2.setSpacing(1)
-        self._bar2 = bar2
-        self.tool_chip = QPushButton("✂  Split tool on  ✕")
-        self.tool_chip.setToolTip("Click to go back to the select tool (V)")
-        self.tool_chip.setStyleSheet("background:#5a3a12; color:#ffcf8a; border-radius:12px; padding:4px 10px;")
-        self.tool_chip.clicked.connect(lambda: self.set_tool("select"))
-        self.tool_chip.setVisible(False)
-        bar.addSpacing(6); bar.addWidget(self.tool_chip)
+        tool("undo", "Undo", "Undo  (Ctrl+Z)", self.undo)
+        tool("redo", "Redo", "Redo  (Ctrl+Y)", self.redo)
+        sep()
+        tool("split", "Split", "Split at the playhead  (S)", self.split)
+        tool("del_left", "Delete left", "Delete everything left of the playhead in the clip  (Q)", self.trim_start)
+        tool("del_right", "Delete right", "Delete everything right of the playhead in the clip  (W)", self.trim_end)
+        tool("delete", "Delete", "Delete the selected clip  (Del)", self.delete_clip)
+        sep()
+        tool("freeze", "Freeze", "Freeze frame: hold the picture at the playhead  (Shift+F)", self.freeze_frame)
+        tool("reverse", "Reverse", "Play the selected clip backwards  (Ctrl+Shift+R)", self.reverse_clip)
+        tool("mirror", "Mirror", "Mirror the selected clip left-right", self.mirror_clip)
+        tool("crop", "Crop", "Crop the selected clip…  (C)", self.crop_clip)
+        tool("silence", "Silences", "Remove silences and filler words (um, uh)…  (Ctrl+Shift+X)", self.remove_silences)
+        tool("detach", "Detach audio", "Move the clip's sound to its own audio track  (Ctrl+Shift+D)", self.detach_audio)
+        tool("marker", "Marker", "Add / remove a marker at the playhead  (M)", self.toggle_marker)
+        # the selected Split tool button shows the tool; this chip is kept hidden for older code paths
+        self.tool_chip = QPushButton("Split tool on", self); self.tool_chip.setVisible(False)
         bar.addStretch(1)
 
         # --- music & ducking
-        music = tbtn("music", "Background music, its volume and auto-ducking", text="Music")
+        music = self.music_btn = QToolButton()
+        music.setIcon(make_icon("music")); music.setText("Music options")
+        music.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.music_menu = QMenu(music)
         self.music_menu.addAction("Set background music…", self.choose_music)
         self.music_menu.addAction("Remove background music", self.remove_music)
@@ -4172,72 +4266,23 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, v=lvl: self.set_duck(level=v))
             self.duck_level_actions[lvl] = a
         music.setMenu(self.music_menu); music.setPopupMode(QToolButton.InstantPopup)
+        music.setStyleSheet("QToolButton { padding:6px 14px; border-radius:8px; background:#2c2f38; font-size:14px; }"
+                            "QToolButton:hover { background:#363a45; }")
+        music.setIconSize(QSize(20, 20)); music.setMinimumHeight(40)
+        music.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        music.setText("Music volume && auto-ducking ▾")
+        self._music_slot.addWidget(music)
+
+        tool("mic", "Record", "Record a voice-over from your microphone  (Ctrl+R)", self.record_voice)
         sep()
-
-        tbtn("fit", "Zoom to fit (Ctrl+0)", lambda: self.timeline.zoom_to_fit())
-        self.zoom_slider = QSlider(Qt.Horizontal); self.zoom_slider.setRange(0, 1000); self.zoom_slider.setFixedWidth(120)
-        self.zoom_slider.setToolTip("Timeline zoom (Ctrl + mouse wheel)")
-        self.zoom_slider.valueChanged.connect(self._zoom_slider_moved)
-        bar.addWidget(self.zoom_slider)
-        self.export_btn = QPushButton("⇪  Export")
-        self.export_btn.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; font-size:14px; padding:5px 24px; border-radius:6px;")
-        self.export_btn.clicked.connect(self.export)
-        self.export_btn.setMinimumWidth(120)
-        self.export_btn.setToolTip("Export the video (Ctrl+E)")
-        # top-right corner of the window, next to the menus
-        corner = self._export_corner = QWidget(self); cl = QHBoxLayout(corner); cl.setContentsMargins(0, 3, 8, 3)
-        cl.addWidget(self.export_btn)
-        self.menuBar().setCornerWidget(corner, Qt.TopRightCorner)
-        # ---- second row: every edit tool and timeline switch as a button, right above the timeline
-        def tool(name, label, tip, slot=None, checkable=False, checked=False):
-            b = QToolButton(); b.setIcon(make_icon(name)); b.setText(label)
-            b.setToolTip(tip); b.setAutoRaise(True); b.setIconSize(QSizeF(18, 18).toSize())
-            b.setToolButtonStyle(Qt.ToolButtonIconOnly); b.setFixedSize(36, 30)
-            tip = f"{label} — {tip}" if not tip.lower().startswith(label.lower()) else tip
-            b.setToolTip(tip); b.setIconSize(QSizeF(20, 20).toSize())
-            b.setCheckable(checkable); b.setChecked(checked)
-            if slot:
-                (b.toggled if checkable else b.clicked).connect(slot)
-            bar2.addWidget(b)
-            self.toolbar_buttons["row2_" + name] = b
-            return b
-
-        def sep2():
-            line = QFrame(); line.setFrameShape(QFrame.VLine); line.setStyleSheet("color:#3a3e48;")
-            line.setFixedHeight(20); bar2.addSpacing(4); bar2.addWidget(line); bar2.addSpacing(4)
-
-        self.tool_actions = {}
-        tg = QButtonGroup(self); tg.setExclusive(True)
-        for key, icon, label, tip in (("select", "select", "Select", "Select tool: click and drag clips  (V)"),
-                                      ("blade", "blade", "Split tool", "Split tool: click clips to cut them  (B)")):
-            b = tool(icon, label, tip, checkable=True, checked=(key == "select"))
-            b.clicked.connect(lambda _=False, k=key: self.set_tool(k))
-            tg.addButton(b)
-            self.tool_actions[key] = b
-        sep2()
-        self._row2_tools = []
-        tool("del_left", "Delete left", "Delete everything left of the playhead in the clip  (Q)", self.trim_start)
-        tool("del_right", "Delete right", "Delete everything right of the playhead in the clip  (W)", self.trim_end)
-        sep2()
-        tool("silence", "Silences", "Remove silences and filler words (um, uh)…  (Ctrl+Shift+X)", self.remove_silences)
-        tool("crop", "Crop", "Crop the selected clip…  (C)", self.crop_clip)
-        tool("mirror", "Mirror", "Mirror the selected clip left-right", self.mirror_clip)
-        tool("freeze", "Freeze", "Freeze frame: hold the picture at the playhead  (Shift+F)", self.freeze_frame)
-        tool("reverse", "Reverse", "Play the selected clip backwards  (Ctrl+Shift+R)", self.reverse_clip)
-        tool("detach", "Detach audio", "Move the clip's sound to its own audio track  (Ctrl+Shift+D)", self.detach_audio)
-        tool("marker", "Marker", "Add / remove a marker at the playhead  (M)", self.toggle_marker)
-        self._row2_tools = [b for k, b in self.toolbar_buttons.items() if k.startswith("row2_")]
-        self.tool_chip.setParent(row2_holder := QWidget())   # kept for compatibility; the button shows the tool
-        bar2.addSpacing(8)
-        bar2.addStretch(1)
-        # switches (highlighted when on)
+        # switches (lit up when on)
         self.magnet_btn = tool("magnet", "Magnet", "Magnetic main track: clips stay joined, no gaps",
                                self.set_magnet, True, True)
         self.snap_btn = tool("snap", "Snap", "Snapping: clips and the playhead snap to edges  (N)",
                              self.set_snap, True, True)
         self.link_btn = tool("link", "Link", "Linkage: overlays and audio move with the clip under them",
                              self.set_linkage, True, True)
-        self.hover_btn = tool("hover", "Hover", "Preview on hover: the preview follows the mouse over the timeline",
+        self.hover_btn = tool("hover", "Hover preview", "Preview on hover: the preview follows the mouse over the timeline",
                               self.set_hover, True, False)
         self.proxy_btn = tool("proxy", "Smooth 4K", "Smooth preview for 4K / HEVC footage: plays light copies.\n"
                               "Export always uses the originals. Right-click to delete the copies.",
@@ -4246,19 +4291,38 @@ class MainWindow(QMainWindow):
         self.proxy_btn.customContextMenuRequested.connect(
             lambda pos: (lambda m: (m.addAction("Delete the smooth-preview copies", self.clear_proxies),
                                     m.exec(self.proxy_btn.mapToGlobal(pos))))(QMenu(self)))
+        sep()
+        tool("zoom_out", "Zoom out", "Zoom the timeline out  (Ctrl+-)", lambda: self.timeline.zoom(1 / 1.5))
+        self.zoom_slider = QSlider(Qt.Horizontal); self.zoom_slider.setRange(0, 1000); self.zoom_slider.setFixedWidth(110)
+        self.zoom_slider.setToolTip("Timeline zoom (Ctrl + mouse wheel)")
+        self.zoom_slider.valueChanged.connect(self._zoom_slider_moved)
+        bar.addWidget(self.zoom_slider)
+        tool("zoom_in", "Zoom in", "Zoom the timeline in  (Ctrl+=)", lambda: self.timeline.zoom(1.5))
+        tool("fit", "Fit", "Zoom to fit the whole video  (Ctrl+0)", lambda: self.timeline.zoom_to_fit())
+
+        # Export + auto-save time in the top-right corner of the window
+        self.export_btn = QPushButton("⇪  Export")
+        self.export_btn.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; font-size:14px; padding:5px 24px; border-radius:6px;")
+        self.export_btn.clicked.connect(self.export)
+        self.export_btn.setMinimumWidth(120)
+        self.export_btn.setToolTip("Export the video (Ctrl+E)")
+        corner = self._export_corner = QWidget(self); cl = QHBoxLayout(corner); cl.setContentsMargins(0, 3, 8, 3)
+        cl.setSpacing(14)
+        self.saved_lbl = QLabel("")
+        self.saved_lbl.setStyleSheet("color:#8d93a1;")
+        self.saved_lbl.setFixedWidth(150); self.saved_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        cl.addWidget(self.saved_lbl)
+        cl.addWidget(self.export_btn)
+        self.menuBar().setCornerWidget(corner, Qt.TopRightCorner)
         for b in self.toolbar_buttons.values():
-            b.setStyleSheet("QToolButton { border-radius:6px; padding:2px 6px; } QToolButton:hover { background:#353944; }"
-                            "QToolButton:checked { background:#2b3f63; color:white; }"
+            b.setStyleSheet("QToolButton { border-radius:6px; } QToolButton:hover { background:#353944; }"
+                            "QToolButton:checked { background:#2b3f63; }"
                             "QToolButton::menu-indicator { subcontrol-position: bottom right; width:8px; }")
-        tll.addLayout(bar)
-        row2 = QFrame(); row2.setLayout(bar2)
-        row2.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)   # never forces the window wider
-        row2.setStyleSheet("QFrame { background:#202228; border-radius:6px; }")
-        bar2.setContentsMargins(4, 2, 4, 2)
-        tll.addWidget(row2)
-        self._row2 = row2
-        self._row2_holder = row2_holder
-        self._row2_switches = [self.magnet_btn, self.snap_btn, self.link_btn, self.hover_btn, self.proxy_btn]
+        bar.setContentsMargins(4, 2, 4, 2)
+        tbar = QFrame(); tbar.setLayout(bar)
+        tbar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        tbar.setStyleSheet("QFrame { background:#202228; border-radius:6px; }")
+        tll.addWidget(tbar)
 
         self.timeline = Timeline(self.project)
         self.timeline.seekRequested.connect(self.seek)
@@ -4405,6 +4469,185 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Redo", 1500)
 
     # ---------------------------------------------------------------- refresh
+    # ---------------------------------------------------------------- side panel (left)
+    def _build_side_panel(self, media_page, transitions_page):
+        """Category tabs across the top (Media, Audio, Text, Captions, Transitions, Filters), one page each."""
+        side = QWidget(); sl = QVBoxLayout(side); sl.setContentsMargins(0, 0, 0, 0); sl.setSpacing(6)
+        cats = QFrame(); cats.setStyleSheet("QFrame { background:#202228; border-radius:6px; }")
+        chl = QHBoxLayout(cats); chl.setContentsMargins(4, 4, 4, 4); chl.setSpacing(0)
+        self.side_stack = QStackedWidget()
+        self.side_btns = {}
+        group = QButtonGroup(self); group.setExclusive(True)
+
+        def big_button(text, icon, slot, primary=False):
+            b = QPushButton(make_icon(icon, "#ffffff" if primary else "#dfe3ea"), "  " + text)
+            b.setIconSize(QSize(20, 20)); b.setMinimumHeight(40); b.clicked.connect(slot)
+            b.setStyleSheet(f"QPushButton {{ text-align:left; padding:6px 14px; border-radius:8px; font-size:14px;"
+                            f" background:{ACCENT if primary else '#2c2f38'}; color:white; }}"
+                            f"QPushButton:hover {{ background:{'#6a9dff' if primary else '#363a45'}; }}")
+            return b
+
+        def hint(text):
+            h = QLabel(text); h.setWordWrap(True); h.setStyleSheet("color:#8d93a1; font-size:13px;")
+            return h
+
+        def page_box():
+            w = QWidget(); lay = QVBoxLayout(w); lay.setContentsMargins(6, 6, 6, 6); lay.setSpacing(8)
+            return w, lay
+
+        # Audio
+        audio, al = page_box()
+        al.addWidget(big_button("Add background music…", "music", self.choose_music, True))
+        al.addWidget(big_button("Record a voice-over", "mic", self.record_voice))
+        al.addWidget(big_button("Add an audio track", "add", lambda: self.add_track("audio")))
+        al.addWidget(big_button("Remove the music", "delete", self.remove_music))
+        self._music_slot = QVBoxLayout(); self._music_slot.setContentsMargins(0, 0, 0, 0)
+        al.addLayout(self._music_slot)      # the "Music volume & ducking" button goes here (made with the toolbar)
+        al.addWidget(hint("Drop music or sound files onto the timeline, or import them in Media. "
+                          "Auto-ducking lowers the music while people talk. Clean up noisy speech in the "
+                          "clip's Audio tab on the right."))
+        al.addStretch(1)
+        # Text
+        text, tl_ = page_box()
+        tl_.addWidget(big_button("Add text", "title", self.add_text, True))
+        tl_.addWidget(hint("Or pick a style — it's added at the playhead. Drag it on the preview to place it."))
+        self.text_styles = side_card_list()
+        for name in TEXT_PRESETS:
+            it = QListWidgetItem(text_preset_icon(name), name); it.setData(Qt.UserRole, name)
+            it.setSizeHint(QSize(128, 94))
+            it.setToolTip(f"Add a “{name}” title at the playhead")
+            self.text_styles.addItem(it)
+        self.text_styles.itemClicked.connect(lambda it: self.add_text_preset(it.data(Qt.UserRole)))
+        tl_.addWidget(self.text_styles, 1)
+        # Captions
+        caps, cl_ = page_box()
+        cl_.addWidget(big_button("Auto captions", "cc", self.auto_captions, True))
+        cl_.addWidget(hint("ClipForge listens to the speech in your video and writes timed captions on their own "
+                           "track, in 20+ languages. It runs on your PC — nothing is uploaded."))
+        cl_.addWidget(big_button("Remove silences && filler words…", "silence", self.remove_silences))
+        cl_.addWidget(big_button("Export captions as .srt…", "import", self.export_srt))
+        cl_.addStretch(1)
+        # Filters
+        filt, fl = page_box()
+        fl.addWidget(hint("Click a look to apply it to the selected clip. Fine-tune it in the Look tab on the right."))
+        self.filter_list = side_card_list(96, 56, 112, 86)
+        blank = QPixmap(96, 56); blank.fill(QColor("#2c2f38"))
+        for name in E.FILTERS:
+            it = QListWidgetItem(QIcon(blank), name); it.setData(Qt.UserRole, name)
+            it.setSizeHint(QSize(112, 86)); it.setToolTip(f"Apply the “{name}” look to the selected clip")
+            self.filter_list.addItem(it)
+        self.filter_list.itemClicked.connect(lambda it: self.apply_look(it.data(Qt.UserRole)))
+        fl.addWidget(self.filter_list, 1)
+        self._filter_src = None
+
+        pages = [("Media", "media", media_page), ("Audio", "music", audio), ("Text", "title", text),
+                 ("Captions", "cc", caps), ("Transitions", "transition", transitions_page), ("Filters", "filter", filt)]
+        for i, (label, icon, w) in enumerate(pages):
+            b = QToolButton(); b.setText(label); b.setIcon(make_icon(icon)); b.setIconSize(QSize(22, 22))
+            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon); b.setCheckable(True); b.setAutoRaise(True)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed); b.setMinimumHeight(52)
+            b.setStyleSheet("QToolButton { border-radius:6px; color:#c9ceda; font-size:12px; padding:2px 0px; }"
+                            "QToolButton:hover { background:#2c2f38; }"
+                            f"QToolButton:checked {{ color:{ACCENT}; background:#263247; }}")
+            b.clicked.connect(lambda _=False, k=label: self.show_side(k))
+            group.addButton(b); chl.addWidget(b)
+            self.side_btns[label] = (b, i)
+            self.side_stack.addWidget(w)
+        self.side_btns["Media"][0].setChecked(True)
+        sl.addWidget(cats)
+        sl.addWidget(self.side_stack, 1)
+        side.setMinimumWidth(350)
+        return side
+
+    def show_side(self, name):
+        b, i = self.side_btns[name]
+        b.setChecked(True)
+        self.side_stack.setCurrentIndex(i)
+        if name == "Filters":
+            self._filter_thumbs()
+
+    def add_text_preset(self, name):
+        st = dict(TEXT_PRESETS[name])
+        self.add_text()
+        c = self.timeline.clip_of(self.timeline.sel)
+        if c is None or c.kind != "text":
+            return
+        for k, v in st.items():
+            setattr(c, k, v)
+        self._show_props()
+        self.reload_preview()
+        self.statusBar().showMessage(f"“{name}” title added — type your words in the panel on the right, "
+                                     "drag it on the preview to move it", 5000)
+
+    def _look_target(self):
+        ref = self.timeline.sel
+        c = self.timeline.clip_of(ref) if ref is not None else None
+        if c is None and self.project.clips:
+            idx, _st = self.project.clip_at(self.t)
+            c = self.project.clips[idx] if idx >= 0 else None
+        return c if c is not None and c.kind in ("video", "image") else None
+
+    def apply_look(self, name):
+        c = self._look_target()
+        if c is None:
+            self.statusBar().showMessage("Select a video or photo clip first, then click a look", 4000)
+            return
+        self.snapshot()
+        c.filter = name
+        self._show_props()
+        self._clip_edited()
+        self.statusBar().showMessage(f"Look “{name}” applied" if name != "None" else "Look removed", 2500)
+
+    def _filter_thumbs(self):
+        """Preview every look on a frame of the selected (or current) clip, in the background."""
+        c = self._look_target()
+        if c is None:
+            return
+        src_t = 0.0 if c.kind == "image" else c.in_point + min(1.0, c.duration / 2) * c.speed
+        key = (c.path, round(src_t, 1), c.rotation, c.flip_h)
+        if key == self._filter_src:
+            return
+        self._filter_src = key
+        import threading
+        names = [self.filter_list.item(i).data(Qt.UserRole) for i in range(self.filter_list.count())]
+        results = {}
+
+        def work():
+            for name in names:
+                if self._filter_src != key:
+                    return
+                tmp = E.Clip(path=c.path, kind=c.kind, rotation=c.rotation, flip_h=c.flip_h, filter=name)
+                out = os.path.join(tempfile.gettempdir(), f"clipforge_side_{os.getpid()}_{abs(hash(name))}.png")
+                try:
+                    args, wd = E.still_command(tmp, src_t, out, max_w=192)
+                    r = subprocess_run(args, wd)
+                    if r == 0 and os.path.isfile(out):
+                        results[name] = out
+                except Exception as ex:
+                    log(f"filter thumb {name}: {ex}")
+        th = threading.Thread(target=work, daemon=True); th.start()
+        shown = set()
+
+        def poll():
+            for name, out in list(results.items()):
+                if name in shown:
+                    continue
+                shown.add(name)
+                pm = QPixmap(out)
+                try:
+                    os.remove(out)
+                except OSError:
+                    pass
+                if pm.isNull():
+                    continue
+                pm = pm.scaled(96, 56, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation).copy(0, 0, 96, 56)
+                for i in range(self.filter_list.count()):
+                    if self.filter_list.item(i).data(Qt.UserRole) == name:
+                        self.filter_list.item(i).setIcon(QIcon(pm))
+            if th.is_alive() or len(shown) < len(results):
+                QTimer.singleShot(150, poll)
+        QTimer.singleShot(150, poll)
+
     # ---- files dropped anywhere else on the window (preview, panels, toolbar) go on the timeline
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -4433,6 +4676,8 @@ class MainWindow(QMainWindow):
         name = os.path.basename(self.project_path) if self.project_path else "Untitled"
         ver = f" {U.VERSION}" if U.VERSION != "dev" else ""
         self.setWindowTitle(f"{'*' if self.dirty else ''}{name} — {APP_NAME}{ver}")
+        if hasattr(self, "project_lbl"):
+            self.project_lbl.setText(os.path.splitext(name)[0] + ("  •" if self.dirty else ""))
 
     def _refresh_all(self):
         self._link_apply()
@@ -5115,7 +5360,7 @@ class MainWindow(QMainWindow):
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(d, f)
             os.replace(tmp, self.autosave_path())
-            self.statusBar().showMessage("Auto-saved", 1500)
+            self.saved_lbl.setText("✓  Auto-saved " + time.strftime("%H:%M"))
         except Exception as ex:
             log(f"autosave failed: {ex}")
 
@@ -6528,6 +6773,7 @@ class MainWindow(QMainWindow):
         self._update_title()
         self.clear_autosave()
         self.statusBar().showMessage(f"Saved {path}", 3000)
+        self.saved_lbl.setText("✓  Saved " + time.strftime("%H:%M"))
         return True
 
     def closeEvent(self, e):

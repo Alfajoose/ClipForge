@@ -725,6 +725,19 @@ def run_selftest(app, win, app_module) -> None:
             # --- tool row above the timeline
             check(all(b.isVisible() for b in (win.magnet_btn, win.snap_btn, win.tool_actions["blade"])),
                   "edit tools and switches are buttons above the timeline")
+            # --- side panel: categories, text styles, looks
+            for name in ("Audio", "Text", "Captions", "Transitions", "Filters", "Media"):
+                win.show_side(name)
+            check(win.side_stack.currentIndex() == 0, "side panel categories switch pages")
+            n_text = sum(1 for tr in win.project.tracks for c_ in tr.clips if c_.kind == "text")
+            win.add_text_preset("Bold yellow")
+            tc2 = win.timeline.clip_of(win.timeline.sel)
+            check(tc2 is not None and tc2.kind == "text" and tc2.text_color == "#ffd84a"
+                  and sum(1 for tr in win.project.tracks for c_ in tr.clips if c_.kind == "text") == n_text + 1,
+                  "text style card adds a styled title")
+            win.timeline.sel = (-1, 0); win._selection_changed()
+            win.apply_look("Vintage")
+            check(win.project.clips[0].filter == "Vintage", "filters panel applies a look to the selected clip")
             # --- updates
             check(U.is_newer("v1.0.99", "1.0.12") and not U.is_newer("v1.0.12", "1.0.12")
                   and not U.is_newer("v1.0.9", "1.0.12"), "version comparison")
