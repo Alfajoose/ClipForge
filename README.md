@@ -3,7 +3,7 @@
 A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 
 ## Features
-- **Import** videos, photos and audio (button, Ctrl+I, or drag & drop from Explorer)
+- **Import** videos, photos and audio: click the big Import area, press Ctrl+I, or drag & drop from Explorer
 - **Timeline** with thumbnails: drag clips to reorder, drag clip edges to trim, click the ruler to scrub, Ctrl+wheel to zoom
 - **Edit**: split at playhead, trim to playhead, duplicate, delete, unlimited undo/redo
 - **Per-clip settings**: in/out points, speed (0.1×–16×, audio pitch-preserved), volume, mute,
@@ -15,6 +15,15 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Titles/captions** with size, color, position and background box (live in the preview)
 - **Background music** track with volume control and automatic fade-out
 - **Canvas presets**: 1080p, 720p, 4K, vertical 9:16 (TikTok/Reels/Shorts), square, 4:5
+- **Editing toolbar** above the timeline: Add (import, tracks, music), Select / Split-blade tool,
+  undo / redo, split, delete left / delete right of the playhead, delete, markers, crop, mirror,
+  voice-over recording, magnetic main track, auto-snap, linkage, hover preview, and zoom (fit / − / slider / +)
+- **Crop** with a drag-able frame and aspect presets (16:9, 9:16, 1:1, 4:3, 4:5…)
+- **Voice-over**: record from your microphone while the video plays; it lands on an audio track at the playhead
+- **Markers**: press M; click a marker on the ruler to jump to it, right-click to delete
+- **Magnetic main track** (on by default). Turn it off to place clips freely and keep gaps (gaps export as black)
+- **Linkage**: overlays and audio clips move with the main clip they sit on
+- **Multiple tracks**: extra video tracks (picture-in-picture, logos, B-roll) and audio tracks
 - **Export** to MP4, MOV, MKV (H.264), WebM (VP9), GIF, or MP3 audio, with a progress bar and cancel
 - Save a still frame as PNG/JPG; save and open projects (`.cfproj`)
 
@@ -37,6 +46,9 @@ Double-click **`build.bat`**. It creates:
 | Ctrl+Z / Ctrl+Y | Undo / redo | Ctrl+← / → | Move clip |
 | Ctrl+E | Export | Ctrl+S | Save project |
 | T | Crossfade at playhead | F1 | All shortcuts |
+| V / B | Select / blade tool | M | Add / remove marker |
+| C | Crop clip | N | Toggle snapping |
+| Ctrl+R | Record voice-over | Ctrl+Shift+V / A | Add video / audio track |
 
 ## Files
 - `clipforge.py`: the application (UI, timeline, preview, playback)

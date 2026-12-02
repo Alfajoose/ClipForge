@@ -198,11 +198,30 @@ class Clip:
     text_box: bool = True
     transition: str = "none"          # transition INTO THE NEXT clip (ffmpeg xfade name)
     transition_duration: float = 1.0
+    # used only for clips on extra (overlay / audio) tracks
+    start: float = 0.0                # timeline position in seconds
+    pip_x: float = 0.5                # centre of the overlay, as a fraction of the frame
+    pip_y: float = 0.5
+    pip_scale: float = 1.0            # 1.0 = fit the whole frame
+    opacity: float = 1.0
+    # crop, as fractions of the (rotated) source frame
+    crop_l: float = 0.0
+    crop_r: float = 0.0
+    crop_t: float = 0.0
+    crop_b: float = 0.0
+    src_w: int = 0
+    src_h: int = 0
+    gap_before: float = 0.0           # main track only: empty space before this clip (magnet off)
 
     @classmethod
     def from_media(cls, info: MediaInfo) -> "Clip":
         return cls(path=info.path, kind=info.kind, src_duration=info.duration,
-                   has_audio=info.has_audio, in_point=0.0, out_point=info.duration)
+                   has_audio=info.has_audio, in_point=0.0, out_point=info.duration,
+                   src_w=info.width, src_h=info.height)
+
+    @property
+    def cropped(self) -> bool:
+        return self.crop_l + self.crop_r + self.crop_t + self.crop_b > 1e-4
 
     @property
     def duration(self) -> float:
@@ -218,21 +237,37 @@ class Clip:
 
 
 @dataclass
-class Project:
+class Track:
+    """An extra track. Video tracks are layered over the main track (later tracks on top);
+    audio tracks are mixed in. Clips on these tracks sit at a free position (`clip.start`)."""
+    kind: str = "video"        # "video" | "audio"
+    name: str = ""
     clips: list = field(default_factory=list)
+    muted: bool = False
+    hidden: bool = False
+
+    def end(self) -> float:
+        return max((c.start + c.duration for c in self.clips), default=0.0)
+
+
+@dataclass
+class Project:
+    clips: list = field(default_factory=list)      # the main video track
+    tracks: list = field(default_factory=list)     # extra tracks
     music_path: str = ""
     music_volume: float = 0.5
     music_fade_out: float = 2.0
     width: int = 1920
     height: int = 1080
     fps: int = 30
+    markers: list = field(default_factory=list)    # marker times in seconds
 
     def transition_length(self, i: int) -> float:
         """Effective overlap between clip i and clip i+1 (0 for a cut)."""
         if i < 0 or i >= len(self.clips) - 1:
             return 0.0
         a, b = self.clips[i], self.clips[i + 1]
-        if a.transition in ("", "none") or a.transition_duration <= 0:
+        if a.transition in ("", "none") or a.transition_duration <= 0 or b.gap_before > 1e-6:
             return 0.0
         # never let a transition eat more than half of either clip
         return max(0.0, min(a.transition_duration, a.duration / 2, b.duration / 2))
@@ -240,15 +275,29 @@ class Project:
     def starts(self) -> list:
         out, t = [], 0.0
         for i, c in enumerate(self.clips):
+            t += max(0.0, c.gap_before)
             out.append(t)
             t += c.duration - self.transition_length(i)
         return out
 
     @property
-    def duration(self) -> float:
+    def main_duration(self) -> float:
         if not self.clips:
             return 0.0
         return self.starts()[-1] + self.clips[-1].duration
+
+    @property
+    def duration(self) -> float:
+        return max([self.main_duration] + [t.end() for t in self.tracks])
+
+    def track_clips_at(self, t: float, lookahead: float = 0.0):
+        """[(track_index, clip_index, clip)] on extra tracks visible at t (or starting within lookahead)."""
+        out = []
+        for ti, tr in enumerate(self.tracks):
+            for ci, c in enumerate(tr.clips):
+                if c.start - lookahead <= t < c.start + c.duration:
+                    out.append((ti, ci, c))
+        return out
 
     def clip_at(self, t: float):
         """Return (index, clip_start_time) of the main clip at timeline time t
@@ -265,8 +314,10 @@ class Project:
     def active_at(self, t: float) -> list:
         """Clips visible at time t, oldest first: [(index, start)] — two during a transition."""
         idx, s0 = self.clip_at(t)
-        if idx < 0:
+        if idx < 0 or t > self.main_duration + 1e-6:
             return []
+        if t < s0 - 1e-9 or (t >= s0 + self.clips[idx].duration and idx < len(self.clips) - 1):
+            return []        # in an empty gap on the main track
         out = [(idx, s0)]
         if idx > 0:
             ps = self.starts()[idx - 1]
@@ -281,6 +332,7 @@ class Project:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["clips"] = [asdict(c) for c in self.clips]
+        d["tracks"] = [dict(asdict(t), clips=[asdict(c) for c in t.clips]) for t in self.tracks]
         d["format"] = "clipforge-project"
         d["version"] = 1
         return d
@@ -288,9 +340,16 @@ class Project:
     @classmethod
     def from_dict(cls, d: dict) -> "Project":
         known = set(Clip.__dataclass_fields__)
-        clips = [Clip(**{k: v for k, v in c.items() if k in known}) for c in d.get("clips", [])]
-        p = cls(clips=clips)
-        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps"):
+        def mk(c):
+            return Clip(**{k: v for k, v in c.items() if k in known})
+        clips = [mk(c) for c in d.get("clips", [])]
+        tracks = []
+        for t in d.get("tracks", []):
+            tracks.append(Track(kind=t.get("kind", "video"), name=t.get("name", ""),
+                                clips=[mk(c) for c in t.get("clips", [])],
+                                muted=t.get("muted", False), hidden=t.get("hidden", False)))
+        p = cls(clips=clips, tracks=tracks)
+        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers"):
             if k in d:
                 setattr(p, k, d[k])
         return p
@@ -335,6 +394,92 @@ def _hex_to_ff(color: str) -> str:
     return "0x" + c if re.fullmatch(r"[0-9a-fA-F]{6}", c) else "white"
 
 
+def _add_input(args: list, c: Clip, fps: int):
+    if c.kind == "image":
+        args += ["-loop", "1", "-framerate", str(fps), "-t", f"{c.duration:.4f}", "-i", os.path.abspath(c.path)]
+    else:
+        args += ["-ss", f"{c.in_point:.4f}", "-t", f"{c.out_point - c.in_point:.4f}", "-i", os.path.abspath(c.path)]
+
+
+def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: str, overlay: bool) -> str:
+    """Filter chain for input k. Main-track clips are letterboxed to WxH; overlays are scaled
+    to their picture-in-picture size and keep an alpha channel."""
+    dur = c.duration
+    sp = 1.0 if c.kind == "image" else max(c.speed, 0.01)
+    v = [f"[{k}:v]setpts=(PTS-STARTPTS)/{sp:.5f}"]
+    if c.rotation == 90:
+        v.append("transpose=1")
+    elif c.rotation == 180:
+        v.append("hflip,vflip")
+    elif c.rotation == 270:
+        v.append("transpose=2")
+    if c.flip_h:
+        v.append("hflip")
+    if c.cropped:
+        l, r_, t_, b = (max(0.0, min(0.95, x)) for x in (c.crop_l, c.crop_r, c.crop_t, c.crop_b))
+        v.append(f"crop=iw*{max(0.05, 1 - l - r_):.4f}:ih*{max(0.05, 1 - t_ - b):.4f}:iw*{l:.4f}:ih*{t_:.4f}")
+    if overlay:
+        bw = max(2, int(W * c.pip_scale) // 2 * 2)
+        bh = max(2, int(H * c.pip_scale) // 2 * 2)
+        v.append(f"scale={bw}:{bh}:force_original_aspect_ratio=decrease")
+        v.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+        v.append(f"setsar=1,fps={FPS},format=yuva420p")
+    else:
+        v.append(f"scale={W}:{H}:force_original_aspect_ratio=decrease")
+        v.append(f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black")
+        v.append(f"setsar=1,fps={FPS},format=yuv420p")
+    if abs(c.brightness) > 1e-3 or abs(c.contrast - 1) > 1e-3 or abs(c.saturation - 1) > 1e-3:
+        v.append(f"eq=brightness={c.brightness:.3f}:contrast={c.contrast:.3f}:saturation={c.saturation:.3f}")
+    if c.grayscale:
+        v.append("hue=s=0")
+    if c.text.strip() and font_name:
+        txt = f"caption{k}.txt"
+        with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:
+            fh.write(c.text)
+        y = {"top": "h*0.07", "center": "(h-text_h)/2"}.get(c.text_pos, "h-text_h-h*0.07")
+        dt = (f"drawtext=fontfile={font_name}:textfile={txt}:expansion=none:fontsize={int(c.text_size)}"
+              f":fontcolor={_hex_to_ff(c.text_color)}:x=(w-text_w)/2:y={y}"
+              f":borderw=2:bordercolor=black@0.6")
+        if c.text_box:
+            dt += ":box=1:boxcolor=black@0.45:boxborderw=14"
+        v.append(dt)
+    alpha = ":alpha=1" if overlay else ""
+    if c.fade_in > 0:
+        v.append(f"fade=t=in:st=0:d={min(c.fade_in, dur):.3f}{alpha}")
+    if c.fade_out > 0:
+        fo = min(c.fade_out, dur)
+        v.append(f"fade=t=out:st={max(0.0, dur - fo):.3f}:d={fo:.3f}{alpha}")
+    if overlay and c.opacity < 0.999:
+        v.append(f"colorchannelmixer=aa={max(0.0, c.opacity):.3f}")
+    v.append(f"trim=duration={dur:.4f},setpts=PTS-STARTPTS")
+    if overlay:
+        v.append(f"setpts=PTS+{c.start:.4f}/TB")
+    return ",".join(v)
+
+
+def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0) -> str | None:
+    if c.kind == "image" or not c.has_audio or c.muted or c.volume * volume_mult <= 0:
+        return None
+    dur = c.duration
+    sp = max(c.speed, 0.01)
+    a = [f"[{k}:a]asetpts=PTS-STARTPTS"]
+    if abs(sp - 1.0) > 1e-3:
+        a += _atempo_chain(sp)
+    a.append("aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo")
+    vol = c.volume * volume_mult
+    if abs(vol - 1.0) > 1e-3:
+        a.append(f"volume={vol:.3f}")
+    if c.fade_in > 0:
+        a.append(f"afade=t=in:st=0:d={min(c.fade_in, dur):.3f}")
+    if c.fade_out > 0:
+        fo = min(c.fade_out, dur)
+        a.append(f"afade=t=out:st={max(0.0, dur - fo):.3f}:d={fo:.3f}")
+    a.append(f"apad,atrim=duration={dur:.4f},asetpts=PTS-STARTPTS")
+    if delay > 0:
+        a.append(f"adelay={int(round(delay * 1000))}:all=1")
+    return ",".join(a)
+
+
 def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)",
                          quality: str = "Balanced", workdir: str | None = None) -> tuple[list[str], str]:
     """Build the ffmpeg argument list. Returns (args, workdir).
@@ -342,7 +487,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     Font and caption text files are copied into `workdir` and ffmpeg runs there,
     so the filter graph never contains Windows drive-letter paths that need escaping.
     """
-    if not project.clips:
+    if not project.clips and not any(t.clips for t in project.tracks):
         raise ValueError("The timeline is empty.")
     workdir = workdir or tempfile.mkdtemp(prefix="clipforge_")
     ff = find_ffmpeg()
@@ -351,132 +496,130 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     spec = FORMATS[fmt]
     audio_only = spec["v"] is None
     is_gif = fmt == "GIF"
+    total = project.duration
 
+    all_clips = list(project.clips) + [c for t in project.tracks for c in t.clips]
     font_name = None
-    if any(c.text.strip() for c in project.clips):
+    if any(c.text.strip() for c in all_clips):
         f = find_font()
         if f:
             font_name = "font" + os.path.splitext(f)[1]
             shutil.copyfile(f, os.path.join(workdir, font_name))
 
     args = [ff, "-hide_banner", "-nostdin", "-y"]
-    filters, vlabels, alabels = [], [], []
+    filters = []
+    k = 0   # next input index
 
-    for i, c in enumerate(project.clips):
-        dur = c.duration
-        if c.kind == "image":
-            args += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur:.4f}", "-i", os.path.abspath(c.path)]
+    # ---------------- main track
+    if project.clips:
+        vlabels, alabels = [], []
+        for i, c in enumerate(project.clips):
+            _add_input(args, c, FPS)
+            filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=False) + f"[v{i}]")
+            ach = _audio_chain(k, c)
+            if ach:
+                filters.append(ach + f"[a{i}]")
+            else:
+                filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={c.duration:.4f},"
+                               f"aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]")
+            vlabels.append(f"[v{i}]"); alabels.append(f"[a{i}]")
+            k += 1
+
+        # Join: runs of plain cuts are concatenated, then groups are blended with xfade/acrossfade.
+        n = len(project.clips)
+        groups, cur = [], [0]
+        for i in range(1, n):
+            if project.transition_length(i - 1) > 0:
+                groups.append(cur); cur = [i]
+            else:
+                cur.append(i)
+        groups.append(cur)
+        glabels = []
+        for g_i, g in enumerate(groups):
+            parts, glen = [], 0.0
+            for i in g:
+                gap = project.clips[i].gap_before
+                if gap > 1e-3:   # empty space on the main track (magnet off): black + silence
+                    filters.append(f"color=c=black:s={W}x{H}:r={FPS}:d={gap:.4f},format=yuv420p,setsar=1[gapv{i}]")
+                    filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={gap:.4f},"
+                                   f"aformat=sample_fmts=fltp:channel_layouts=stereo[gapa{i}]")
+                    parts.append(f"[gapv{i}][gapa{i}]")
+                    glen += gap
+                parts.append(vlabels[i] + alabels[i])
+                glen += project.clips[i].duration
+            filters.append(f"{''.join(parts)}concat=n={len(parts)}:v=1:a=1[gv{g_i}r][ga{g_i}]")
+            filters.append(f"[gv{g_i}r]settb=AVTB,fps={FPS}[gv{g_i}]")
+            glabels.append((f"[gv{g_i}]", f"[ga{g_i}]", glen, g))
+        cv, ca, clen, _g = glabels[0]
+        for g_i in range(1, len(glabels)):
+            gv, ga, glen, g = glabels[g_i]
+            prev = g[0] - 1
+            d = project.transition_length(prev)
+            kind = project.clips[prev].transition
+            if kind not in TRANSITION_LABEL:
+                kind = "fade"
+            off = max(0.0, clen - d)
+            filters.append(f"{cv}{gv}xfade=transition={kind}:duration={d:.4f}:offset={off:.4f}[xv{g_i}]")
+            filters.append(f"{ca}{ga}acrossfade=d={d:.4f}[xa{g_i}]")
+            cv, ca, clen = f"[xv{g_i}]", f"[xa{g_i}]", clen + glen - d
+        main_len = project.main_duration
+        if total > main_len + 1e-3:   # extra tracks run longer than the main track: pad with black/silence
+            filters.append(f"{cv}tpad=stop_mode=add:stop_duration={total - main_len:.4f}:color=black[vcat]")
         else:
-            args += ["-ss", f"{c.in_point:.4f}", "-t", f"{c.out_point - c.in_point:.4f}",
-                     "-i", os.path.abspath(c.path)]
-        sp = 1.0 if c.kind == "image" else max(c.speed, 0.01)
+            filters.append(f"{cv}null[vcat]")
+        filters.append(f"{ca}apad=whole_dur={total:.4f}[acat]")
+    else:
+        filters.append(f"color=c=black:s={W}x{H}:r={FPS}:d={total:.4f},format=yuv420p,settb=AVTB[vcat]")
+        filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={total:.4f},"
+                       f"aformat=sample_fmts=fltp:channel_layouts=stereo[acat]")
 
-        # ---- video chain
-        v = [f"[{i}:v]setpts=(PTS-STARTPTS)/{sp:.5f}"]
-        if c.rotation == 90:
-            v.append("transpose=1")
-        elif c.rotation == 180:
-            v.append("hflip,vflip")
-        elif c.rotation == 270:
-            v.append("transpose=2")
-        if c.flip_h:
-            v.append("hflip")
-        v.append(f"scale={W}:{H}:force_original_aspect_ratio=decrease")
-        v.append(f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black")
-        v.append(f"setsar=1,fps={FPS},format=yuv420p")
-        if abs(c.brightness) > 1e-3 or abs(c.contrast - 1) > 1e-3 or abs(c.saturation - 1) > 1e-3:
-            v.append(f"eq=brightness={c.brightness:.3f}:contrast={c.contrast:.3f}:saturation={c.saturation:.3f}")
-        if c.grayscale:
-            v.append("hue=s=0")
-        if c.text.strip() and font_name:
-            txt = f"caption{i}.txt"
-            with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:
-                fh.write(c.text)
-            y = {"top": "h*0.07", "center": "(h-text_h)/2"}.get(c.text_pos, "h-text_h-h*0.07")
-            dt = (f"drawtext=fontfile={font_name}:textfile={txt}:expansion=none:fontsize={int(c.text_size)}"
-                  f":fontcolor={_hex_to_ff(c.text_color)}:x=(w-text_w)/2:y={y}"
-                  f":borderw=2:bordercolor=black@0.6")
-            if c.text_box:
-                dt += ":box=1:boxcolor=black@0.45:boxborderw=14"
-            v.append(dt)
-        if c.fade_in > 0:
-            v.append(f"fade=t=in:st=0:d={min(c.fade_in, dur):.3f}")
-        if c.fade_out > 0:
-            fo = min(c.fade_out, dur)
-            v.append(f"fade=t=out:st={max(0.0, dur - fo):.3f}:d={fo:.3f}")
-        v.append(f"trim=duration={dur:.4f},setpts=PTS-STARTPTS")
-        filters.append(",".join(v) + f"[v{i}]")
-        vlabels.append(f"[v{i}]")
-
-        # ---- audio chain
-        if c.kind != "image" and c.has_audio and not c.muted and c.volume > 0:
-            a = [f"[{i}:a]asetpts=PTS-STARTPTS"]
-            if abs(sp - 1.0) > 1e-3:
-                a += _atempo_chain(sp)
-            a.append("aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo")
-            if abs(c.volume - 1.0) > 1e-3:
-                a.append(f"volume={c.volume:.3f}")
-            if c.fade_in > 0:
-                a.append(f"afade=t=in:st=0:d={min(c.fade_in, dur):.3f}")
-            if c.fade_out > 0:
-                fo = min(c.fade_out, dur)
-                a.append(f"afade=t=out:st={max(0.0, dur - fo):.3f}:d={fo:.3f}")
-            a.append(f"apad,atrim=duration={dur:.4f},asetpts=PTS-STARTPTS")
-            filters.append(",".join(a) + f"[a{i}]")
-        else:
-            filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={dur:.4f},"
-                           f"aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]")
-        alabels.append(f"[a{i}]")
-
-    # Join clips: runs of plain cuts are concatenated, then groups are blended with xfade/acrossfade.
-    n = len(project.clips)
-    groups, cur = [], [0]
-    for i in range(1, n):
-        if project.transition_length(i - 1) > 0:
-            groups.append(cur); cur = [i]
-        else:
-            cur.append(i)
-    groups.append(cur)
-    glabels = []
-    for g_i, g in enumerate(groups):
-        inter = "".join(vlabels[i] + alabels[i] for i in g)
-        filters.append(f"{inter}concat=n={len(g)}:v=1:a=1[gv{g_i}r][ga{g_i}]")
-        filters.append(f"[gv{g_i}r]settb=AVTB,fps={FPS}[gv{g_i}]")
-        glen = sum(project.clips[i].duration for i in g)
-        glabels.append((f"[gv{g_i}]", f"[ga{g_i}]", glen, g))
-    cv, ca, clen, _g = glabels[0]
-    for g_i in range(1, len(glabels)):
-        gv, ga, glen, g = glabels[g_i]
-        prev = g[0] - 1
-        d = project.transition_length(prev)
-        kind = project.clips[prev].transition
-        if kind not in TRANSITION_LABEL:
-            kind = "fade"
-        off = max(0.0, clen - d)
-        filters.append(f"{cv}{gv}xfade=transition={kind}:duration={d:.4f}:offset={off:.4f}[xv{g_i}]")
-        filters.append(f"{ca}{ga}acrossfade=d={d:.4f}[xa{g_i}]")
-        cv, ca, clen = f"[xv{g_i}]", f"[xa{g_i}]", clen + glen - d
-    filters.append(f"{cv}null[vcat]")
-    filters.append(f"{ca}anull[acat]")
-    total = project.duration
-    final_a = "[acat]"
+    # ---------------- extra tracks: overlays and audio
+    base_v = "[vcat]"
+    mix = ["[acat]"]
+    for ti, tr in enumerate(project.tracks):
+        for ci, c in enumerate(tr.clips):
+            if tr.kind == "video" and tr.hidden:
+                continue
+            if tr.kind == "audio" and (tr.muted or c.kind == "image"):
+                continue
+            _add_input(args, c, FPS)
+            tag = f"t{ti}c{ci}"
+            if tr.kind == "video" and c.kind in ("video", "image"):
+                filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=True) + f"[{tag}v]")
+                end = c.start + c.duration
+                filters.append(f"{base_v}[{tag}v]overlay=x=main_w*{c.pip_x:.4f}-overlay_w/2"
+                               f":y=main_h*{c.pip_y:.4f}-overlay_h/2:eof_action=pass"
+                               f":enable='between(t,{c.start:.4f},{end:.4f})'[{tag}o]")
+                base_v = f"[{tag}o]"
+            if not tr.muted:
+                ach = _audio_chain(k, c, delay=c.start)
+                if ach:
+                    filters.append(ach + f"[{tag}a]")
+                    mix.append(f"[{tag}a]")
+            k += 1
 
     if project.music_path and os.path.isfile(project.music_path):
-        mi = n
         args += ["-stream_loop", "-1", "-i", os.path.abspath(project.music_path)]
-        m = [f"[{mi}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
+        m = [f"[{k}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
              f"volume={project.music_volume:.3f}", f"atrim=duration={total:.4f}"]
         if project.music_fade_out > 0:
             fo = min(project.music_fade_out, total)
             m.append(f"afade=t=out:st={max(0.0, total - fo):.3f}:d={fo:.3f}")
         filters.append(",".join(m) + "[music]")
-        filters.append("[acat][music]amix=inputs=2:duration=first:normalize=0[amix]")
-        final_a = "[amix]"
+        mix.append("[music]")
+        k += 1
 
-    final_v = "[vcat]"
+    final_a = "[acat]"
+    if len(mix) > 1:
+        filters.append("".join(mix) + f"amix=inputs={len(mix)}:duration=first:normalize=0[amix]")
+        final_a = "[amix]"
+    final_v = base_v
+    if base_v != "[vcat]":
+        filters.append(f"{base_v}format=yuv420p[vout]")
+        final_v = "[vout]"
     if is_gif:
         gw = min(W, 640)
-        filters.append(f"[vcat]fps=15,scale={gw}:-2:flags=lanczos,split[g1][g2];"
+        filters.append(f"{final_v}fps=15,scale={gw}:-2:flags=lanczos,split[g1][g2];"
                        f"[g1]palettegen=stats_mode=diff[pal];[g2][pal]paletteuse=dither=sierra2_4a[gif]")
         final_v = "[gif]"
 
