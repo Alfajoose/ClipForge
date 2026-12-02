@@ -15,10 +15,10 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Titles/captions** with size, color, position and background box (live in the preview)
 - **Background music** track with volume control and automatic fade-out
 - **Canvas presets**: 1080p, 720p, 4K, vertical 9:16 (TikTok/Reels/Shorts), square, 4:5
-- **Toolbar** above the timeline: **Media**, **Text**, **Captions**, **Record**, undo / redo, split, delete, **Music** and
-  **Export**. Right under it, a **tools row** with every edit tool as a button — Select, Split tool, Delete left / right,
+- **Toolbar** above the timeline: **Media**, **Text**, **Captions**, **Record**, undo / redo, split, delete and **Music**, with
+  a big **Export** button at the top right of the window. Right under the toolbar, a **tools row** with every edit tool as a button — Select, Split tool, Delete left / right,
   Silences, Crop, Mirror, Freeze, Reverse, Detach audio, Marker — and the switches Magnet, Snap, Link, Hover and
-  Smooth 4K (lit up when on). On smaller screens the tools show as icons; hover for the name
+  Smooth 4K (lit up when on). They're icons; hover one to see its name and shortcut
 - **Drag & drop** files from File Explorer onto the media panel (imports them), the timeline (places them where you
   drop), or anywhere else on the window (adds them to the end). Dropping a folder imports everything in it
 - **Clip settings in tabs**: Edit (speed, fades, transition, rotate & crop), Audio, Look (looks, LUTs, colour, green screen),

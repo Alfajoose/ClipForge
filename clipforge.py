@@ -4179,17 +4179,22 @@ class MainWindow(QMainWindow):
         self.zoom_slider.setToolTip("Timeline zoom (Ctrl + mouse wheel)")
         self.zoom_slider.valueChanged.connect(self._zoom_slider_moved)
         bar.addWidget(self.zoom_slider)
-        bar.addSpacing(10)
         self.export_btn = QPushButton("⇪  Export")
-        self.export_btn.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; font-size:15px; padding:8px 26px;")
+        self.export_btn.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; font-size:14px; padding:5px 24px; border-radius:6px;")
         self.export_btn.clicked.connect(self.export)
         self.export_btn.setMinimumWidth(120)
-        bar.addWidget(self.export_btn)
+        self.export_btn.setToolTip("Export the video (Ctrl+E)")
+        # top-right corner of the window, next to the menus
+        corner = self._export_corner = QWidget(self); cl = QHBoxLayout(corner); cl.setContentsMargins(0, 3, 8, 3)
+        cl.addWidget(self.export_btn)
+        self.menuBar().setCornerWidget(corner, Qt.TopRightCorner)
         # ---- second row: every edit tool and timeline switch as a button, right above the timeline
         def tool(name, label, tip, slot=None, checkable=False, checked=False):
             b = QToolButton(); b.setIcon(make_icon(name)); b.setText(label)
             b.setToolTip(tip); b.setAutoRaise(True); b.setIconSize(QSizeF(18, 18).toSize())
-            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon); b.setFixedHeight(30)
+            b.setToolButtonStyle(Qt.ToolButtonIconOnly); b.setFixedSize(36, 30)
+            tip = f"{label} — {tip}" if not tip.lower().startswith(label.lower()) else tip
+            b.setToolTip(tip); b.setIconSize(QSizeF(20, 20).toSize())
             b.setCheckable(checkable); b.setChecked(checked)
             if slot:
                 (b.toggled if checkable else b.clicked).connect(slot)
@@ -4223,6 +4228,7 @@ class MainWindow(QMainWindow):
         tool("marker", "Marker", "Add / remove a marker at the playhead  (M)", self.toggle_marker)
         self._row2_tools = [b for k, b in self.toolbar_buttons.items() if k.startswith("row2_")]
         self.tool_chip.setParent(row2_holder := QWidget())   # kept for compatibility; the button shows the tool
+        bar2.addSpacing(8)
         bar2.addStretch(1)
         # switches (highlighted when on)
         self.magnet_btn = tool("magnet", "Magnet", "Magnetic main track: clips stay joined, no gaps",
@@ -4253,8 +4259,7 @@ class MainWindow(QMainWindow):
         self._row2 = row2
         self._row2_holder = row2_holder
         self._row2_switches = [self.magnet_btn, self.snap_btn, self.link_btn, self.hover_btn, self.proxy_btn]
-        self._row2_level = -1
-        QTimer.singleShot(0, self._fit_tool_row)
+
         self.timeline = Timeline(self.project)
         self.timeline.seekRequested.connect(self.seek)
         self.timeline.selectionChanged.connect(self._selection_changed)
@@ -4400,31 +4405,6 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Redo", 1500)
 
     # ---------------------------------------------------------------- refresh
-    def _fit_tool_row(self):
-        """Show tool names when there is room; icons only (names in the tooltips) on smaller screens."""
-        if not hasattr(self, "_row2"):
-            return
-        avail = self.width() - 12
-
-        def need(level):
-            tot = 0
-            for i, b in enumerate(self._row2_tools + self._row2_switches):
-                icon_only = (level >= 1 and b in self._row2_tools) or (level >= 2)
-                fm = b.fontMetrics()
-                tot += 34 if icon_only else 18 + 12 + 6 + fm.horizontalAdvance(b.text())
-            return tot + 4 * 14 + 40
-        level = next((lv for lv in (0, 1, 2) if need(lv) <= avail), 2)
-        if level == self._row2_level:
-            return
-        self._row2_level = level
-        for b in self._row2_tools + self._row2_switches:
-            icon_only = (level >= 1 and b in self._row2_tools) or level >= 2
-            b.setToolButtonStyle(Qt.ToolButtonIconOnly if icon_only else Qt.ToolButtonTextBesideIcon)
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self._fit_tool_row()
-
     # ---- files dropped anywhere else on the window (preview, panels, toolbar) go on the timeline
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
