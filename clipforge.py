@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QGraphicsPathItem, QGraphicsItem, QTabWidget, QMenu,
     QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QLineEdit, QGroupBox, QScrollArea,
     QDialog, QDialogButtonBox, QProgressDialog, QToolButton, QSlider, QColorDialog, QStyle,
-    QAbstractItemView, QSizePolicy, QFrame, QPlainTextEdit)
+    QAbstractItemView, QSizePolicy, QFrame, QPlainTextEdit, QScrollBar)
 
 import engine as E
 
@@ -287,6 +287,9 @@ class Timeline(QWidget):
         self.setMinimumHeight(self.RULER_H + self.TRACK_H + self.MUSIC_H + 30)
         THUMBS.updated.connect(lambda _p: self.update())
         STRIPS.updated.connect(lambda _p: self.update())
+        self.hbar = QScrollBar(Qt.Horizontal, self)
+        self.hbar.valueChanged.connect(self._bar_moved)
+        self.hbar.setVisible(False)
 
     # ---------- geometry
     def x_of(self, t):
@@ -343,17 +346,54 @@ class Timeline(QWidget):
                 best, bd = i, dd
         return best
 
+    # ---------- zoom & scroll
+    def fit_pps(self):
+        return max(0.5, (self.width() - 40) / max(self.project.duration, 1.0))
+
+    def max_offset(self):
+        content = 12 + self.project.duration * self.pps + 120
+        return max(0.0, content - self.width())
+
+    def _clamp(self):
+        self.offset = min(max(0.0, self.offset), self.max_offset())
+
+    def _sync_bar(self):
+        bar = self.hbar
+        bar.blockSignals(True)
+        bar.setRange(0, int(self.max_offset()))
+        bar.setPageStep(max(1, self.width()))
+        bar.setSingleStep(40)
+        bar.setValue(int(self.offset))
+        bar.setVisible(self.max_offset() > 0)
+        bar.blockSignals(False)
+
+    def _bar_moved(self, v):
+        self.offset = float(v)
+        self.update()
+
     def zoom(self, factor, anchor_x=None):
-        anchor_x = self.width() / 2 if anchor_x is None else anchor_x
-        t = self.t_of(anchor_x)
-        self.pps = min(800.0, max(2.0, self.pps * factor))
-        self.offset = max(0.0, 12 + t * self.pps - anchor_x)
+        """Zoom keeping the time under anchor_x fixed on screen.
+        Buttons/keys anchor on the playhead so it never jumps out of view."""
+        if anchor_x is None:
+            px = self.x_of(self.playhead)
+            anchor_x = px if 0 <= px <= self.width() else self.width() / 2
+            if not 0 <= px <= self.width():   # playhead off-screen: bring it to the middle
+                t = self.playhead
+            else:
+                t = self.t_of(anchor_x)
+        else:
+            t = self.t_of(anchor_x)
+        lo, hi = self.fit_pps() * 0.5, 800.0   # never shrink the video below half the view
+        self.pps = min(hi, max(lo, self.pps * factor))
+        self.offset = 12 + t * self.pps - anchor_x
+        self._clamp()
+        self._sync_bar()
         self.update()
 
     def zoom_to_fit(self):
-        d = max(self.project.duration, 1.0)
-        self.pps = max(2.0, (self.width() - 40) / d)
+        self.pps = self.fit_pps()
         self.offset = 0
+        self._sync_bar()
         self.update()
 
     def ensure_visible(self, t):
@@ -361,10 +401,22 @@ class Timeline(QWidget):
         if x > self.width() - 30:
             self.offset += x - (self.width() - 80)
         elif x < 10:
-            self.offset = max(0.0, self.offset - (10 - x) - 50)
+            self.offset -= (10 - x) + 50
+        self._clamp()
+        self._sync_bar()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        h = self.hbar.sizeHint().height()
+        self.hbar.setGeometry(0, self.height() - h, self.width(), h)
+        self._clamp()
+        self._sync_bar()
 
     # ---------- painting
     def paintEvent(self, _e):
+        if self.offset > self.max_offset():   # timeline got shorter (delete/trim)
+            self._clamp()
+            self._sync_bar()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         W, H = self.width(), self.height()
@@ -617,12 +669,16 @@ class Timeline(QWidget):
         self.update()
 
     def wheelEvent(self, e):
-        dy = e.angleDelta().y()
+        dy, dx = e.angleDelta().y(), e.angleDelta().x()
         if e.modifiers() & Qt.ControlModifier:
-            self.zoom(1.15 if dy > 0 else 1 / 1.15, e.position().x())
+            if dy:
+                self.zoom(1.15 if dy > 0 else 1 / 1.15, e.position().x())
         else:
-            self.offset = max(0.0, self.offset - dy)
+            self.offset -= dx if abs(dx) > abs(dy) else dy
+            self._clamp()
+            self._sync_bar()
             self.update()
+        e.accept()
 
     # ---------- drag & drop of files
     def dragEnterEvent(self, e):
@@ -1196,14 +1252,21 @@ class MainWindow(QMainWindow):
         tb(QStyle.SP_MediaSeekForward, "Next frame (→)", lambda: self.step(1))
         tb(QStyle.SP_MediaSkipForward, "Go to end (End)", lambda: self.seek(self.project.duration))
         self.time_lbl = QLabel("00:00.00 / 00:00.00")
-        self.time_lbl.setStyleSheet("font-family:Consolas,monospace; font-size:17px; padding-left:12px;")
-        tr.addWidget(self.time_lbl)
-        tr.addStretch(1)
-        tr.addWidget(QLabel("Canvas"))
+        self.time_lbl.setStyleSheet("font-family:Consolas,monospace; font-size:17px; padding-left:6px;")
         self.canvas_combo = QComboBox(); self.canvas_combo.addItems(RESOLUTIONS.keys())
         self.canvas_combo.currentTextChanged.connect(self._canvas_changed)
-        tr.addWidget(self.canvas_combo)
-        ml.addLayout(tr)
+        self.canvas_combo.setToolTip("Canvas size / aspect ratio of the video")
+        right = QHBoxLayout(); right.addStretch(1); right.addWidget(QLabel("Canvas")); right.addWidget(self.canvas_combo)
+        # three equal-stretch columns keep the play buttons exactly centred under the video
+        row = QHBoxLayout()
+        lw = QWidget(); ll2 = QHBoxLayout(lw); ll2.setContentsMargins(0, 0, 0, 0)
+        ll2.addWidget(self.time_lbl); ll2.addStretch(1)
+        cw = QWidget(); cw.setLayout(tr); tr.setContentsMargins(0, 0, 0, 0); tr.setSpacing(6)
+        rw = QWidget(); rw.setLayout(right); right.setContentsMargins(0, 0, 0, 0)
+        for wdg in (lw, rw):
+            wdg.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        row.addWidget(lw, 1); row.addWidget(cw, 0); row.addWidget(rw, 1)
+        ml.addLayout(row)
         top.addWidget(mid)
 
         # properties
@@ -1235,9 +1298,9 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.music_vol)
         bb("✕", "Remove music", self.remove_music).setFixedWidth(40)
         bar.addStretch(1)
-        bb("−", "Zoom out (Ctrl+wheel)", lambda: self.timeline.zoom(1 / 1.3)).setFixedWidth(40)
-        bb("Fit", "Zoom to fit", lambda: self.timeline.zoom_to_fit())
-        bb("+", "Zoom in (Ctrl+wheel)", lambda: self.timeline.zoom(1.3)).setFixedWidth(40)
+        bb("−", "Zoom out (Ctrl+−, or Ctrl+mouse wheel)", lambda: self.timeline.zoom(1 / 1.5)).setFixedWidth(40)
+        bb("Fit", "Show the whole video (Ctrl+0)", lambda: self.timeline.zoom_to_fit())
+        bb("+", "Zoom in (Ctrl+=, or Ctrl+mouse wheel)", lambda: self.timeline.zoom(1.5)).setFixedWidth(40)
         self.export_btn = QPushButton("⇪  Export")
         self.export_btn.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; font-size:15px; padding:8px 26px;")
         self.export_btn.clicked.connect(self.export)
@@ -1304,6 +1367,10 @@ class MainWindow(QMainWindow):
         act(m, "Forward 5 seconds", lambda: self.seek(self.t + 5), "L")
         act(m, "Go to start", lambda: self.seek(0), "Home")
         act(m, "Go to end", lambda: self.seek(self.project.duration), "End")
+        m.addSeparator()
+        act(m, "Zoom timeline in", lambda: self.timeline.zoom(1.5), "Ctrl+=")
+        act(m, "Zoom timeline out", lambda: self.timeline.zoom(1 / 1.5), "Ctrl+-")
+        act(m, "Zoom timeline to fit", self.timeline.zoom_to_fit, "Ctrl+0")
 
         m = mb.addMenu("&Help")
         act(m, "Keyboard shortcuts", self.show_shortcuts, "F1")
@@ -1742,7 +1809,7 @@ class MainWindow(QMainWindow):
 
     def _update_time(self):
         self.timeline.playhead = self.t
-        if self.playing:
+        if not self.timeline._drag:      # don't fight the user while they drag in the timeline
             self.timeline.ensure_visible(self.t)
         self.timeline.update()
         dur = self.project.duration
@@ -2142,6 +2209,20 @@ def run_selftest(app, win) -> None:
         check(abs(ft - 3.0) < 0.25, f"paused scrub to 3.0s shows frame at {ft:.2f}s")
         win.scrub.setValue(1500)   # the seek bar under the preview
         check(abs(win.t - 1.5) < 0.01, f"seek bar moves playhead (t={win.t:.2f})")
+        # timeline zoom keeps the playhead on screen and never scrolls into empty space
+        tl = win.timeline
+        win.seek(2.0); tl.zoom_to_fit()
+        ok = True
+        for f in [1.5] * 8 + [1 / 1.5] * 14:
+            tl.zoom(f)
+            x = tl.x_of(tl.playhead)
+            ok &= (0 <= x <= tl.width()) and (0 <= tl.offset <= tl.max_offset() + 0.5)
+        check(ok, f"zoom +/- keeps playhead visible (pps {tl.pps:.1f}, offset {tl.offset:.0f})")
+        check(tl.pps >= tl.fit_pps() * 0.5 - 1e-6, "zoom out stops at a sensible minimum")
+        # play controls centred under the preview
+        pc = win.play_btn.mapTo(win, win.play_btn.rect().center()).x()
+        vc = win.preview.mapTo(win, win.preview.rect().center()).x()
+        check(abs(pc - vc) < 30, f"play button centred under preview ({pc} vs {vc})")
         # transitions
         win.set_transition(0, "fade", 1.0)
         st = win.project.starts()
