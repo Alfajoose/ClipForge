@@ -693,10 +693,10 @@ class PropertiesPanel(QScrollArea):
         self.widget().setEnabled(clip is not None)
         self._loading = True
         if clip is None:
-            self.title.setText("No clip selected")
-            self._loading = False
-            return
-        self.title.setText(clip.name)
+            self.title.setText("No clip selected — click a clip on the timeline to edit it")
+            clip = E.Clip(path="")          # show neutral default values, not widget minimums
+        else:
+            self.title.setText(clip.name)
         img = clip.kind == "image"
         self.in_s.setEnabled(not img); self.speed.setEnabled(not img)
         self.audio_box.setEnabled(clip.has_audio and not img)
@@ -716,7 +716,7 @@ class PropertiesPanel(QScrollArea):
         self.tsize.setValue(clip.text_size); self.tpos.setCurrentText(clip.text_pos)
         self.tbox.setChecked(clip.text_box)
         self._style_color()
-        self.len_lbl.setText(fmt_time(clip.duration))
+        self.len_lbl.setText(fmt_time(clip.duration) if self.clip else "-")
         self._loading = False
 
     def _commit(self, *_):
@@ -963,6 +963,7 @@ class MainWindow(QMainWindow):
 
         m = mb.addMenu("&Help")
         act(m, "Keyboard shortcuts", self.show_shortcuts, "F1")
+        act(m, "Open error log", self.open_log)
         act(m, "About", lambda: QMessageBox.about(
             self, APP_NAME, f"<b>{APP_NAME}</b><br>A simple video editor for Windows.<br>"
                             f"Rendering powered by FFmpeg ({E.find_ffmpeg()})."))
@@ -1484,6 +1485,11 @@ class MainWindow(QMainWindow):
         prog.canceled.connect(on_cancel)
         proc.start(args[0], args[1:])
 
+    def open_log(self):
+        from PySide6.QtGui import QDesktopServices
+        log("log opened from Help menu")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(LOG_PATH))
+
     def show_shortcuts(self):
         QMessageBox.information(self, "Keyboard shortcuts", """
 Space — Play / pause
@@ -1538,8 +1544,175 @@ def apply_dark_theme(app: QApplication):
     """)
 
 
+# =========================================================================== logging & errors
+LOG_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), APP_NAME)
+LOG_PATH = os.path.join(LOG_DIR, "clipforge.log")
+_SELFTEST_FAILURES: list[str] = []
+
+
+def log(msg: str):
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S ") + str(msg).rstrip() + "\n")
+    except Exception:
+        pass
+
+
+def install_error_handling(app, selftest: bool):
+    """A windowed .exe has no console, so errors would vanish silently. Log them and show them."""
+    import traceback
+    from PySide6.QtCore import qInstallMessageHandler
+
+    class _LogStream:
+        def write(self, s):
+            if s.strip():
+                log(s)
+        def flush(self):
+            pass
+
+    if sys.stdout is None:
+        sys.stdout = _LogStream()
+    if sys.stderr is None:
+        sys.stderr = _LogStream()
+
+    def qt_handler(_mode, _ctx, message):
+        log("[qt] " + message)
+    qInstallMessageHandler(qt_handler)
+
+    showing = {"v": False}
+
+    def hook(etype, value, tb):
+        text = "".join(traceback.format_exception(etype, value, tb))
+        log("ERROR\n" + text)
+        if selftest:
+            _SELFTEST_FAILURES.append(text)
+            return
+        if showing["v"]:
+            return
+        showing["v"] = True
+        try:
+            box = QMessageBox(QMessageBox.Critical, APP_NAME,
+                              f"Something went wrong:\n\n{value}\n\n"
+                              f"Details were saved to:\n{LOG_PATH}")
+            box.setDetailedText(text)
+            box.exec()
+        finally:
+            showing["v"] = False
+    sys.excepthook = hook
+
+
+# =========================================================================== self test
+def run_selftest(app, win) -> None:
+    """End-to-end check used by the CI build on real Windows. Exits the app with 0 = pass, 1 = fail."""
+    import traceback
+    work = tempfile.mkdtemp(prefix="clipforge_selftest_")
+    ff = E.find_ffmpeg()
+    log(f"SELFTEST start  ffmpeg={ff}  work={work}  python={sys.version.split()[0]}  frozen={getattr(sys, 'frozen', False)}")
+
+    # Dialogs would block an unattended run, so record them instead.
+    def fake_box(*a, **k):
+        msg = " | ".join(str(x) for x in a[1:3])
+        log("DIALOG: " + msg)
+        if "fail" in msg.lower() or "could not" in msg.lower() or "wrong" in msg.lower():
+            _SELFTEST_FAILURES.append("dialog: " + msg)
+        return QMessageBox.Ok
+    QMessageBox.warning = staticmethod(fake_box)
+    QMessageBox.critical = staticmethod(fake_box)
+    QMessageBox.information = staticmethod(fake_box)
+
+    def check(cond, what):
+        log(("PASS  " if cond else "FAIL  ") + what)
+        if not cond:
+            _SELFTEST_FAILURES.append(what)
+
+    vid, img, mus = (os.path.join(work, n) for n in ("clip.mp4", "photo.png", "music.mp3"))
+    E.run_quiet([ff, "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-f", "lavfi",
+                 "-i", "sine=f=440", "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid])
+    E.run_quiet([ff, "-y", "-f", "lavfi", "-i", "mandelbrot=size=800x600", "-frames:v", "1", img])
+    E.run_quiet([ff, "-y", "-f", "lavfi", "-i", "sine=f=220", "-t", "6", mus])
+    check(all(os.path.exists(p) for p in (vid, img, mus)), "generate test media with ffmpeg")
+
+    state = {}
+
+    def step1():
+        infos = win.import_files([vid, img, mus])
+        check(len(infos) == 3, f"import 3 files (got {len(infos)})")
+        check(win.bin.count() == 3, f"media bin shows 3 items (got {win.bin.count()})")
+        kinds = sorted(i.kind for i in infos)
+        check(kinds == ["audio", "image", "video"], f"detected kinds {kinds}")
+        v = next((i for i in infos if i.kind == "video"), None)
+        check(v is not None and v.has_audio and abs(v.duration - 4) < 0.2,
+              f"video probe {v}")
+        win.add_to_timeline([vid, img])
+        check(len(win.project.clips) == 2, f"add 2 clips to timeline (got {len(win.project.clips)})")
+        win.add_to_timeline([mus])
+        check(win.project.music_path == mus, "set background music")
+        # timeline: select + split + undo + reorder
+        win.timeline.selected = 0; win._selection_changed(0)
+        win.seek(1.0); win.split()
+        check(len(win.project.clips) == 3, "split clip")
+        win.undo()
+        check(len(win.project.clips) == 2, "undo split")
+        win.timeline.selected = 0; win.move_clip(1)
+        check(win.project.clips[1].kind == "video", "move clip right")
+        win.move_clip(-1)
+        # mute via the properties panel
+        win.timeline.selected = 0; win._selection_changed(0)
+        win.props.mute.setChecked(True)
+        check(win.project.clips[0].muted, "mute checkbox mutes clip")
+        win.seek(0.5)
+        check(win.audio.volume() == 0, f"preview audio muted (volume={win.audio.volume()})")
+        win.props.mute.setChecked(False)
+        win.seek(0.5)
+        check(win.audio.volume() > 0, f"preview audio unmuted (volume={win.audio.volume()})")
+        win.play()
+        state["t0"] = win.t
+        QTimer.singleShot(2500, step2)
+
+    def step2():
+        log(f"player status={win.player.mediaStatus()} error={win.player.error()} '{win.player.errorString()}' "
+            f"hasVideo={win.player.hasVideo()} pos={win.player.position()}")
+        check(win.t > state["t0"] + 0.8, f"playback advances (t {state['t0']:.2f} -> {win.t:.2f})")
+        check(win.player.error() == QMediaPlayer.NoError, f"media player error: {win.player.errorString()}")
+        win.pause()
+        check(vid in THUMBS.pix, "thumbnail generated")
+        # export, exactly as the Export button does it
+        out = os.path.join(work, "export.mp4")
+        args, wd = E.build_export_command(win.project, out, "MP4 (H.264)", "Balanced")
+        r = E.run_quiet(args, cwd=wd)
+        if r.returncode != 0:
+            log(r.stderr.decode("utf-8", "replace")[-3000:])
+        check(r.returncode == 0 and os.path.exists(out), f"export mp4 (code {r.returncode})")
+        if os.path.exists(out):
+            d = E.probe(out).duration
+            check(abs(d - win.project.duration) < 0.3, f"export duration {d:.2f} vs {win.project.duration:.2f}")
+        finish()
+
+    def finish():
+        log("SELFTEST " + ("FAILED: " + "; ".join(f.splitlines()[-1] for f in _SELFTEST_FAILURES)
+                           if _SELFTEST_FAILURES else "PASSED"))
+        win.dirty = False
+        app.exit(1 if _SELFTEST_FAILURES else 0)
+
+    def guarded(fn):
+        def run():
+            try:
+                fn()
+            except Exception:
+                _SELFTEST_FAILURES.append(traceback.format_exc())
+                log("ERROR\n" + traceback.format_exc())
+                finish()
+        return run
+
+    step2 = guarded(step2)
+    QTimer.singleShot(500, guarded(step1))
+    QTimer.singleShot(60000, lambda: (_SELFTEST_FAILURES.append("timeout"), finish()))
+
+
 def main():
     global THUMBS
+    selftest = "--selftest" in sys.argv
     if sys.platform == "win32":
         try:  # own taskbar icon/group instead of python.exe
             import ctypes
@@ -1548,18 +1721,20 @@ def main():
             pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    install_error_handling(app, selftest)
+    log(f"---- {APP_NAME} start  python={sys.version.split()[0]}  frozen={getattr(sys, 'frozen', False)}")
     apply_dark_theme(app)
     THUMBS = ThumbCache()
     try:
-        E.find_ffmpeg()
+        log("ffmpeg: " + E.find_ffmpeg())
     except FileNotFoundError as ex:
+        log(str(ex))
         QMessageBox.critical(None, APP_NAME, str(ex))
         return 1
     win = MainWindow()
     win.show()
-    if "--selftest" in sys.argv:   # used by the CI build to prove the packaged .exe starts
-        win.dirty = False
-        QTimer.singleShot(2000, app.quit)
+    if selftest:
+        run_selftest(app, win)
         return app.exec()
     args = [a for a in sys.argv[1:] if os.path.exists(a)]
     if args:

@@ -30,12 +30,13 @@ jobs:
           $ff = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
           Copy-Item $ff dist/ClipForge/ffmpeg.exe
 
-      - name: Smoke test (exe launches and quits)
+      - name: End-to-end test inside the packaged exe
         shell: pwsh
         run: |
           $p = Start-Process dist/ClipForge/ClipForge.exe -ArgumentList "--selftest" -PassThru -Wait
-          if ($p.ExitCode -ne 0) { throw "ClipForge.exe exited with code $($p.ExitCode)" }
-          & dist/ClipForge/ffmpeg.exe -hide_banner -version | Select-Object -First 1
+          $log = Join-Path $env:LOCALAPPDATA "ClipForge/clipforge.log"
+          if (Test-Path $log) { Get-Content $log | Where-Object { $_ -notmatch '\[qt\]' } }
+          if ($p.ExitCode -ne 0) { throw "Self-test failed (exit code $($p.ExitCode))" }
 
       - name: Zip
         shell: pwsh

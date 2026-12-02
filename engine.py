@@ -45,7 +45,9 @@ def find_ffmpeg() -> str:
 
 
 def run_quiet(args, **kw):
-    return subprocess.run(args, capture_output=True, creationflags=_NO_WINDOW, **kw)
+    # stdin=DEVNULL: a windowed .exe has no console handles, which can break child processes.
+    return subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL,
+                          creationflags=_NO_WINDOW, **kw)
 
 
 def find_font() -> str | None:
@@ -279,7 +281,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
             font_name = "font" + os.path.splitext(f)[1]
             shutil.copyfile(f, os.path.join(workdir, font_name))
 
-    args = [ff, "-hide_banner", "-y"]
+    args = [ff, "-hide_banner", "-nostdin", "-y"]
     filters, vlabels, alabels = [], [], []
 
     for i, c in enumerate(project.clips):
