@@ -1,0 +1,1570 @@
+"""
+ClipForge — a lightweight video editor for Windows.
+
+Run:   python clipforge.py
+Build: build.bat   (creates dist\\ClipForge\\ClipForge.exe)
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import os
+import sys
+import tempfile
+import time
+
+from PySide6.QtCore import (Qt, QTimer, QUrl, QRectF, QSizeF, QPointF, QObject, Signal,
+                            QRunnable, QThreadPool, QProcess, QMimeData, QSettings)
+from PySide6.QtGui import (QAction, QColor, QFont, QPainter, QPen, QBrush, QPixmap, QIcon,
+                           QKeySequence, QPalette, QPainterPath, QLinearGradient, QFontMetrics)
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QListWidget,
+    QListWidgetItem, QPushButton, QLabel, QFileDialog, QMessageBox, QGraphicsView,
+    QGraphicsScene, QGraphicsPixmapItem, QGraphicsTextItem, QGraphicsRectItem, QFormLayout,
+    QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QLineEdit, QGroupBox, QScrollArea,
+    QDialog, QDialogButtonBox, QProgressDialog, QToolButton, QSlider, QColorDialog, QStyle,
+    QAbstractItemView, QSizePolicy, QFrame, QPlainTextEdit)
+
+import engine as E
+
+APP_NAME = "ClipForge"
+THUMB_DIR = os.path.join(tempfile.gettempdir(), "clipforge_thumbs")
+os.makedirs(THUMB_DIR, exist_ok=True)
+
+ACCENT = "#4f8cff"
+CLIP_COLORS = {"video": QColor(58, 110, 200), "image": QColor(150, 90, 190), "audio": QColor(60, 160, 110)}
+
+
+def fmt_time(t: float, frames: bool = True) -> str:
+    t = max(0.0, t)
+    h, rem = divmod(int(t), 3600)
+    m, s = divmod(rem, 60)
+    cs = int((t - int(t)) * 100)
+    base = f"{h:d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+    return f"{base}.{cs:02d}" if frames else base
+
+
+# =========================================================================== thumbnails
+class _ThumbSignals(QObject):
+    done = Signal(str, str)
+
+
+class ThumbJob(QRunnable):
+    def __init__(self, path, out, signals):
+        super().__init__()
+        self.path, self.out, self.signals = path, out, signals
+
+    def run(self):
+        try:
+            if E.make_thumbnail(self.path, self.out):
+                self.signals.done.emit(self.path, self.out)
+        except Exception:
+            pass
+
+
+class ThumbCache(QObject):
+    updated = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.pix: dict[str, QPixmap] = {}
+        self.pending = set()
+        self.sig = _ThumbSignals()
+        self.sig.done.connect(self._done)
+        self.pool = QThreadPool.globalInstance()
+
+    def get(self, path: str) -> QPixmap | None:
+        if path in self.pix:
+            return self.pix[path]
+        if path not in self.pending and E.kind_for(path) != "audio":
+            self.pending.add(path)
+            key = hashlib.md5(path.encode("utf-8")).hexdigest()
+            out = os.path.join(THUMB_DIR, key + ".png")
+            if os.path.exists(out):
+                self._done(path, out)
+            else:
+                self.pool.start(ThumbJob(path, out, self.sig))
+        return None
+
+    def _done(self, path, out):
+        pm = QPixmap(out)
+        if not pm.isNull():
+            self.pix[path] = pm
+            self.updated.emit(path)
+
+
+THUMBS: ThumbCache | None = None
+
+
+# =========================================================================== media bin
+class MediaBin(QListWidget):
+    addRequested = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setViewMode(QListWidget.IconMode)
+        self.setIconSize(QSizeF(128, 72).toSize())
+        self.setGridSize(QSizeF(146, 110).toSize())
+        self.setResizeMode(QListWidget.Adjust)
+        self.setMovement(QListWidget.Static)
+        self.setWordWrap(True)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.itemDoubleClicked.connect(lambda it: self.addRequested.emit(it.data(Qt.UserRole)))
+        THUMBS.updated.connect(self._thumb_ready)
+        self.paths: dict[str, QListWidgetItem] = {}
+
+    def add_media(self, info: E.MediaInfo):
+        if info.path in self.paths:
+            return
+        label = os.path.basename(info.path)
+        if len(label) > 22:
+            label = label[:19] + "…"
+        it = QListWidgetItem(f"{label}\n{fmt_time(info.duration, False)}")
+        it.setData(Qt.UserRole, info.path)
+        it.setToolTip(f"{info.path}\n{info.kind} · {info.width}x{info.height} · {info.duration:.2f}s")
+        self.addItem(it)
+        self.paths[info.path] = it
+        if info.kind == "audio":
+            it.setIcon(self.style().standardIcon(QStyle.SP_MediaVolume))
+        else:
+            it.setIcon(self.style().standardIcon(QStyle.SP_FileIcon))
+            pm = THUMBS.get(info.path)
+            if pm:
+                it.setIcon(QIcon(pm))
+
+    def _thumb_ready(self, path):
+        it = self.paths.get(path)
+        if it:
+            it.setIcon(QIcon(THUMBS.pix[path]))
+
+    def mimeData(self, items):
+        md = QMimeData()
+        md.setUrls([QUrl.fromLocalFile(i.data(Qt.UserRole)) for i in items])
+        return md
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls() and e.source() is not self:
+            e.acceptProposedAction()
+        else:
+            super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls() and e.source() is not self:
+            e.acceptProposedAction()
+        else:
+            super().dragMoveEvent(e)
+
+    def dropEvent(self, e):
+        if e.source() is self:
+            return
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        self.window().import_files(paths)
+        e.acceptProposedAction()
+
+
+# =========================================================================== timeline
+class Timeline(QWidget):
+    seekRequested = Signal(float)
+    selectionChanged = Signal(int)
+    edited = Signal()          # model changed (after undo snapshot was taken)
+    aboutToEdit = Signal()     # take undo snapshot
+    filesDropped = Signal(list, int)
+
+    RULER_H = 26
+    TRACK_H = 74
+    MUSIC_H = 34
+    EDGE = 7
+
+    def __init__(self, project: E.Project):
+        super().__init__()
+        self.project = project
+        self.pps = 60.0          # pixels per second
+        self.offset = 0.0        # horizontal scroll in pixels
+        self.playhead = 0.0
+        self.selected = -1
+        self._drag = None
+        self._drop_index = None
+        self.setMouseTracking(True)
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMinimumHeight(self.RULER_H + self.TRACK_H + self.MUSIC_H + 30)
+        THUMBS.updated.connect(lambda _p: self.update())
+
+    # ---------- geometry
+    def x_of(self, t):
+        return 12 + t * self.pps - self.offset
+
+    def t_of(self, x):
+        return max(0.0, (x - 12 + self.offset) / self.pps)
+
+    def clip_rects(self):
+        rects, t = [], 0.0
+        y = self.RULER_H + 6
+        for c in self.project.clips:
+            x0, x1 = self.x_of(t), self.x_of(t + c.duration)
+            rects.append(QRectF(x0, y, max(2.0, x1 - x0), self.TRACK_H))
+            t += c.duration
+        return rects
+
+    def index_at(self, x, y):
+        for i, r in enumerate(self.clip_rects()):
+            if r.contains(x, y):
+                return i
+        return -1
+
+    def insert_index_at(self, x):
+        t = self.t_of(x)
+        acc = 0.0
+        for i, c in enumerate(self.project.clips):
+            if t < acc + c.duration / 2:
+                return i
+            acc += c.duration
+        return len(self.project.clips)
+
+    def zoom(self, factor, anchor_x=None):
+        anchor_x = self.width() / 2 if anchor_x is None else anchor_x
+        t = self.t_of(anchor_x)
+        self.pps = min(800.0, max(2.0, self.pps * factor))
+        self.offset = max(0.0, 12 + t * self.pps - anchor_x)
+        self.update()
+
+    def zoom_to_fit(self):
+        d = max(self.project.duration, 1.0)
+        self.pps = max(2.0, (self.width() - 40) / d)
+        self.offset = 0
+        self.update()
+
+    def ensure_visible(self, t):
+        x = self.x_of(t)
+        if x > self.width() - 30:
+            self.offset += x - (self.width() - 80)
+        elif x < 10:
+            self.offset = max(0.0, self.offset - (10 - x) - 50)
+
+    # ---------- painting
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        W, H = self.width(), self.height()
+        p.fillRect(self.rect(), QColor(24, 25, 29))
+
+        # ruler
+        p.fillRect(QRectF(0, 0, W, self.RULER_H), QColor(34, 36, 42))
+        step = next(s for s in (0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600) if s * self.pps >= 70)
+        sub = step / 5
+        k = int(self.t_of(0) / sub)
+        p.setFont(QFont("Segoe UI", 8))
+        while self.x_of(k * sub) < W:
+            t = round(k * sub, 3)
+            x = self.x_of(t)
+            major = k % 5 == 0
+            p.setPen(QColor(150, 155, 165) if major else QColor(80, 84, 94))
+            p.drawLine(QPointF(x, self.RULER_H - (12 if major else 5)), QPointF(x, self.RULER_H))
+            if major:
+                p.drawText(QPointF(x + 3, 12), fmt_time(t + 1e-6, step < 1))
+            k += 1
+
+        # track backgrounds
+        ty = self.RULER_H + 6
+        p.fillRect(QRectF(0, ty - 3, W, self.TRACK_H + 6), QColor(30, 32, 37))
+        my = ty + self.TRACK_H + 10
+        p.fillRect(QRectF(0, my, W, self.MUSIC_H), QColor(28, 30, 34))
+
+        # clips
+        fm = QFontMetrics(QFont("Segoe UI", 9))
+        for i, (c, r) in enumerate(zip(self.project.clips, self.clip_rects())):
+            if r.right() < 0 or r.left() > W:
+                continue
+            path = QPainterPath()
+            path.addRoundedRect(r.adjusted(1, 0, -1, 0), 6, 6)
+            base = CLIP_COLORS.get(c.kind, CLIP_COLORS["video"])
+            p.fillPath(path, base.darker(160))
+            p.save()
+            p.setClipPath(path)
+            pm = THUMBS.get(c.path)
+            if pm and r.width() > 20:
+                th = r.height() - 22
+                sp = pm.scaledToHeight(int(th), Qt.SmoothTransformation)
+                x = r.left() + 1
+                while x < r.right():
+                    p.setOpacity(0.85)
+                    p.drawPixmap(QPointF(x, r.top() + 18), sp)
+                    x += sp.width() + 2
+                p.setOpacity(1)
+            band = QRectF(r.left(), r.top(), r.width(), 18)
+            p.fillRect(band, base)
+            p.setPen(Qt.white)
+            p.setFont(QFont("Segoe UI", 9))
+            label = c.name
+            badges = []
+            if abs(c.speed - 1) > 1e-3 and c.kind != "image":
+                badges.append(f"{c.speed:g}×")
+            if c.muted:
+                badges.append("muted")
+            if c.text.strip():
+                badges.append("T")
+            if badges:
+                label = "[" + " ".join(badges) + "] " + label
+            p.drawText(band.adjusted(6, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft,
+                       fm.elidedText(label, Qt.ElideRight, int(max(0, r.width() - 10))))
+            # fades
+            p.setPen(QPen(QColor(255, 255, 255, 160), 1.5))
+            if c.fade_in > 0:
+                fx = min(r.width(), c.fade_in * self.pps)
+                p.drawLine(QPointF(r.left(), r.bottom()), QPointF(r.left() + fx, r.top() + 18))
+            if c.fade_out > 0:
+                fx = min(r.width(), c.fade_out * self.pps)
+                p.drawLine(QPointF(r.right() - fx, r.top() + 18), QPointF(r.right(), r.bottom()))
+            p.restore()
+            pen = QPen(QColor(ACCENT) if i == self.selected else QColor(0, 0, 0, 120), 2.5 if i == self.selected else 1)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+            if i == self.selected:  # trim handles
+                p.fillRect(QRectF(r.left() + 1, r.top() + 18, 4, r.height() - 18), QColor(ACCENT))
+                p.fillRect(QRectF(r.right() - 5, r.top() + 18, 4, r.height() - 18), QColor(ACCENT))
+
+        if not self.project.clips:
+            p.setPen(QColor(120, 125, 135))
+            p.setFont(QFont("Segoe UI", 10))
+            p.drawText(QRectF(0, ty, W, self.TRACK_H), Qt.AlignCenter,
+                       "Drag clips here from the Media panel or Windows Explorer")
+
+        # music track
+        if self.project.music_path:
+            mr = QRectF(self.x_of(0), my + 3, max(2.0, self.project.duration * self.pps), self.MUSIC_H - 6)
+            path = QPainterPath(); path.addRoundedRect(mr, 5, 5)
+            p.fillPath(path, CLIP_COLORS["audio"].darker(130))
+            p.setPen(Qt.white)
+            p.drawText(mr.adjusted(8, 0, 0, 0), Qt.AlignVCenter,
+                       f"♪ {os.path.basename(self.project.music_path)}  ({int(self.project.music_volume * 100)}%)")
+        else:
+            p.setPen(QColor(90, 95, 105))
+            p.drawText(QRectF(12, my, W, self.MUSIC_H), Qt.AlignVCenter, "♪ Music track — drop an audio file here")
+
+        # drop indicator
+        if self._drop_index is not None:
+            x = self.x_of(self.project.start_of(self._drop_index))
+            p.setPen(QPen(QColor("#ffd84f"), 3))
+            p.drawLine(QPointF(x, ty - 2), QPointF(x, ty + self.TRACK_H + 2))
+
+        # playhead
+        x = self.x_of(self.playhead)
+        p.setPen(QPen(QColor("#ff5050"), 2))
+        p.drawLine(QPointF(x, 0), QPointF(x, H))
+        tri = QPainterPath()
+        tri.moveTo(x - 6, 0); tri.lineTo(x + 6, 0); tri.lineTo(x, 9); tri.closeSubpath()
+        p.fillPath(tri, QColor("#ff5050"))
+
+    # ---------- mouse
+    def _hit_edge(self, pos):
+        if self.selected < 0 or self.selected >= len(self.project.clips):
+            return None
+        r = self.clip_rects()[self.selected]
+        if not (r.top() + 18 <= pos.y() <= r.bottom()):
+            return None
+        if abs(pos.x() - r.left()) <= self.EDGE:
+            return "left"
+        if abs(pos.x() - r.right()) <= self.EDGE:
+            return "right"
+        return None
+
+    def mousePressEvent(self, e):
+        pos = e.position()
+        if e.button() != Qt.LeftButton:
+            return
+        if pos.y() < self.RULER_H:
+            self._drag = {"mode": "scrub"}
+            self.seekRequested.emit(self.t_of(pos.x()))
+            return
+        edge = self._hit_edge(pos)
+        if edge:
+            c = self.project.clips[self.selected]
+            self.aboutToEdit.emit()
+            self._drag = {"mode": "trim", "edge": edge, "x0": pos.x(), "in": c.in_point, "out": c.out_point}
+            return
+        idx = self.index_at(pos.x(), pos.y())
+        if idx != self.selected:
+            self.selected = idx
+            self.selectionChanged.emit(idx)
+        self.seekRequested.emit(self.t_of(pos.x()))
+        if idx >= 0:
+            self._drag = {"mode": "maybe_move", "x0": pos.x(), "idx": idx}
+        else:
+            self._drag = {"mode": "scrub"}
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        pos = e.position()
+        d = self._drag
+        if not d:
+            edge = self._hit_edge(pos)
+            self.setCursor(Qt.SizeHorCursor if edge else Qt.ArrowCursor)
+            return
+        if d["mode"] == "scrub":
+            self.seekRequested.emit(self.t_of(pos.x()))
+        elif d["mode"] == "maybe_move" and abs(pos.x() - d["x0"]) > 8:
+            d["mode"] = "move"
+            self.setCursor(Qt.ClosedHandCursor)
+        if d["mode"] == "move":
+            self._drop_index = self.insert_index_at(pos.x())
+            self.update()
+        elif d["mode"] == "trim":
+            c = self.project.clips[self.selected]
+            ds = (pos.x() - d["x0"]) / self.pps * (1.0 if c.kind == "image" else c.speed)
+            if d["edge"] == "left":
+                if c.kind == "image":
+                    c.out_point = max(0.2, d["out"] - ds)
+                else:
+                    c.in_point = min(max(0.0, d["in"] + ds), c.out_point - 0.1)
+            else:
+                limit = 3600 if c.kind == "image" else c.src_duration
+                c.out_point = max(c.in_point + 0.1, min(limit, d["out"] + ds))
+            self.edited.emit()
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        d = self._drag
+        self._drag = None
+        self.setCursor(Qt.ArrowCursor)
+        if d and d["mode"] == "move" and self._drop_index is not None:
+            src, dst = d["idx"], self._drop_index
+            if dst > src:
+                dst -= 1
+            if dst != src:
+                self.aboutToEdit.emit()
+                clip = self.project.clips.pop(src)
+                self.project.clips.insert(dst, clip)
+                self.selected = dst
+                self.selectionChanged.emit(dst)
+                self.edited.emit()
+        self._drop_index = None
+        self.update()
+
+    def wheelEvent(self, e):
+        dy = e.angleDelta().y()
+        if e.modifiers() & Qt.ControlModifier:
+            self.zoom(1.15 if dy > 0 else 1 / 1.15, e.position().x())
+        else:
+            self.offset = max(0.0, self.offset - dy)
+            self.update()
+
+    # ---------- drag & drop of files
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            self._drop_index = self.insert_index_at(e.position().x())
+            self.update()
+            e.acceptProposedAction()
+
+    def dragLeaveEvent(self, _e):
+        self._drop_index = None
+        self.update()
+
+    def dropEvent(self, e):
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        idx = self.insert_index_at(e.position().x())
+        self._drop_index = None
+        self.filesDropped.emit(paths, idx)
+        e.acceptProposedAction()
+        self.update()
+
+
+# =========================================================================== preview
+class Preview(QGraphicsView):
+    def __init__(self):
+        super().__init__()
+        self.scene_ = QGraphicsScene(self)
+        self.setScene(self.scene_)
+        self.setBackgroundBrush(QColor(12, 12, 14))
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setRenderHint(QPainter.SmoothPixmapTransform)
+        self.canvas = QGraphicsRectItem()
+        self.canvas.setBrush(QColor(0, 0, 0)); self.canvas.setPen(Qt.NoPen)
+        self.scene_.addItem(self.canvas)
+        self.video = QGraphicsVideoItem()
+        self.video.setAspectRatioMode(Qt.KeepAspectRatio)
+        self.scene_.addItem(self.video)
+        self.image = QGraphicsPixmapItem()
+        self.image.setTransformationMode(Qt.SmoothTransformation)
+        self.scene_.addItem(self.image)
+        self.text = QGraphicsTextItem()
+        self.text.setZValue(10)
+        self.scene_.addItem(self.text)
+        self.text_bg = QGraphicsRectItem()
+        self.text_bg.setZValue(9); self.text_bg.setPen(Qt.NoPen); self.text_bg.setBrush(QColor(0, 0, 0, 115))
+        self.scene_.addItem(self.text_bg)
+        self.placeholder = QGraphicsTextItem("No clip")
+        self.placeholder.setDefaultTextColor(QColor(110, 110, 120))
+        self.scene_.addItem(self.placeholder)
+        self.W, self.H = 1920, 1080
+        self._img_path = None
+        self.set_canvas(1920, 1080)
+
+    def set_canvas(self, w, h):
+        self.W, self.H = w, h
+        self.canvas.setRect(0, 0, w, h)
+        self.scene_.setSceneRect(0, 0, w, h)
+        f = QFont("Segoe UI"); f.setPixelSize(int(h * 0.05))
+        self.placeholder.setFont(f)
+        br = self.placeholder.boundingRect()
+        self.placeholder.setPos((w - br.width()) / 2, (h - br.height()) / 2)
+        self.refit()
+
+    def refit(self):
+        self.fitInView(self.scene_.sceneRect(), Qt.KeepAspectRatio)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.refit()
+
+    def _place(self, item, w, h, clip: E.Clip, is_video: bool):
+        """Fit content of size (w,h) into canvas honoring rotation & flip."""
+        rot = clip.rotation % 360
+        boxw, boxh = (self.H, self.W) if rot in (90, 270) else (self.W, self.H)
+        item.setTransformOriginPoint(0, 0)
+        item.setRotation(0)
+        item.setTransform(item.transform().fromScale(1, 1))
+        if is_video:
+            item.setSize(QSizeF(boxw, boxh))
+            cw, ch = boxw, boxh
+        else:
+            cw, ch = w, h
+        item.setTransformOriginPoint(cw / 2, ch / 2)
+        item.setPos((self.W - cw) / 2, (self.H - ch) / 2)
+        item.setRotation(rot)
+        if clip.flip_h:
+            from PySide6.QtGui import QTransform
+            t = QTransform().translate(cw / 2, 0).scale(-1, 1).translate(-cw / 2, 0)
+            item.setTransform(t)
+        else:
+            from PySide6.QtGui import QTransform
+            item.setTransform(QTransform())
+
+    def show_clip(self, clip: E.Clip | None):
+        self.placeholder.setVisible(clip is None)
+        if clip is None:
+            self.video.setVisible(False); self.image.setVisible(False)
+            self.text.setVisible(False); self.text_bg.setVisible(False)
+            return
+        if clip.kind == "image":
+            self.video.setVisible(False)
+            if self._img_path != clip.path:
+                self._src_pm = QPixmap(clip.path)
+                self._img_path = clip.path
+            pm = self._src_pm
+            rot = clip.rotation % 360
+            boxw, boxh = (self.H, self.W) if rot in (90, 270) else (self.W, self.H)
+            if not pm.isNull():
+                pm = pm.scaled(int(boxw), int(boxh), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.image.setPixmap(pm)
+            self._place(self.image, pm.width(), pm.height(), clip, False)
+            self.image.setVisible(True)
+        else:
+            self.image.setVisible(False)
+            self._place(self.video, 0, 0, clip, True)
+            self.video.setVisible(True)
+        self._update_text(clip)
+
+    def _update_text(self, clip):
+        t = clip.text.strip()
+        self.text.setVisible(bool(t))
+        self.text_bg.setVisible(bool(t) and clip.text_box)
+        if not t:
+            return
+        f = QFont("Arial"); f.setBold(True); f.setPixelSize(max(6, int(clip.text_size)))
+        self.text.setFont(f)
+        self.text.setDefaultTextColor(QColor(clip.text_color))
+        self.text.setPlainText(clip.text)
+        doc = self.text.document(); doc.setDocumentMargin(0)
+        br = self.text.boundingRect()
+        x = (self.W - br.width()) / 2
+        y = {"top": self.H * 0.07, "center": (self.H - br.height()) / 2}.get(
+            clip.text_pos, self.H - br.height() - self.H * 0.07)
+        self.text.setPos(x, y)
+        self.text_bg.setRect(x - 14, y - 14, br.width() + 28, br.height() + 28)
+
+
+# =========================================================================== properties
+class PropertiesPanel(QScrollArea):
+    changed = Signal()
+    aboutToChange = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.clip: E.Clip | None = None
+        self._loading = False
+        body = QWidget(); self.setWidget(body)
+        lay = QVBoxLayout(body); lay.setContentsMargins(8, 8, 8, 8)
+        self.title = QLabel("No clip selected")
+        self.title.setStyleSheet("font-weight:600; font-size:13px;")
+        self.title.setWordWrap(True)
+        lay.addWidget(self.title)
+
+        def dspin(lo, hi, step, dec=2, suffix=""):
+            s = QDoubleSpinBox(); s.setRange(lo, hi); s.setSingleStep(step); s.setDecimals(dec)
+            if suffix: s.setSuffix(suffix)
+            s.setKeyboardTracking(False)
+            return s
+
+        g = QGroupBox("Timing"); f = QFormLayout(g)
+        self.in_s = dspin(0, 36000, 0.1, 2, " s"); f.addRow("Start (in)", self.in_s)
+        self.out_s = dspin(0, 36000, 0.1, 2, " s"); f.addRow("End (out)", self.out_s)
+        self.speed = dspin(0.1, 16, 0.25, 2, "×"); f.addRow("Speed", self.speed)
+        self.len_lbl = QLabel("-"); f.addRow("Duration", self.len_lbl)
+        lay.addWidget(g)
+
+        g = QGroupBox("Audio"); f = QFormLayout(g)
+        self.vol = QSlider(Qt.Horizontal); self.vol.setRange(0, 200)
+        self.vol_lbl = QLabel("100%")
+        row = QHBoxLayout(); row.addWidget(self.vol); row.addWidget(self.vol_lbl)
+        w = QWidget(); w.setLayout(row); row.setContentsMargins(0, 0, 0, 0)
+        f.addRow("Volume", w)
+        self.mute = QCheckBox("Mute clip"); f.addRow("", self.mute)
+        lay.addWidget(g)
+        self.audio_box = g
+
+        g = QGroupBox("Transitions"); f = QFormLayout(g)
+        self.fin = dspin(0, 30, 0.25, 2, " s"); f.addRow("Fade in", self.fin)
+        self.fout = dspin(0, 30, 0.25, 2, " s"); f.addRow("Fade out", self.fout)
+        lay.addWidget(g)
+
+        g = QGroupBox("Color && transform"); f = QFormLayout(g)
+        self.bright = dspin(-1, 1, 0.05); f.addRow("Brightness", self.bright)
+        self.contrast = dspin(0, 3, 0.05); f.addRow("Contrast", self.contrast)
+        self.sat = dspin(0, 3, 0.05); f.addRow("Saturation", self.sat)
+        self.gray = QCheckBox("Black && white"); f.addRow("", self.gray)
+        self.rot = QComboBox(); self.rot.addItems(["0°", "90°", "180°", "270°"]); f.addRow("Rotate", self.rot)
+        self.flip = QCheckBox("Mirror horizontally"); f.addRow("", self.flip)
+        lay.addWidget(g)
+
+        g = QGroupBox("Title / caption"); f = QFormLayout(g)
+        self.text = QPlainTextEdit(); self.text.setPlaceholderText("Type text to overlay…")
+        self.text.setFixedHeight(56); f.addRow(self.text)
+        self.tsize = QSpinBox(); self.tsize.setRange(8, 400); self.tsize.setKeyboardTracking(False)
+        f.addRow("Size", self.tsize)
+        self.tpos = QComboBox(); self.tpos.addItems(["top", "center", "bottom"]); f.addRow("Position", self.tpos)
+        self.tcolor = QPushButton(); self.tcolor.clicked.connect(self._pick_color); f.addRow("Color", self.tcolor)
+        self.tbox = QCheckBox("Background box"); f.addRow("", self.tbox)
+        lay.addWidget(g)
+        lay.addStretch(1)
+
+        for s in (self.in_s, self.out_s, self.speed, self.fin, self.fout, self.bright, self.contrast, self.sat):
+            s.valueChanged.connect(self._commit)
+        self.tsize.valueChanged.connect(self._commit)
+        self.vol.valueChanged.connect(self._commit)
+        for c in (self.mute, self.gray, self.flip, self.tbox):
+            c.toggled.connect(self._commit)
+        self.rot.currentIndexChanged.connect(self._commit)
+        self.tpos.currentIndexChanged.connect(self._commit)
+        self._text_timer = QTimer(self, singleShot=True, interval=350, timeout=self._commit)
+        self.text.textChanged.connect(self._text_timer.start)
+        self._last_snap = 0.0
+        self.set_clip(None)
+
+    def _pick_color(self):
+        if not self.clip:
+            return
+        c = QColorDialog.getColor(QColor(self.clip.text_color), self, "Text color")
+        if c.isValid():
+            self.aboutToChange.emit()
+            self.clip.text_color = c.name()
+            self._style_color()
+            self.changed.emit()
+
+    def _style_color(self):
+        col = self.clip.text_color if self.clip else "#ffffff"
+        self.tcolor.setText(col)
+        self.tcolor.setStyleSheet(f"background:{col}; color:{'#000' if QColor(col).lightness() > 128 else '#fff'};")
+
+    def set_clip(self, clip: E.Clip | None):
+        self.clip = clip
+        self.widget().setEnabled(clip is not None)
+        self._loading = True
+        if clip is None:
+            self.title.setText("No clip selected")
+            self._loading = False
+            return
+        self.title.setText(clip.name)
+        img = clip.kind == "image"
+        self.in_s.setEnabled(not img); self.speed.setEnabled(not img)
+        self.audio_box.setEnabled(clip.has_audio and not img)
+        lim = 3600 if img else clip.src_duration
+        self.in_s.setMaximum(lim); self.out_s.setMaximum(lim)
+        self.in_s.setValue(clip.in_point); self.out_s.setValue(clip.out_point)
+        self.speed.setValue(clip.speed)
+        self.vol.setValue(int(round(clip.volume * 100))); self.vol_lbl.setText(f"{int(clip.volume * 100)}%")
+        self.mute.setChecked(clip.muted)
+        self.fin.setValue(clip.fade_in); self.fout.setValue(clip.fade_out)
+        self.bright.setValue(clip.brightness); self.contrast.setValue(clip.contrast); self.sat.setValue(clip.saturation)
+        self.gray.setChecked(clip.grayscale)
+        self.rot.setCurrentIndex((clip.rotation // 90) % 4)
+        self.flip.setChecked(clip.flip_h)
+        if self.text.toPlainText() != clip.text:
+            self.text.setPlainText(clip.text)
+        self.tsize.setValue(clip.text_size); self.tpos.setCurrentText(clip.text_pos)
+        self.tbox.setChecked(clip.text_box)
+        self._style_color()
+        self.len_lbl.setText(fmt_time(clip.duration))
+        self._loading = False
+
+    def _commit(self, *_):
+        if self._loading or not self.clip:
+            return
+        now = time.monotonic()
+        if now - self._last_snap > 1.0:   # coalesce rapid spin changes into one undo step
+            self.aboutToChange.emit()
+        self._last_snap = now
+        c = self.clip
+        c.in_point = min(self.in_s.value(), max(0.0, self.out_s.value() - 0.1))
+        c.out_point = max(self.out_s.value(), c.in_point + 0.1)
+        if c.kind != "image":
+            c.speed = self.speed.value()
+        c.volume = self.vol.value() / 100.0
+        self.vol_lbl.setText(f"{self.vol.value()}%")
+        c.muted = self.mute.isChecked()
+        c.fade_in, c.fade_out = self.fin.value(), self.fout.value()
+        c.brightness, c.contrast, c.saturation = self.bright.value(), self.contrast.value(), self.sat.value()
+        c.grayscale = self.gray.isChecked()
+        c.rotation = self.rot.currentIndex() * 90
+        c.flip_h = self.flip.isChecked()
+        c.text = self.text.toPlainText()
+        c.text_size = self.tsize.value()
+        c.text_pos = self.tpos.currentText()
+        c.text_box = self.tbox.isChecked()
+        self.len_lbl.setText(fmt_time(c.duration))
+        self.changed.emit()
+
+
+# =========================================================================== export dialog
+RESOLUTIONS = {
+    "1080p  (1920×1080)": (1920, 1080),
+    "720p  (1280×720)": (1280, 720),
+    "4K  (3840×2160)": (3840, 2160),
+    "1440p  (2560×1440)": (2560, 1440),
+    "480p  (854×480)": (854, 480),
+    "Vertical 9:16  (1080×1920)": (1080, 1920),
+    "Square 1:1  (1080×1080)": (1080, 1080),
+    "Portrait 4:5  (1080×1350)": (1080, 1350),
+}
+
+
+class ExportDialog(QDialog):
+    def __init__(self, project: E.Project, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Export video")
+        self.setMinimumWidth(420)
+        f = QFormLayout(self)
+        self.fmt = QComboBox(); self.fmt.addItems(E.FORMATS.keys()); f.addRow("Format", self.fmt)
+        self.res = QComboBox(); self.res.addItems(RESOLUTIONS.keys())
+        cur = next((k for k, v in RESOLUTIONS.items() if v == (project.width, project.height)), None)
+        if cur: self.res.setCurrentText(cur)
+        f.addRow("Resolution", self.res)
+        self.fps = QComboBox(); self.fps.addItems(["24", "25", "30", "50", "60"])
+        self.fps.setCurrentText(str(project.fps)); f.addRow("Frame rate", self.fps)
+        self.q = QComboBox(); self.q.addItems(E.QUALITY.keys()); self.q.setCurrentText("Balanced")
+        f.addRow("Quality", self.q)
+        self.info = QLabel(f"Length: {fmt_time(project.duration)}  ·  {len(project.clips)} clip(s)")
+        self.info.setStyleSheet("color:#9aa;")
+        f.addRow(self.info)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Export…")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def values(self):
+        w, h = RESOLUTIONS[self.res.currentText()]
+        return self.fmt.currentText(), w, h, int(self.fps.currentText()), self.q.currentText()
+
+
+# =========================================================================== main window
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.project = E.Project()
+        self.project_path: str | None = None
+        self.dirty = False
+        self.media: dict[str, E.MediaInfo] = {}
+        self.undo_stack: list[dict] = []
+        self.redo_stack: list[dict] = []
+        self.settings = QSettings("ClipForge", "ClipForge")
+
+        # playback state
+        self.t = 0.0
+        self.playing = False
+        self.cur_index = -1
+        self._pending_pos = None
+        self._clock_ref = None
+        self.player = QMediaPlayer(self)
+        self.audio = QAudioOutput(self)
+        self.player.setAudioOutput(self.audio)
+        self.player.mediaStatusChanged.connect(self._media_status)
+        self.tick = QTimer(self, interval=30, timeout=self._on_tick)
+
+        self._build_ui()
+        self._build_actions()
+        self.player.setVideoOutput(self.preview.video)
+        self.resize(1400, 860)
+        self._refresh_all()
+
+    # ---------------------------------------------------------------- UI
+    def _build_ui(self):
+        central = QWidget(); self.setCentralWidget(central)
+        root = QVBoxLayout(central); root.setContentsMargins(6, 6, 6, 6); root.setSpacing(6)
+
+        vsplit = QSplitter(Qt.Vertical)
+        top = QSplitter(Qt.Horizontal)
+
+        # media panel
+        left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0)
+        hdr = QHBoxLayout()
+        lbl = QLabel("MEDIA"); lbl.setStyleSheet("font-weight:700; color:#8a93a6; letter-spacing:1px;")
+        hdr.addWidget(lbl); hdr.addStretch(1)
+        b = QPushButton("+ Import"); b.clicked.connect(self.import_dialog); hdr.addWidget(b)
+        ll.addLayout(hdr)
+        self.bin = MediaBin()
+        self.bin.addRequested.connect(lambda p: self.add_to_timeline([p]))
+        ll.addWidget(self.bin, 1)
+        hint = QLabel("Double-click or drag to the timeline.\nAudio files become background music.")
+        hint.setStyleSheet("color:#6c7385; font-size:11px;")
+        ll.addWidget(hint)
+        top.addWidget(left)
+
+        # preview + transport
+        mid = QWidget(); ml = QVBoxLayout(mid); ml.setContentsMargins(0, 0, 0, 0)
+        self.preview = Preview()
+        ml.addWidget(self.preview, 1)
+        tr = QHBoxLayout()
+
+        def tb(icon, tip, slot):
+            btn = QToolButton(); btn.setIcon(self.style().standardIcon(icon)); btn.setToolTip(tip)
+            btn.clicked.connect(slot); btn.setAutoRaise(True); tr.addWidget(btn); return btn
+
+        tb(QStyle.SP_MediaSkipBackward, "Go to start (Home)", lambda: self.seek(0))
+        tb(QStyle.SP_MediaSeekBackward, "Previous frame (←)", lambda: self.step(-1))
+        self.play_btn = tb(QStyle.SP_MediaPlay, "Play / Pause (Space)", self.toggle_play)
+        tb(QStyle.SP_MediaSeekForward, "Next frame (→)", lambda: self.step(1))
+        tb(QStyle.SP_MediaSkipForward, "Go to end (End)", lambda: self.seek(self.project.duration))
+        self.time_lbl = QLabel("00:00.00 / 00:00.00")
+        self.time_lbl.setStyleSheet("font-family:Consolas,monospace; font-size:13px; padding-left:8px;")
+        tr.addWidget(self.time_lbl)
+        tr.addStretch(1)
+        tr.addWidget(QLabel("Canvas"))
+        self.canvas_combo = QComboBox(); self.canvas_combo.addItems(RESOLUTIONS.keys())
+        self.canvas_combo.currentTextChanged.connect(self._canvas_changed)
+        tr.addWidget(self.canvas_combo)
+        ml.addLayout(tr)
+        top.addWidget(mid)
+
+        # properties
+        self.props = PropertiesPanel()
+        self.props.aboutToChange.connect(self.snapshot)
+        self.props.changed.connect(self._clip_edited)
+        top.addWidget(self.props)
+        top.setSizes([280, 800, 320])
+        top.setStretchFactor(1, 1)
+        vsplit.addWidget(top)
+
+        # timeline area
+        tl = QWidget(); tll = QVBoxLayout(tl); tll.setContentsMargins(0, 0, 0, 0); tll.setSpacing(4)
+        bar = QHBoxLayout()
+
+        def bb(text, tip, slot):
+            btn = QPushButton(text); btn.setToolTip(tip); btn.clicked.connect(slot); bar.addWidget(btn); return btn
+
+        bb("✂ Split", "Split clip at playhead (S)", self.split)
+        bb("⧉ Duplicate", "Duplicate clip (Ctrl+D)", self.duplicate)
+        bb("🗑 Delete", "Delete clip (Del)", self.delete_clip)
+        bb("⟵ Move left", "Move clip earlier (Ctrl+←)", lambda: self.move_clip(-1))
+        bb("Move right ⟶", "Move clip later (Ctrl+→)", lambda: self.move_clip(1))
+        bar.addSpacing(16)
+        bb("♪ Music…", "Set background music", self.choose_music)
+        self.music_vol = QSlider(Qt.Horizontal); self.music_vol.setRange(0, 150); self.music_vol.setFixedWidth(110)
+        self.music_vol.setToolTip("Music volume")
+        self.music_vol.valueChanged.connect(self._music_vol)
+        bar.addWidget(self.music_vol)
+        bb("✕", "Remove music", self.remove_music).setFixedWidth(30)
+        bar.addStretch(1)
+        bb("−", "Zoom out (Ctrl+wheel)", lambda: self.timeline.zoom(1 / 1.3)).setFixedWidth(30)
+        bb("Fit", "Zoom to fit", lambda: self.timeline.zoom_to_fit())
+        bb("+", "Zoom in (Ctrl+wheel)", lambda: self.timeline.zoom(1.3)).setFixedWidth(30)
+        self.export_btn = QPushButton("⇪  Export")
+        self.export_btn.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; padding:6px 18px;")
+        self.export_btn.clicked.connect(self.export)
+        bar.addWidget(self.export_btn)
+        tll.addLayout(bar)
+        self.timeline = Timeline(self.project)
+        self.timeline.seekRequested.connect(self.seek)
+        self.timeline.selectionChanged.connect(self._selection_changed)
+        self.timeline.aboutToEdit.connect(self.snapshot)
+        self.timeline.edited.connect(self._clip_edited)
+        self.timeline.filesDropped.connect(lambda paths, idx: self.add_to_timeline(paths, idx))
+        tll.addWidget(self.timeline, 1)
+        vsplit.addWidget(tl)
+        vsplit.setSizes([560, 230])
+        root.addWidget(vsplit)
+        self.statusBar().showMessage("Ready — import media to get started (Ctrl+I)")
+
+    def _build_actions(self):
+        mb = self.menuBar()
+
+        def act(menu, text, slot, shortcut=None):
+            a = QAction(text, self)
+            if shortcut:
+                a.setShortcut(QKeySequence(shortcut))
+            a.triggered.connect(slot)
+            menu.addAction(a)
+            self.addAction(a)
+            return a
+
+        m = mb.addMenu("&File")
+        act(m, "&New project", self.new_project, "Ctrl+N")
+        act(m, "&Open project…", self.open_project, "Ctrl+O")
+        act(m, "&Save project", self.save_project, "Ctrl+S")
+        act(m, "Save project &as…", lambda: self.save_project(True), "Ctrl+Shift+S")
+        m.addSeparator()
+        act(m, "&Import media…", self.import_dialog, "Ctrl+I")
+        act(m, "&Export video…", self.export, "Ctrl+E")
+        act(m, "Save current &frame as image…", self.save_frame, "Ctrl+Shift+F")
+        m.addSeparator()
+        act(m, "E&xit", self.close, "Alt+F4")
+
+        m = mb.addMenu("&Edit")
+        act(m, "&Undo", self.undo, "Ctrl+Z")
+        act(m, "&Redo", self.redo, "Ctrl+Y")
+        m.addSeparator()
+        act(m, "&Split at playhead", self.split, "S")
+        act(m, "&Duplicate clip", self.duplicate, "Ctrl+D")
+        act(m, "De&lete clip", self.delete_clip, "Delete")
+        act(m, "Move clip &left", lambda: self.move_clip(-1), "Ctrl+Left")
+        act(m, "Move clip &right", lambda: self.move_clip(1), "Ctrl+Right")
+        act(m, "Trim start to playhead", self.trim_start, "Q")
+        act(m, "Trim end to playhead", self.trim_end, "W")
+
+        m = mb.addMenu("&Playback")
+        act(m, "Play / Pause", self.toggle_play, "Space")
+        act(m, "Previous frame", lambda: self.step(-1), "Left")
+        act(m, "Next frame", lambda: self.step(1), "Right")
+        act(m, "Back 5 seconds", lambda: self.seek(self.t - 5), "J")
+        act(m, "Forward 5 seconds", lambda: self.seek(self.t + 5), "L")
+        act(m, "Go to start", lambda: self.seek(0), "Home")
+        act(m, "Go to end", lambda: self.seek(self.project.duration), "End")
+
+        m = mb.addMenu("&Help")
+        act(m, "Keyboard shortcuts", self.show_shortcuts, "F1")
+        act(m, "About", lambda: QMessageBox.about(
+            self, APP_NAME, f"<b>{APP_NAME}</b><br>A simple video editor for Windows.<br>"
+                            f"Rendering powered by FFmpeg ({E.find_ffmpeg()})."))
+
+    # ---------------------------------------------------------------- undo
+    def snapshot(self):
+        self.undo_stack.append(copy.deepcopy(self.project.to_dict()))
+        if len(self.undo_stack) > 200:
+            self.undo_stack.pop(0)
+        self.redo_stack.clear()
+        self.dirty = True
+        self._update_title()
+
+    def _restore(self, d):
+        sel = self.timeline.selected
+        newp = E.Project.from_dict(d)
+        self.project.__dict__.update(newp.__dict__)
+        self.timeline.selected = min(sel, len(self.project.clips) - 1)
+        self._refresh_all()
+
+    def undo(self):
+        if self.undo_stack:
+            self.redo_stack.append(self.project.to_dict())
+            self._restore(self.undo_stack.pop())
+            self.statusBar().showMessage("Undo", 1500)
+
+    def redo(self):
+        if self.redo_stack:
+            self.undo_stack.append(self.project.to_dict())
+            self._restore(self.redo_stack.pop())
+            self.statusBar().showMessage("Redo", 1500)
+
+    # ---------------------------------------------------------------- refresh
+    def _update_title(self):
+        name = os.path.basename(self.project_path) if self.project_path else "Untitled"
+        self.setWindowTitle(f"{'*' if self.dirty else ''}{name} — {APP_NAME}")
+
+    def _refresh_all(self):
+        self.preview.set_canvas(self.project.width, self.project.height)
+        key = next((k for k, v in RESOLUTIONS.items() if v == (self.project.width, self.project.height)), None)
+        if key:
+            self.canvas_combo.blockSignals(True); self.canvas_combo.setCurrentText(key); self.canvas_combo.blockSignals(False)
+        self.music_vol.blockSignals(True)
+        self.music_vol.setValue(int(self.project.music_volume * 100))
+        self.music_vol.blockSignals(False)
+        sel = self.timeline.selected
+        self.props.set_clip(self.project.clips[sel] if 0 <= sel < len(self.project.clips) else None)
+        self.cur_index = -1
+        self.seek(min(self.t, self.project.duration))
+        self.timeline.update()
+        self._update_title()
+
+    def _clip_edited(self):
+        self.dirty = True
+        self._update_title()
+        sel = self.timeline.selected
+        if 0 <= sel < len(self.project.clips) and self.sender() is self.timeline:
+            self.props.set_clip(self.project.clips[sel])
+        self.cur_index = -1   # force reload so trims/speed apply in preview
+        self.seek(min(self.t, self.project.duration))
+        self.timeline.update()
+
+    def _selection_changed(self, idx):
+        self.props.set_clip(self.project.clips[idx] if 0 <= idx < len(self.project.clips) else None)
+
+    def _canvas_changed(self, key):
+        w, h = RESOLUTIONS[key]
+        if (w, h) != (self.project.width, self.project.height):
+            self.snapshot()
+            self.project.width, self.project.height = w, h
+            self.preview.set_canvas(w, h)
+            self.cur_index = -1
+            self.seek(self.t)
+
+    # ---------------------------------------------------------------- media
+    def import_dialog(self):
+        exts = " ".join("*" + e for e in sorted(E.VIDEO_EXT | E.IMAGE_EXT | E.AUDIO_EXT))
+        last = self.settings.value("last_dir", os.path.expanduser("~"))
+        paths, _ = QFileDialog.getOpenFileNames(self, "Import media", last,
+                                                f"Media files ({exts});;All files (*.*)")
+        if paths:
+            self.settings.setValue("last_dir", os.path.dirname(paths[0]))
+            self.import_files(paths)
+
+    def import_files(self, paths) -> list[E.MediaInfo]:
+        out, errors = [], []
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            for p in paths:
+                p = os.path.abspath(p)
+                if os.path.isdir(p):
+                    continue
+                if p in self.media:
+                    out.append(self.media[p]); continue
+                try:
+                    info = E.probe(p)
+                    self.media[p] = info
+                    self.bin.add_media(info)
+                    out.append(info)
+                except Exception as ex:
+                    errors.append(f"{os.path.basename(p)}: {ex}")
+        finally:
+            QApplication.restoreOverrideCursor()
+        if errors:
+            QMessageBox.warning(self, "Some files could not be imported", "\n\n".join(errors))
+        if out:
+            self.statusBar().showMessage(f"Imported {len(out)} file(s)", 3000)
+        return out
+
+    def add_to_timeline(self, paths, index=None):
+        infos = self.import_files(paths)
+        if not infos:
+            return
+        self.snapshot()
+        idx = len(self.project.clips) if index is None else index
+        added = 0
+        for info in infos:
+            if info.kind == "audio":
+                self.project.music_path = info.path
+                self.statusBar().showMessage(f"Music set: {os.path.basename(info.path)}", 3000)
+                continue
+            self.project.clips.insert(idx + added, E.Clip.from_media(info))
+            added += 1
+        if added:
+            if (len(self.project.clips) == added and infos[0].kind == "video" and infos[0].width
+                    and infos[0].height > infos[0].width):
+                # first clip is vertical → suggest a vertical canvas
+                self.project.width, self.project.height = 1080, 1920
+            self.timeline.selected = idx
+        self._refresh_all()
+        if added and self.project.duration * self.timeline.pps > self.timeline.width():
+            self.timeline.zoom_to_fit()
+
+    def choose_music(self):
+        exts = " ".join("*" + e for e in sorted(E.AUDIO_EXT | E.VIDEO_EXT))
+        p, _ = QFileDialog.getOpenFileName(self, "Choose background music",
+                                           self.settings.value("last_dir", ""), f"Audio ({exts})")
+        if p:
+            info = self.import_files([p])
+            if info:
+                self.snapshot()
+                self.project.music_path = info[0].path
+                self.timeline.update()
+
+    def remove_music(self):
+        if self.project.music_path:
+            self.snapshot()
+            self.project.music_path = ""
+            self.timeline.update()
+
+    def _music_vol(self, v):
+        self.project.music_volume = v / 100.0
+        self.dirty = True
+        self.timeline.update()
+
+    # ---------------------------------------------------------------- editing
+    def _sel(self):
+        i = self.timeline.selected
+        return i if 0 <= i < len(self.project.clips) else -1
+
+    def split(self):
+        if not self.project.clips:
+            return
+        idx, start = self.project.clip_at(self.t)
+        c = self.project.clips[idx]
+        local = self.t - start
+        if local < 0.05 or local > c.duration - 0.05:
+            self.statusBar().showMessage("Move the playhead inside a clip to split it", 2500)
+            return
+        self.snapshot()
+        sp = 1.0 if c.kind == "image" else c.speed
+        cut = c.in_point + local * sp
+        b = c.copy()
+        if c.kind == "image":
+            b.in_point = 0; b.out_point = c.out_point - local; c.out_point = local
+        else:
+            c.out_point = cut; b.in_point = cut
+        c.fade_out = 0; b.fade_in = 0
+        self.project.clips.insert(idx + 1, b)
+        self.timeline.selected = idx + 1
+        self._refresh_all()
+        self.statusBar().showMessage("Clip split", 1500)
+
+    def trim_start(self):
+        if not self.project.clips:
+            return
+        idx, start = self.project.clip_at(self.t)
+        c = self.project.clips[idx]
+        local = self.t - start
+        if 0.05 < local < c.duration - 0.05:
+            self.snapshot()
+            if c.kind == "image":
+                c.out_point -= local
+            else:
+                c.in_point += local * c.speed
+            self.timeline.selected = idx
+            self.t = start
+            self._refresh_all()
+
+    def trim_end(self):
+        if not self.project.clips:
+            return
+        idx, start = self.project.clip_at(self.t)
+        c = self.project.clips[idx]
+        local = self.t - start
+        if 0.05 < local < c.duration - 0.05:
+            self.snapshot()
+            if c.kind == "image":
+                c.out_point = local
+            else:
+                c.out_point = c.in_point + local * c.speed
+            self.timeline.selected = idx
+            self._refresh_all()
+
+    def duplicate(self):
+        i = self._sel()
+        if i < 0:
+            return
+        self.snapshot()
+        self.project.clips.insert(i + 1, self.project.clips[i].copy())
+        self.timeline.selected = i + 1
+        self._refresh_all()
+
+    def delete_clip(self):
+        i = self._sel()
+        if i < 0:
+            return
+        self.snapshot()
+        self.project.clips.pop(i)
+        self.timeline.selected = min(i, len(self.project.clips) - 1)
+        self._refresh_all()
+
+    def move_clip(self, d):
+        i = self._sel()
+        j = i + d
+        if i < 0 or not (0 <= j < len(self.project.clips)):
+            return
+        self.snapshot()
+        cl = self.project.clips
+        cl[i], cl[j] = cl[j], cl[i]
+        self.timeline.selected = j
+        self._refresh_all()
+
+    # ---------------------------------------------------------------- playback
+    def _load_clip(self, idx):
+        """Make the preview show clip idx (loading its media if needed)."""
+        self.cur_index = idx
+        clip = self.project.clips[idx] if 0 <= idx < len(self.project.clips) else None
+        self.preview.show_clip(clip)
+        if clip is None or clip.kind == "image":
+            self.player.pause()
+            return
+        url = QUrl.fromLocalFile(clip.path)
+        if self.player.source() != url:
+            self.player.setSource(url)
+        self.player.setPlaybackRate(clip.speed)
+        self.audio.setVolume(0 if clip.muted else min(1.0, clip.volume))
+
+    def _media_status(self, st):
+        if st in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia) and self._pending_pos is not None:
+            self.player.setPosition(self._pending_pos)
+            self._pending_pos = None
+            if self.playing:
+                self.player.play()
+
+    def seek(self, t: float):
+        t = max(0.0, min(t, self.project.duration))
+        self.t = t
+        if not self.project.clips:
+            self._load_clip(-1)
+            self._update_time()
+            return
+        idx, start = self.project.clip_at(t)
+        if idx != self.cur_index:
+            self._load_clip(idx)
+        c = self.project.clips[idx]
+        if c.kind != "image":
+            pos = int((c.in_point + (t - start) * c.speed) * 1000)
+            if self.player.mediaStatus() in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia,
+                                             QMediaPlayer.BufferingMedia, QMediaPlayer.EndOfMedia):
+                self.player.setPosition(pos)
+                if not self.playing:
+                    self.player.pause()  # renders the frame at the new position
+            else:
+                self._pending_pos = pos
+        self._clock_ref = (time.monotonic(), t)
+        self._update_time()
+
+    def step(self, frames):
+        self.pause()
+        self.seek(self.t + frames / max(1, self.project.fps))
+
+    def toggle_play(self):
+        if self.playing:
+            self.pause()
+        else:
+            self.play()
+
+    def play(self):
+        if not self.project.clips:
+            return
+        if self.t >= self.project.duration - 0.05:
+            self.seek(0)
+        self.playing = True
+        self.play_btn.setIcon(self.style().standardIcon(QStyle.SP_MediaPause))
+        idx, _ = self.project.clip_at(self.t)
+        if self.project.clips[idx].kind != "image":
+            self.player.play()
+        self._clock_ref = (time.monotonic(), self.t)
+        self.tick.start()
+
+    def pause(self):
+        self.playing = False
+        self.play_btn.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay))
+        self.player.pause()
+        self.tick.stop()
+
+    def _on_tick(self):
+        if not self.project.clips:
+            self.pause(); return
+        idx = self.cur_index
+        if not (0 <= idx < len(self.project.clips)):
+            self.seek(self.t); return
+        c = self.project.clips[idx]
+        start = self.project.start_of(idx)
+        if c.kind == "image" or self._pending_pos is not None:
+            t0, base = self._clock_ref
+            t = base + (time.monotonic() - t0)
+        else:
+            t = start + (self.player.position() / 1000.0 - c.in_point) / max(c.speed, 0.01)
+            t = max(t, start)
+        end = start + c.duration
+        if t >= end - 0.02 or (c.kind != "image" and self.player.mediaStatus() == QMediaPlayer.EndOfMedia):
+            if idx + 1 >= len(self.project.clips):
+                self.pause()
+                self.seek(self.project.duration)
+                return
+            self._load_clip(idx + 1)
+            self.seek(end)
+            nc = self.project.clips[idx + 1]
+            if nc.kind != "image":
+                self.player.play()
+            else:
+                self.player.pause()
+            return
+        self.t = t
+        self._update_time()
+
+    def _update_time(self):
+        self.timeline.playhead = self.t
+        if self.playing:
+            self.timeline.ensure_visible(self.t)
+        self.timeline.update()
+        self.time_lbl.setText(f"{fmt_time(self.t)} / {fmt_time(self.project.duration)}")
+
+    # ---------------------------------------------------------------- project files
+    def _confirm_discard(self) -> bool:
+        if not self.dirty or not self.project.clips:
+            return True
+        r = QMessageBox.question(self, APP_NAME, "Save changes to the current project?",
+                                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+        if r == QMessageBox.Save:
+            return self.save_project()
+        return r == QMessageBox.Discard
+
+    def new_project(self):
+        if not self._confirm_discard():
+            return
+        self.pause()
+        self.project.__dict__.update(E.Project().__dict__)
+        self.project_path = None
+        self.undo_stack.clear(); self.redo_stack.clear()
+        self.dirty = False
+        self.timeline.selected = -1
+        self.t = 0
+        self._refresh_all()
+
+    def open_project(self, path=None):
+        if not self._confirm_discard():
+            return
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Open project", self.settings.value("last_dir", ""),
+                                                  "ClipForge project (*.cfproj);;JSON (*.json)")
+        if not path:
+            return
+        try:
+            p = E.Project.load(path)
+        except Exception as ex:
+            QMessageBox.critical(self, "Open failed", str(ex)); return
+        missing = [c.path for c in p.clips if not os.path.exists(c.path)]
+        self.pause()
+        self.project.__dict__.update(p.__dict__)
+        self.project_path = path
+        self.undo_stack.clear(); self.redo_stack.clear()
+        self.dirty = False
+        self.import_files(sorted({c.path for c in p.clips if os.path.exists(c.path)}))
+        self.timeline.selected = 0 if p.clips else -1
+        self.t = 0
+        self._refresh_all()
+        self.timeline.zoom_to_fit()
+        if missing:
+            QMessageBox.warning(self, "Missing media", "These files could not be found:\n" + "\n".join(missing))
+
+    def save_project(self, save_as=False) -> bool:
+        path = self.project_path
+        if save_as or not path:
+            path, _ = QFileDialog.getSaveFileName(self, "Save project", self.settings.value("last_dir", ""),
+                                                  "ClipForge project (*.cfproj)")
+            if not path:
+                return False
+            if not path.lower().endswith((".cfproj", ".json")):
+                path += ".cfproj"
+        try:
+            self.project.save(path)
+        except Exception as ex:
+            QMessageBox.critical(self, "Save failed", str(ex)); return False
+        self.project_path = path
+        self.dirty = False
+        self._update_title()
+        self.statusBar().showMessage(f"Saved {path}", 3000)
+        return True
+
+    def closeEvent(self, e):
+        if self._confirm_discard():
+            self.player.stop()
+            e.accept()
+        else:
+            e.ignore()
+
+    # ---------------------------------------------------------------- export
+    def save_frame(self):
+        if not self.project.clips:
+            return
+        idx, start = self.project.clip_at(self.t)
+        c = self.project.clips[idx]
+        src_t = c.in_point + (self.t - start) * (1 if c.kind == "image" else c.speed)
+        path, _ = QFileDialog.getSaveFileName(self, "Save frame", "frame.png", "PNG (*.png);;JPEG (*.jpg)")
+        if path:
+            ok = E.export_frame(c, src_t, path)
+            self.statusBar().showMessage("Frame saved" if ok else "Could not save frame", 3000)
+
+    def export(self):
+        if not self.project.clips:
+            QMessageBox.information(self, APP_NAME, "Add some clips to the timeline first.")
+            return
+        self.pause()
+        dlg = ExportDialog(self.project, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        fmt, w, h, fps, quality = dlg.values()
+        ext = E.FORMATS[fmt]["ext"]
+        base = os.path.splitext(os.path.basename(self.project_path or "my_video"))[0]
+        default = os.path.join(self.settings.value("export_dir", os.path.expanduser("~/Videos")), base + ext)
+        out, _ = QFileDialog.getSaveFileName(self, "Export to", default, f"{fmt} (*{ext})")
+        if not out:
+            return
+        if not out.lower().endswith(ext):
+            out += ext
+        self.settings.setValue("export_dir", os.path.dirname(out))
+        proj = copy.deepcopy(self.project)
+        proj.width, proj.height, proj.fps = w, h, fps
+        try:
+            args, workdir = E.build_export_command(proj, out, fmt, quality)
+        except Exception as ex:
+            QMessageBox.critical(self, "Export failed", str(ex)); return
+
+        total = max(proj.duration, 0.01)
+        prog = QProgressDialog("Rendering…", "Cancel", 0, 1000, self)
+        prog.setWindowTitle("Exporting")
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setValue(0)
+        proc = QProcess(self)
+        proc.setWorkingDirectory(workdir)
+        log = []
+        cancelled = {"v": False}
+        started = time.monotonic()
+
+        def on_out():
+            for line in bytes(proc.readAllStandardOutput()).decode("utf-8", "replace").splitlines():
+                s = E.parse_progress_seconds(line.strip())
+                if s is not None:
+                    frac = min(1.0, s / total)
+                    prog.setValue(int(frac * 1000))
+                    el = time.monotonic() - started
+                    eta = el / frac - el if frac > 0.02 else 0
+                    prog.setLabelText(f"Rendering {os.path.basename(out)}\n"
+                                      f"{fmt_time(s, False)} / {fmt_time(total, False)}  ·  "
+                                      f"{int(frac * 100)}%" + (f"  ·  ~{int(eta)}s left" if eta else ""))
+
+        def on_err():
+            log.append(bytes(proc.readAllStandardError()).decode("utf-8", "replace"))
+
+        def on_done(code, _status):
+            prog.canceled.disconnect()   # closing a QProgressDialog emits canceled()
+            prog.close()
+            if cancelled["v"]:
+                try: os.remove(out)
+                except OSError: pass
+                self.statusBar().showMessage("Export cancelled", 3000)
+                return
+            if code == 0:
+                r = QMessageBox.information(self, "Export complete", f"Saved to:\n{out}",
+                                            QMessageBox.Open | QMessageBox.Ok)
+                if r == QMessageBox.Open:
+                    from PySide6.QtGui import QDesktopServices
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(out))
+            else:
+                tail = "".join(log)[-2500:]
+                QMessageBox.critical(self, "Export failed", f"FFmpeg exited with code {code}.\n\n{tail}")
+
+        proc.readyReadStandardOutput.connect(on_out)
+        proc.readyReadStandardError.connect(on_err)
+        proc.finished.connect(on_done)
+        def on_cancel():
+            cancelled["v"] = True
+            proc.kill()
+
+        prog.canceled.connect(on_cancel)
+        proc.start(args[0], args[1:])
+
+    def show_shortcuts(self):
+        QMessageBox.information(self, "Keyboard shortcuts", """
+Space — Play / pause
+← / → — Previous / next frame
+J / L — Back / forward 5 seconds
+Home / End — Start / end of timeline
+S — Split clip at playhead
+Q / W — Trim clip start / end to playhead
+Delete — Delete selected clip
+Ctrl+D — Duplicate clip
+Ctrl+← / Ctrl+→ — Move clip earlier / later
+Ctrl+Z / Ctrl+Y — Undo / redo
+Ctrl+I — Import media
+Ctrl+E — Export video
+Ctrl+S — Save project
+Ctrl+mouse wheel — Zoom timeline
+
+Timeline: drag clips to reorder, drag the blue edges of the
+selected clip to trim, click the ruler to scrub.""".strip())
+
+
+# =========================================================================== theme / main
+def apply_dark_theme(app: QApplication):
+    app.setStyle("Fusion")
+    pal = QPalette()
+    bg, base, text = QColor(32, 34, 39), QColor(24, 25, 29), QColor(226, 229, 235)
+    pal.setColor(QPalette.Window, bg)
+    pal.setColor(QPalette.WindowText, text)
+    pal.setColor(QPalette.Base, base)
+    pal.setColor(QPalette.AlternateBase, bg)
+    pal.setColor(QPalette.ToolTipBase, QColor(45, 48, 55))
+    pal.setColor(QPalette.ToolTipText, text)
+    pal.setColor(QPalette.Text, text)
+    pal.setColor(QPalette.Button, QColor(44, 47, 54))
+    pal.setColor(QPalette.ButtonText, text)
+    pal.setColor(QPalette.Highlight, QColor(ACCENT))
+    pal.setColor(QPalette.HighlightedText, Qt.white)
+    pal.setColor(QPalette.Disabled, QPalette.Text, QColor(110, 114, 124))
+    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(110, 114, 124))
+    pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(110, 114, 124))
+    app.setPalette(pal)
+    app.setFont(QFont("Segoe UI", 9))
+    app.setStyleSheet("""
+        QPushButton { padding: 5px 10px; border: 1px solid #3a3e48; border-radius: 5px; background: #2c2f36; }
+        QPushButton:hover { background: #363a43; }
+        QPushButton:pressed { background: #23262c; }
+        QGroupBox { border: 1px solid #353943; border-radius: 6px; margin-top: 14px; padding-top: 6px; }
+        QGroupBox::title { subcontrol-origin: margin; left: 8px; color: #8a93a6; }
+        QListWidget { border: 1px solid #2f323a; border-radius: 6px; }
+        QSplitter::handle { background: #1c1d21; }
+        QScrollArea { border: none; }
+    """)
+
+
+def main():
+    global THUMBS
+    if sys.platform == "win32":
+        try:  # own taskbar icon/group instead of python.exe
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ClipForge.VideoEditor")
+        except Exception:
+            pass
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    apply_dark_theme(app)
+    THUMBS = ThumbCache()
+    try:
+        E.find_ffmpeg()
+    except FileNotFoundError as ex:
+        QMessageBox.critical(None, APP_NAME, str(ex))
+        return 1
+    win = MainWindow()
+    win.show()
+    args = [a for a in sys.argv[1:] if os.path.exists(a)]
+    if args:
+        if args[0].lower().endswith(".cfproj"):
+            win.open_project(args[0])
+        else:
+            win.add_to_timeline(args)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

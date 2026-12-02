@@ -1,0 +1,22 @@
+@echo off
+rem Builds a standalone Windows app:  dist\ClipForge\ClipForge.exe  (+ ClipForge-win64.zip)
+setlocal
+cd /d "%~dp0"
+where python >nul 2>nul || (
+  echo Python 3.10 or newer is required. Get it from https://www.python.org/downloads/
+  pause & exit /b 1
+)
+if not exist .venv\Scripts\python.exe python -m venv .venv
+set PY=.venv\Scripts\python.exe
+%PY% -m pip install --upgrade pip
+%PY% -m pip install -r requirements.txt pyinstaller || (pause & exit /b 1)
+
+%PY% -m PyInstaller --noconfirm --clean --windowed --name ClipForge clipforge.py || (pause & exit /b 1)
+
+rem Put ffmpeg.exe next to ClipForge.exe so the app is fully self-contained
+for /f "delims=" %%i in ('%PY% -c "import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())"') do copy /y "%%i" "dist\ClipForge\ffmpeg.exe" >nul
+
+powershell -NoProfile -Command "Compress-Archive -Force -Path 'dist\ClipForge' -DestinationPath 'ClipForge-win64.zip'"
+echo.
+echo Done!  Run dist\ClipForge\ClipForge.exe   (or share ClipForge-win64.zip)
+pause
