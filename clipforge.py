@@ -4157,8 +4157,13 @@ class MainWindow(QMainWindow):
             skipped = self.settings.value("skip_version", "") == info["tag"]
             if newer and (manual or not skipped):
                 self._update_info = info
-                self.update_lbl.setText(f"<b>ClipForge {info['version']} is available</b> — you have {U.VERSION}.")
-                self.update_now.setVisible(bool(info["setup_url"]) and sys.platform == "win32")
+                portable = not U.installed()
+                self.update_lbl.setText(f"<b>ClipForge {info['version']} is available</b> — you have {U.VERSION}."
+                                        + (" This copy was unzipped, not installed: download the new zip (or the"
+                                           " installer) from the releases page." if portable else ""))
+                # the installer can only replace an installed copy; an unzipped one would stay old
+                self.update_now.setText("Download" if portable else "Update now")
+                self.update_now.setVisible(sys.platform == "win32" and (portable or bool(info["setup_url"])))
                 self.update_bar.setVisible(True)
             elif manual:
                 QMessageBox.information(self, "Check for updates",
@@ -4178,7 +4183,7 @@ class MainWindow(QMainWindow):
 
     def install_update(self):
         info = self._update_info
-        if not info or not info.get("setup_url"):
+        if not info or not info.get("setup_url") or not U.installed():
             return self._update_notes()
         if not self._confirm_discard():
             return
@@ -4208,18 +4213,28 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Update", "Could not download the update:\n" + st["error"]
                                     + "\n\nYou can download it yourself from the releases page.")
                 return self._update_notes()
-            log(f"running installer {st['path']}")
-            # the installer closes ClipForge, replaces it, and starts the new version
-            ok = QProcess.startDetached(st["path"], ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
-            if isinstance(ok, tuple):
-                ok = ok[0]
-            if not ok:
+            if not self._run_installer(st["path"]):
                 QMessageBox.warning(self, "Update", "Could not start the installer.")
-                return
-            self.dirty = False
-            self.clear_autosave()
-            QApplication.quit()
         QTimer.singleShot(150, poll)
+
+    def _run_installer(self, path: str) -> bool:
+        """Start the downloaded setup and get out of its way: it replaces ClipForge's files (which it can't
+        while ClipForge is running), then starts the new version."""
+        install_log = os.path.join(os.path.dirname(LOG_PATH), "update-install.log")
+        log(f"running installer {path} (its log: {install_log})")
+        ok = QProcess.startDetached(path, ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={install_log}"])
+        if isinstance(ok, tuple):
+            ok = ok[0]
+        if not ok:
+            return False
+        self.dirty = False
+        self.clear_autosave()
+        self.pause()
+        import threading
+        # if closing hangs (a media player, a stuck ffmpeg), the locked .exe would stop the update: force it
+        threading.Timer(4.0, lambda: os._exit(0)).start()
+        QApplication.quit()
+        return True
 
     # ---------------------------------------------------------------- first run
     def show_welcome(self, force=False):
@@ -4345,6 +4360,11 @@ def main():
     if selftest:
         import selftest
         selftest.run_selftest(app, win, sys.modules[__name__])
+        return app.exec()
+    if "--selftest-update" in sys.argv:          # CI: run a setup exactly like "Update now" does
+        i = sys.argv.index("--selftest-update")
+        setup = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+        QTimer.singleShot(1500, lambda: win._run_installer(setup) or log("update test: installer did not start"))
         return app.exec()
     QTimer.singleShot(400, win.offer_restore)
     QTimer.singleShot(700, win.show_welcome)

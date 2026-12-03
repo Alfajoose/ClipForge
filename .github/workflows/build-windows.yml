@@ -61,6 +61,9 @@ jobs:
           if (!(Test-Path $iscc)) { $iscc = (Get-Command iscc.exe).Source }
           & $iscc /Q "/DMyAppVersion=1.0.${{ github.run_number }}" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          # the same app labelled as an old version, to test updating over it
+          & $iscc /Q "/DMyAppVersion=1.0.0" "/OOldSetup" "/FClipForge-Setup-old" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup (old test copy) failed" }
           Get-ChildItem Output
 
       - name: Test the installer (silent install + uninstall)
@@ -84,6 +87,44 @@ jobs:
           for ($i = 0; $i -lt 30 -and (Test-Path "$app/ClipForge.exe"); $i++) { Start-Sleep -Seconds 2 }
           if (Test-Path "$app/ClipForge.exe") { throw "Uninstall left ClipForge.exe behind" }
           Write-Host "install + uninstall OK"
+
+      - name: Test updating (the app runs the new installer over an older install)
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6A1D3C1E-4E0B-4C59-9E0A-C1F0F0A9E7B2}_is1"
+          $app = Join-Path $env:LOCALAPPDATA "Programs/ClipForge"
+          $new = (Get-ChildItem Output/ClipForge-Setup-*.exe | Select-Object -First 1).FullName
+          $want = "1.0.${{ github.run_number }}"
+          # 1. an older version is installed (and running, as when the user clicks Update now)
+          $p = [System.Diagnostics.Process]::Start((Resolve-Path OldSetup/ClipForge-Setup-old.exe).Path, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER")
+          if (!$p.WaitForExit(300000) -or $p.ExitCode -ne 0) { throw "Old version did not install" }
+          Start-Sleep -Seconds 6
+          Get-Process ClipForge -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          $v0 = (Get-ItemProperty $key).DisplayVersion
+          if ($v0 -ne "1.0.0") { throw "Old install reports version '$v0'" }
+          # 2. the installed app starts the new setup exactly the way Update now does, and quits
+          $old = Start-Process "$app/ClipForge.exe" -ArgumentList "--selftest-update", "`"$new`"" -PassThru
+          if (!$old.WaitForExit(60000)) { throw "ClipForge did not close for the update" }
+          # 3. wait for the installer to finish: new version registered and ClipForge started again
+          $v = ""
+          for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep -Seconds 2
+            $v = (Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion
+            $running = Get-Process ClipForge -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $old.Id }
+            if ($v -eq $want -and $running) { break }
+          }
+          $ilog = Join-Path $env:LOCALAPPDATA "ClipForge/update-install.log"
+          if (Test-Path $ilog) { Get-Content $ilog -Tail 25 }
+          if ($v -ne $want) { throw "After updating, the installed version is '$v', not $want" }
+          if (!$running) { throw "ClipForge did not start again after the update" }
+          Write-Host "update OK: 1.0.0 -> $v, ClipForge restarted (pid $($running[0].Id))"
+          Get-Process ClipForge -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          $un = Get-ChildItem "$app/unins*.exe" | Select-Object -First 1
+          $u = [System.Diagnostics.Process]::Start($un.FullName, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART")
+          $u.WaitForExit(120000) | Out-Null
 
       - uses: actions/upload-artifact@v4
         with:

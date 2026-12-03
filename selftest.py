@@ -1161,6 +1161,22 @@ def run_selftest(app, win, app_module) -> None:
             # --- updates
             check(U.is_newer("v1.0.99", "1.0.12") and not U.is_newer("v1.0.12", "1.0.12")
                   and not U.is_newer("v1.0.9", "1.0.12"), "version comparison")
+            if getattr(sys, "frozen", False):        # the packaged app: the update download really works
+                try:
+                    li_ = U.check_latest()
+                    calls_ = {"n": 0}
+                    def _stop():
+                        calls_["n"] += 1
+                        return calls_["n"] > 8
+                    try:
+                        U.download(li_["setup_url"], cancel=_stop)
+                        got_ = False
+                    except InterruptedError:
+                        got_ = True               # cancelled on purpose after ~0.5 MB
+                    check(bool(li_ and li_["setup_url"]) and got_ and li_["setup_size"] > 10_000_000,
+                          f"update check finds {li_['tag']} with its installer and the download starts")
+                except OSError as ex_:
+                    log(f"update download check skipped (offline?): {ex_}")
             try:
                 rel = U.check_latest(timeout=6)
                 log(f"latest release on GitHub: {rel and rel['tag']}  (this build {U.VERSION})")
