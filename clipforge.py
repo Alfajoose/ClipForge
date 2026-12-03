@@ -2692,6 +2692,7 @@ class MainWindow(QMainWindow):
             c.fade_out = 0; b.fade_in = 0
             lst = self.project.tracks[sel[0]].clips
             lst.insert(sel[1] + 1, b)
+            self._hand_over_overlays(sel[0], sel[1])
             self.timeline.sel = (sel[0], sel[1] + 1)
             self._refresh_all()
             self.statusBar().showMessage("Clip split — drag either piece to move it", 2500)
@@ -2717,9 +2718,25 @@ class MainWindow(QMainWindow):
         b.gap_before = 0.0
         c.transition = "none"      # the outgoing transition stays at the end of the second half
         self.project.clips.insert(idx + 1, b)
+        # the player showing the frame under the playhead keeps showing it, now as the second piece
+        # (it already has the file open at this exact frame: no reload, no seek)
+        dk = self.preview.decks
+        dk[0], dk[1] = dk[1], dk[0]
+        dk[(idx + 1) % 2].clip_index = idx + 1
         self.timeline.selected = idx + 1
         self._refresh_all()
         self.statusBar().showMessage("Clip split — drag either piece to move it", 2500)
+
+    def _hand_over_overlays(self, ti: int, ci: int):
+        """A clip was inserted after clip ci of track ti: later players move up one place, and the player
+        that showed clip ci now shows the new piece after it (the part under the playhead)."""
+        ex = self.preview.extra
+        moved = {}
+        for (a, b), d in ex.items():
+            key = (a, b + 1) if a == ti and b >= ci else (a, b)
+            d.clip_index = key
+            moved[key] = d
+        ex.clear(); ex.update(moved)
 
     def trim_start(self):
         sel, c = self._extra_sel_at_playhead()
@@ -3311,9 +3328,9 @@ class MainWindow(QMainWindow):
 
     def reload_preview(self):
         self._rp_touch()
-        for k in list(self.preview.extra):
-            self.preview.free_overlay(k)       # clip indexes may have changed
-        for d in self.preview.decks + self.preview.spare:
+        # keep the players: each re-checks its clip (and only reopens the file if that changed), so an
+        # edit doesn't make every overlay reload and flash
+        for d in self.preview.decks + self.preview.spare + list(self.preview.extra.values()):
             d.clip_sig = None
         self.render(self.t, self.playing, exact=True)
 
@@ -4328,7 +4345,12 @@ def install_error_handling(app, selftest: bool):
                               f"Something went wrong:\n\n{value}\n\n"
                               f"Details were saved to:\n{LOG_PATH}")
             box.setDetailedText(text)
+            copy_b = box.addButton("Copy details", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Ok)
             box.exec()
+            if box.clickedButton() is copy_b:      # so it can be pasted into a bug report / chat
+                from PySide6.QtGui import QGuiApplication
+                QGuiApplication.clipboard().setText(f"ClipForge {U.VERSION}\n{text}")
         finally:
             showing["v"] = False
     sys.excepthook = hook

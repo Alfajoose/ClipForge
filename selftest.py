@@ -64,8 +64,18 @@ def run_selftest(app, win, app_module) -> None:
         check(win.project.music_path == mus, "set background music")
         # timeline: select + split + undo + reorder
         win.timeline.selected = 0; win._selection_changed(0)
-        win.seek(1.0); win.split()
+        win.seek(1.0)
+        _ops = []
+        _pl = [d.player for d in win.preview.decks]
+        _orig = [(pl.setSource, pl.setPosition) for pl in _pl]
+        for pl in _pl:
+            pl.setSource = lambda u, o=pl.setSource: (_ops.append("open"), o(u))[1]
+            pl.setPosition = lambda ms, o=pl.setPosition: (_ops.append("seek"), o(ms))[1]
+        win.split()
+        for pl, (a_, b_) in zip(_pl, _orig):
+            pl.setSource, pl.setPosition = a_, b_
         check(len(win.project.clips) == 3, "split clip")
+        check(not _ops, f"splitting keeps the picture: no reload or seek in the preview (got {_ops})")
         win.undo()
         check(len(win.project.clips) == 2, "undo split")
         win.timeline.selected = 0; win.move_clip(1)
