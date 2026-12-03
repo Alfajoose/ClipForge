@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QGraphicsPathItem, QGraphicsItem, QTabWidget, QMenu,
     QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QScrollArea,
     QDialog, QDialogButtonBox, QProgressDialog, QToolButton, QSlider, QColorDialog, QStyle,
-    QAbstractItemView, QSizePolicy, QFrame, QPlainTextEdit, QScrollBar, QStyledItemDelegate,
+    QAbstractItemView, QSizePolicy, QFrame, QGraphicsEffect, QPlainTextEdit, QScrollBar, QStyledItemDelegate,
     QWidgetAction, QInputDialog, QListView, QProgressBar, QAbstractSpinBox, QButtonGroup, QStackedWidget)
 
 import engine as E
@@ -71,6 +71,9 @@ ICON_FILES = {
     "media": "clapperboard", "proxy": "gauge", "play": "play", "pause": "pause", "start": "skip-back",
     "end": "skip-forward", "prev": "step-back", "next": "step-forward", "export": "download",
     "reset": "refresh-ccw", "keyframe": "diamond", "check": "check", "close": "x",
+    "p_youtube": "monitor-play", "p_4k": "tv", "p_vertical": "smartphone", "p_portrait": "rectangle-vertical",
+    "p_square": "square", "p_whatsapp": "message-circle", "p_gif": "image-play", "p_mp3": "music",
+    "p_custom": "sliders-horizontal", "sticker": "sticker",
 }
 _FILLED_ICONS = {"play", "pause", "start", "end"}
 ICON_DISABLED = "#5d6370"
@@ -472,6 +475,163 @@ TEXT_PRESETS = {
 }
 
 
+# ---- text templates: several animated titles placed together (offsets in seconds)
+TEXT_TEMPLATES = {
+    "Intro title": [dict(text="MY VIDEO", text_size=150, font="Impact", bold=False, outline=6, shadow=True,
+                         text_anim="pop", pip_y=0.45, dur=4.0),
+                    dict(text="a film by you", text_size=54, text_anim="fade", pip_y=0.6, at=0.5, dur=3.5)],
+    "Lower third": [dict(text="Name Surname", text_size=64, text_box=True, text_anim="slide", pip_x=0.27, pip_y=0.79,
+                         dur=4.0),
+                    dict(text="Job title · Place", text_size=40, text_color="#ffd84a", text_anim="slide",
+                         pip_x=0.27, pip_y=0.88, at=0.3, dur=3.7)],
+    "Countdown": [dict(text=t, text_size=260, font="Impact", bold=False, outline=8, shadow=True, text_anim="pop",
+                       at=float(i), dur=1.0, text_color=("#ffd84a" if t == "GO!" else "#ffffff"))
+                  for i, t in enumerate(("3", "2", "1", "GO!"))],
+    "Chapter": [dict(text="CHAPTER 1", text_size=50, text_color="#ffd84a", text_anim="fade", pip_y=0.41, dur=3.5),
+                dict(text="The beginning", text_size=120, outline=4, shadow=True, text_anim="slide", pip_y=0.53,
+                     at=0.3, dur=3.2)],
+    "Quote": [dict(text="“Your quote goes here”", text_size=80, font="Georgia", shadow=True, text_anim="fade",
+                   pip_y=0.45, dur=5.0),
+              dict(text="— Author", text_size=48, text_color="#c9ceda", text_anim="fade", pip_y=0.6, at=0.8, dur=4.2)],
+    "Breaking news": [dict(text="BREAKING NEWS", text_size=58, text_box=True, text_color="#ff5a5a", text_anim="slide",
+                           pip_x=0.24, pip_y=0.78, dur=5.0),
+                      dict(text="Something big just happened", text_size=46, text_box=True, text_anim="type",
+                           pip_x=0.3, pip_y=0.87, at=0.4, dur=4.6)],
+    "Subscribe": [dict(sticker="Subscribe", pip_x=0.5, pip_y=0.83, pip_scale=0.26, dur=4.0)],
+    "The end": [dict(text="THE END", text_size=170, font="Impact", bold=False, outline=6, shadow=True,
+                     text_anim="fade", pip_y=0.45, dur=4.0),
+                dict(text="thanks for watching", text_size=52, text_anim="fade", pip_y=0.62, at=0.8, dur=3.2)],
+}
+
+
+def template_icon(name: str, w: int = 112, h: int = 64) -> QIcon:
+    """A small card showing the template's titles where they appear on screen."""
+    pm = QPixmap(w * 2, h * 2); pm.fill(Qt.transparent)     # drawn at 2× so it stays sharp when cards grow
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.scale(2, 2)
+    bg = QPainterPath(); bg.addRoundedRect(QRectF(0, 0, w, h), 8, 8)
+    g = QLinearGradient(0, 0, w, h); g.setColorAt(0, QColor("#3b4660")); g.setColorAt(1, QColor("#2a2f3b"))
+    p.fillPath(bg, g)
+    items = TEXT_TEMPLATES[name]
+    if name == "Countdown":
+        items = items[:1]
+    for it in items:
+        if "sticker" in it:
+            im = sticker_image(it["sticker"])
+            sc = w * 0.55 / im.width()
+            iw, ih = im.width() * sc, im.height() * sc
+            p.drawImage(QRectF(w * it["pip_x"] - iw / 2, h * it["pip_y"] - ih / 2, iw, ih), im)
+            continue
+        f = QFont(it.get("font", "Arial")); f.setBold(it.get("bold", True))
+        f.setPixelSize(max(6, int(it["text_size"] * h / 1080 * 1.25)))
+        fm = QFontMetrics(f)
+        tw = fm.horizontalAdvance(it["text"])
+        x = w * it.get("pip_x", 0.5) - tw / 2
+        y = h * it.get("pip_y", 0.5) + fm.ascent() / 2 - 1
+        path = QPainterPath(); path.addText(x, y, f, it["text"])
+        if it.get("text_box"):
+            p.fillRect(path.boundingRect().adjusted(-3, -2, 3, 2), QColor(0, 0, 0, 150))
+        if it.get("outline"):
+            p.strokePath(path, QPen(QColor(0, 0, 0), 1.6))
+        p.fillPath(path, QColor(it.get("text_color", "#ffffff")))
+    p.end()
+    return QIcon(pm)
+
+
+# ---- stickers: coloured, white-bordered graphics added as picture overlays
+STICKERS = [  # (name, lucide icon or None for a drawn badge, colour)
+    ("Heart", "heart", "#ff4d6d"), ("Star", "star", "#ffd84a"), ("Like", "thumbs-up", "#4f8cff"),
+    ("Fire", "flame", "#ff8a1f"), ("Zap", "zap", "#ffe14a"), ("Crown", "crown", "#ffc83d"),
+    ("Subscribe", None, "#ff1f3d"), ("NEW!", None, "#ffd84a"), ("Wow!", None, "#ffffff"),
+    ("Arrow", "arrow-big-right", "#ffd84a"), ("Arrow down", "arrow-big-down", "#ffd84a"), ("Circle", None, "#ff3b3b"),
+    ("Check", "circle-check", "#2ecc71"), ("Cross", "circle-x", "#ff4d4d"), ("Pin", "map-pin", "#ff4d4d"),
+    ("Bell", "bell", "#ffd84a"), ("Smile", "smile", "#ffd84a"), ("Laugh", "laugh", "#ffd84a"),
+    ("Sparkles", "sparkles", "#fff3a0"), ("Gift", "gift", "#ff6fb1"), ("Party", "party-popper", "#ff9f43"),
+]
+_STICKER_IMG: dict = {}
+
+
+def _svg_layer(p, name, fill, stroke, width, rect):
+    from PySide6.QtSvg import QSvgRenderer
+    from PySide6.QtCore import QByteArray
+    try:
+        with open(os.path.join(ASSETS, "icons", name + ".svg"), encoding="utf-8") as f:
+            data = f.read()
+    except OSError:
+        return
+    data = (data.replace('fill="none"', f'fill="{fill}"').replace("currentColor", stroke)
+            .replace('stroke-width="2"', f'stroke-width="{width}"'))
+    QSvgRenderer(QByteArray(data.encode())).render(p, rect)
+
+
+def sticker_image(name: str):
+    """The sticker as a transparent QImage (cached)."""
+    from PySide6.QtGui import QImage
+    if name in _STICKER_IMG:
+        return _STICKER_IMG[name]
+    icon, col = next(((i, c) for n, i, c in STICKERS if n == name), (None, "#ffffff"))
+    dark = QColor(col).darker(230).name()
+    if icon:
+        S = 512
+        img = QImage(S, S, QImage.Format_ARGB32_Premultiplied); img.fill(0)
+        p = QPainter(img); p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(40, 40, S - 80, S - 80)
+        _svg_layer(p, icon, "#00000055", "#00000055", 6.5, r.translated(0, 14))     # soft shadow
+        _svg_layer(p, icon, "#ffffff", "#ffffff", 6.0, r)                         # white sticker border
+        _svg_layer(p, icon, col, dark, 1.6, r)
+        p.end()
+    else:
+        W, H = {"Subscribe": (620, 200), "NEW!": (460, 460), "Wow!": (520, 420), "Circle": (512, 512)}[name]
+        img = QImage(W, H, QImage.Format_ARGB32_Premultiplied); img.fill(0)
+        p = QPainter(img); p.setRenderHint(QPainter.Antialiasing)
+        f = QFont(UI_FONT); f.setBold(True)
+        if name == "Subscribe":
+            body = QRectF(16, 16, W - 32, H - 40)
+            p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 90)); p.drawRoundedRect(body.translated(0, 10), 34, 34)
+            p.setPen(QPen(QColor("white"), 10)); p.setBrush(QColor(col)); p.drawRoundedRect(body, 34, 34)
+            _svg_layer(p, "bell", "#ffffff", "#ffffff", 1.6, QRectF(56, H / 2 - 62, 96, 96))
+            f.setPixelSize(82); p.setFont(f); p.setPen(QColor("white"))
+            p.drawText(QRectF(160, 16, W - 190, H - 44), Qt.AlignCenter, "SUBSCRIBE")
+        elif name == "NEW!":
+            import math
+            path = QPainterPath(); cx, cy, n = W / 2, H / 2, 16
+            for k in range(n * 2):
+                rr = (W / 2 - 18) if k % 2 == 0 else (W / 2 - 78)
+                a = math.pi * k / n
+                pt = QPointF(cx + rr * math.cos(a), cy + rr * math.sin(a))
+                path.moveTo(pt) if k == 0 else path.lineTo(pt)
+            path.closeSubpath()
+            p.setPen(QPen(QColor("white"), 12, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)); p.setBrush(QColor(col))
+            p.drawPath(path)
+            f.setPixelSize(118); p.setFont(f); p.setPen(QColor("#e8202f"))
+            p.save(); p.translate(cx, cy); p.rotate(-12)
+            p.drawText(QRectF(-W / 2, -H / 2, W, H), Qt.AlignCenter, "NEW!"); p.restore()
+        elif name == "Wow!":
+            path = QPainterPath(); path.addEllipse(QRectF(20, 20, W - 40, H - 130))
+            tail = QPainterPath(); tail.moveTo(W * 0.3, H - 160); tail.lineTo(W * 0.18, H - 22); tail.lineTo(W * 0.48, H - 128)
+            tail.closeSubpath(); path = path.united(tail)
+            p.setPen(QPen(QColor("#1b1c21"), 12, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)); p.setBrush(QColor(col))
+            p.drawPath(path)
+            f.setPixelSize(120); p.setFont(f); p.setPen(QColor("#1b1c21"))
+            p.drawText(QRectF(20, 20, W - 40, H - 130), Qt.AlignCenter, "Wow!")
+        else:  # Circle: a hand-drawn style ring to point at something
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor("white"), 34, Qt.SolidLine, Qt.RoundCap)); p.drawEllipse(QRectF(40, 52, W - 80, H - 104))
+            p.setPen(QPen(QColor(col), 20, Qt.SolidLine, Qt.RoundCap)); p.drawEllipse(QRectF(40, 52, W - 80, H - 104))
+        p.end()
+    _STICKER_IMG[name] = img
+    return img
+
+
+def sticker_path(name: str) -> str:
+    """The sticker saved as a PNG (so the export can use it), made once."""
+    d = os.path.join(LOG_DIR, "stickers")
+    os.makedirs(d, exist_ok=True)
+    out = os.path.join(d, re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").lower() + ".png")
+    if not os.path.isfile(out):
+        sticker_image(name).save(out)
+    return out
+
+
 def subprocess_run(args, cwd=None, timeout=60) -> int:
     """Run a command quietly (no console window); return its exit code."""
     import subprocess
@@ -485,8 +645,8 @@ def subprocess_run(args, cwd=None, timeout=60) -> int:
 def text_preset_icon(name: str, w: int = 112, h: int = 64) -> QIcon:
     """A small card showing what a title style looks like."""
     st = TEXT_PRESETS[name]
-    pm = QPixmap(w, h); pm.fill(Qt.transparent)
-    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+    pm = QPixmap(w * 2, h * 2); pm.fill(Qt.transparent)     # drawn at 2× so it stays sharp when cards grow
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.scale(2, 2)
     bg = QPainterPath(); bg.addRoundedRect(QRectF(0, 0, w, h), 8, 8)
     p.fillPath(bg, QColor("#3a3f4b"))
     f = QFont(st.get("font", "Arial")); f.setBold(st.get("bold", True)); f.setPixelSize(22 if name != "Big title" else 26)
@@ -508,9 +668,36 @@ def text_preset_icon(name: str, w: int = 112, h: int = 64) -> QIcon:
     return QIcon(pm)
 
 
+class _FitGrid(QListWidget):
+    """Icon grid whose columns always fill the width (cards grow a little rather than leave a gap)."""
+
+    def __init__(self, icon_w, icon_h, grid_w, grid_h):
+        super().__init__()
+        self._base = (icon_w, icon_h, grid_w, grid_h)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        QTimer.singleShot(0, self._fit)
+
+    def _fit(self):
+        iw, ih, gw, gh = self._base
+        avail = self.width() - self.verticalScrollBar().sizeHint().width() - 8
+        cols = max(1, avail // gw)
+        cw = avail // cols
+        if cw == self.gridSize().width():
+            return
+        k = cw / gw
+        self.setGridSize(QSize(cw, int(gh + (ih * k - ih))))
+        self.setIconSize(QSize(int(iw * k), int(ih * k)))
+        for i in range(self.count()):
+            it = self.item(i)
+            if it.sizeHint().isValid() and it.sizeHint().width() > 0:
+                it.setSizeHint(QSize(cw - 4, int(gh + (ih * k - ih)) - 4))
+
+
 def side_card_list(icon_w=112, icon_h=64, grid_w=128, grid_h=94) -> QListWidget:
-    """An icon grid for the side panel (filters, text styles)."""
-    lw = QListWidget()
+    """An icon grid for the side panel (filters, text styles, stickers)."""
+    lw = _FitGrid(icon_w, icon_h, grid_w, grid_h)
     lw.setViewMode(QListView.IconMode); lw.setMovement(QListView.Static); lw.setResizeMode(QListView.Adjust)
     lw.setIconSize(QSize(icon_w, icon_h)); lw.setGridSize(QSize(grid_w, grid_h)); lw.setWrapping(True)
     lw.setSpacing(2); lw.setUniformItemSizes(True); lw.setWordWrap(True)
@@ -2352,6 +2539,58 @@ def preview_source(path: str) -> str:
     return path
 
 
+class _TransitionFx(QGraphicsEffect):
+    """Pixelize or dissolve-mask one preview layer while a transition plays (no-op otherwise)."""
+
+    def __init__(self):
+        super().__init__()
+        self.mode, self.k, self.mask = "", 1, None
+
+    def set(self, mode="", k=1, mask=None):
+        changed = (mode, k) != (self.mode, self.k) or mask is not self.mask
+        self.mode, self.k, self.mask = mode, k, mask
+        on = bool(mode) and not (mode == "pixel" and k <= 1)
+        if self.isEnabled() != on:
+            self.setEnabled(on)        # off = the layer draws directly, no extra cost
+        elif changed and on:
+            self.update()
+
+    def draw(self, p):
+        if not self.mode or (self.mode == "pixel" and self.k <= 1):
+            self.drawSource(p)
+            return
+        pm = self.sourcePixmap(Qt.DeviceCoordinates)
+        off = self.sourceBoundingRect(Qt.DeviceCoordinates).topLeft().toPoint()
+        if pm.isNull():
+            return
+        if self.mode == "pixel":
+            small = pm.scaled(max(1, pm.width() // self.k), max(1, pm.height() // self.k),
+                              Qt.IgnoreAspectRatio, Qt.FastTransformation)
+            pm = small.scaled(pm.size(), Qt.IgnoreAspectRatio, Qt.FastTransformation)
+        elif self.mode == "mask" and self.mask is not None:
+            pm = QPixmap(pm)
+            q = QPainter(pm)
+            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            q.drawImage(pm.rect(), self.mask)
+            q.end()
+        p.save(); p.setWorldTransform(QTransform()); p.drawPixmap(off, pm); p.restore()
+
+
+_DISSOLVE_NOISE = None
+
+
+def dissolve_mask(p: float):
+    """A random-dots mask that lets through about p of the pixels (like ffmpeg's dissolve)."""
+    global _DISSOLVE_NOISE
+    import numpy as np
+    from PySide6.QtGui import QImage
+    if _DISSOLVE_NOISE is None:
+        _DISSOLVE_NOISE = np.random.default_rng(11).random((180, 320), dtype=np.float32)
+    a = np.zeros((180, 320, 4), np.uint8)
+    a[..., 3] = (_DISSOLVE_NOISE < p) * 255
+    return QImage(a.data, 320, 180, 320 * 4, QImage.Format_RGBA8888).copy()
+
+
 class Deck:
     """One layer of the preview: its own media player plus the items that draw one clip.
     Two decks let the preview blend the outgoing and incoming clip during a transition."""
@@ -2364,6 +2603,8 @@ class Deck:
         self.container.setPen(Qt.NoPen)
         self.container.setFlag(QGraphicsItem.ItemClipsChildrenToShape, True)
         self.container.setZValue(z)
+        self.fx = _TransitionFx()
+        self.container.setGraphicsEffect(self.fx)
         # `motion` holds the picture and its bars; zoom / pan (Ken Burns) transforms it
         self.motion = QGraphicsRectItem(self.container)
         self.motion.setPen(Qt.NoPen); self.motion.setBrush(Qt.NoBrush)
@@ -2781,6 +3022,7 @@ class Deck:
         c.setTransformOriginPoint(W / 2, H / 2)
         c.setScale(1.0)
         c.setVisible(True)
+        self.fx.set()
 
 
 class Preview(QGraphicsView):
@@ -2943,7 +3185,18 @@ class Preview(QGraphicsView):
         elif kind == "zoomin":
             out_deck.container.setScale(1 + p)
             c.setOpacity(p)
-        else:  # fade, dissolve, pixelize, radial…: show as a cross-dissolve
+        elif kind == "radial":          # a clock hand sweeping from 12 o'clock
+            R = W + H
+            path = QPainterPath(); ctr = QPointF(W / 2, H / 2)
+            path.moveTo(ctr); path.arcTo(QRectF(ctr.x() - R, ctr.y() - R, 2 * R, 2 * R), 90, -360 * p)
+            path.closeSubpath(); c.setPath(path)
+        elif kind == "pixelize":        # blocks grow, swap at the middle, then shrink
+            k = 1 + int(round(48 * (1 - abs(2 * p - 1))))
+            out_deck.fx.set("pixel", k); in_deck.fx.set("pixel", k)
+            c.setOpacity(min(1.0, max(0.0, (p - 0.35) / 0.3)))
+        elif kind == "dissolve":
+            in_deck.fx.set("mask", mask=dissolve_mask(p))
+        else:  # fade
             c.setOpacity(p)
 
 
@@ -3918,6 +4171,16 @@ class SilenceDialog(QDialog):
         return float(self.db.value()), self.minlen.value(), self.pad.value(), self.fillers.isChecked()
 
 
+PRESET_CARDS = [  # (preset name, card label, icon)
+    ("YouTube 1080p", "YouTube", "p_youtube"), ("YouTube 4K", "YouTube 4K", "p_4k"),
+    ("TikTok / Reels / Shorts", "TikTok · Reels\nShorts", "p_vertical"),
+    ("Instagram post (4:5)", "Instagram\n4:5", "p_portrait"), ("Instagram square", "Instagram\nsquare", "p_square"),
+    ("WhatsApp / small file", "WhatsApp", "p_whatsapp"), ("Animated GIF", "GIF", "p_gif"),
+    ("Audio only (MP3)", "MP3 audio", "p_mp3"), ("Custom", "Custom", "p_custom"),
+]
+SIZE_LIMITS = {"No limit": 0, "WhatsApp (16 MB)": 16, "Discord (10 MB)": 10, "Email (25 MB)": 25,
+               "Discord Nitro (500 MB)": 500, "Custom size…": -1}
+
 EXPORT_PRESETS = {
     # name: (format, resolution key or None = keep canvas, fps or None, quality)
     "Custom": None,
@@ -3933,15 +4196,40 @@ EXPORT_PRESETS = {
 
 
 class ExportDialog(QDialog):
+    """Pick where the video is going (one click), then fine-tune. Shows the expected file size."""
+
     def __init__(self, project: E.Project, parent=None, gpus=None):
         super().__init__(parent)
         self.setWindowTitle("Export video")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(600)
         self.project = project
-        f = QFormLayout(self)
-        self.preset = QComboBox(); self.preset.addItems(EXPORT_PRESETS.keys())
-        self.preset.setToolTip("Pick where the video is going; you can still change the settings below")
-        f.addRow("Preset", self.preset)
+        self._applying = False
+        outer = QVBoxLayout(self); outer.setSpacing(12)
+        hd = QLabel("Where is the video going?"); hd.setStyleSheet("font-size:15px; font-weight:700; color:#eef0f4;")
+        outer.addWidget(hd)
+        grid_w = QWidget(); from PySide6.QtWidgets import QGridLayout
+        grid = QGridLayout(grid_w); grid.setContentsMargins(0, 0, 0, 0); grid.setSpacing(8)
+        self.cards = {}
+        self._card_group = QButtonGroup(self); self._card_group.setExclusive(True)
+        for i, (name, label, icon) in enumerate(PRESET_CARDS):
+            b = QToolButton(); b.setText(label); b.setIcon(make_icon(icon)); b.setIconSize(QSize(26, 26))
+            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon); b.setCheckable(True)
+            b.setMinimumSize(96, 76); b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.setCursor(Qt.PointingHandCursor); b.setToolTip(name)
+            b.setStyleSheet("QToolButton { background:#24272e; border:1px solid #353943; border-radius:10px;"
+                            " color:#dfe3ea; font-size:12px; padding:4px; }"
+                            "QToolButton:hover { background:#2c3039; border-color:#4a505d; }"
+                            f"QToolButton:checked {{ background:#22324f; border:2px solid {ACCENT}; color:white; }}")
+            b.clicked.connect(lambda _=False, n=name: self.preset.setCurrentText(n))
+            self._card_group.addButton(b)
+            grid.addWidget(b, i // 5, i % 5)
+            self.cards[name] = b
+        outer.addWidget(grid_w)
+
+        box = QFrame(); box.setStyleSheet("QFrame#exbox { background:#1d1f25; border-radius:10px; }")
+        box.setObjectName("exbox")
+        f = QFormLayout(box); f.setContentsMargins(14, 12, 14, 12); f.setVerticalSpacing(8)
+        self.preset = QComboBox(); self.preset.addItems(EXPORT_PRESETS.keys()); self.preset.setVisible(False)
         self.fmt = QComboBox(); self.fmt.addItems(E.FORMATS.keys()); f.addRow("Format", self.fmt)
         self.res = QComboBox(); self.res.addItems(RESOLUTIONS.keys())
         cur = next((k for k, v in RESOLUTIONS.items() if v == (project.width, project.height)), None)
@@ -3951,6 +4239,22 @@ class ExportDialog(QDialog):
         self.fps.setCurrentText(str(project.fps)); f.addRow("Frame rate", self.fps)
         self.q = QComboBox(); self.q.addItems(E.QUALITY.keys()); self.q.setCurrentText("Balanced")
         f.addRow("Quality", self.q)
+        self.codec = QComboBox()
+        self.codec.addItems(["H.264 — plays everywhere", "H.265 — about half the size"])
+        self.codec.setToolTip("H.265 (HEVC) makes much smaller files at the same quality. Plays on phones, "
+                              "Windows 10/11, YouTube and most TVs; some older players can't open it.")
+        self._hevc_ok = E.has_encoder("libx265") or any(
+            E.has_encoder(E.GPU_ENCODERS.get(g, "").replace("h264_", "hevc_")) for g in (gpus or []))
+        if not self._hevc_ok:
+            self.codec.model().item(1).setEnabled(False)
+        f.addRow("Codec", self.codec)
+        lim = QWidget(); ll = QHBoxLayout(lim); ll.setContentsMargins(0, 0, 0, 0)
+        self.limit = QComboBox(); self.limit.addItems(SIZE_LIMITS.keys())
+        self.limit.setToolTip("Keeps the file under this size (the quality is lowered to fit)")
+        self.limit_mb = QDoubleSpinBox(); self.limit_mb.setRange(1, 4000); self.limit_mb.setValue(50)
+        self.limit_mb.setSuffix(" MB"); self.limit_mb.setVisible(False)
+        ll.addWidget(self.limit, 1); ll.addWidget(self.limit_mb)
+        f.addRow("Size limit", lim)
         self.loud = QComboBox(); self.loud.addItems(E.LOUDNESS.keys())
         cur_l = next((k for k, v in E.LOUDNESS.items() if abs(v - project.loudness) < 0.05), "Off")
         self.loud.setCurrentText(cur_l)
@@ -3964,28 +4268,41 @@ class ExportDialog(QDialog):
             self.enc.addItem("GPU: " + g)
         if gpus:
             self.enc.addItem("CPU (x264)")
-        self.enc.setToolTip("Graphics-card encoding is several times faster. "
+        self.enc.setToolTip("Graphics-card encoding (and decoding) is several times faster. "
                             "If it fails, ClipForge automatically retries on the CPU.")
         f.addRow("Encoder", self.enc)
         self.gpu_note = QLabel("No graphics-card encoder found — using the CPU." if not gpus else
                                f"Graphics card found: {', '.join(gpus)}")
         self.gpu_note.setStyleSheet("color:#8a93a6;")
         f.addRow("", self.gpu_note)
-        self.info = QLabel(); self.info.setStyleSheet("color:#9aa;")
-        f.addRow(self.info)
+        self.blur = QCheckBox("Fill the empty bars with a blurred copy of the video")
+        f.addRow("", self.blur)
+        outer.addWidget(box)
+        self.info = QLabel(); self.info.setWordWrap(True); self.info.setStyleSheet("color:#aab1bf;")
+        outer.addWidget(self.info)
+        self.bg = QCheckBox("Keep editing while it exports")
+        self.bg.setChecked(True)
+        self.bg.setToolTip("The export runs in the background with its progress in the status bar")
+        outer.addWidget(self.bg)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("Export…")
+        ok = bb.button(QDialogButtonBox.Ok); ok.setText("Export…"); ok.setIcon(make_icon("export", "#ffffff"))
+        ok.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; border:none; font-weight:600; padding:7px 22px; }}"
+                         "QPushButton:hover { background:#6a9dff; }")
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
-        f.addRow(bb)
+        outer.addWidget(bb)
         self.gpus = gpus
         self.preset.currentTextChanged.connect(self._preset)
-        for w in (self.fmt, self.res, self.fps, self.q):
+        for w in (self.fmt, self.res, self.fps, self.q, self.codec, self.limit):
             w.currentTextChanged.connect(self._info)
+        for w in (self.fmt, self.res, self.fps, self.q, self.codec):
             w.activated.connect(lambda *_: self.preset.setCurrentText("Custom") if not self._applying else None)
-        self._applying = False
+        self.limit_mb.valueChanged.connect(self._info)
+        self.cards["Custom"].setChecked(True)
         self._info()
 
     def _preset(self, name):
+        if name in self.cards:
+            self.cards[name].setChecked(True)
         p = EXPORT_PRESETS.get(name)
         if not p:
             return
@@ -3997,20 +4314,45 @@ class ExportDialog(QDialog):
         if fps:
             self.fps.setCurrentText(str(fps))
         self.q.setCurrentText(q)
+        self.limit.setCurrentText("WhatsApp (16 MB)" if name.startswith("WhatsApp") else "No limit")
         if name.startswith(("YouTube", "TikTok", "Instagram", "WhatsApp")):
             self.loud.setCurrentText("YouTube / TikTok / Instagram (−14 LUFS)")
         self._applying = False
         self._info()
 
-    def _info(self, *_):
+    def _mismatch(self):
         w, h = RESOLUTIONS[self.res.currentText()]
-        mismatch = (w / h > 1) != (self.project.width / self.project.height > 1) and abs(w / h - self.project.width / self.project.height) > 0.05
-        self.info.setText(f"Length: {fmt_time(self.project.duration)}  ·  {len(self.project.clips)} clip(s)"
-                          + ("\nNote: this shape differs from your canvas, so the picture will have bars. "
-                             "Set Bars → Blur under the preview to fill them." if mismatch else ""))
-        audio = self.fmt.currentText() == "MP3 (audio)"
+        pw, ph = self.project.width, self.project.height
+        return abs(w / h - pw / ph) > 0.05
+
+    def _info(self, *_):
+        fmt = self.fmt.currentText()
+        audio = fmt == "MP3 (audio)"
+        h26x = "libx264" in (E.FORMATS[fmt]["v"] or [])
         for wdg in (self.res, self.fps, self.q, self.enc):
             wdg.setEnabled(not audio)
+        self.codec.setEnabled(h26x and self._hevc_ok)
+        if not h26x:
+            self.codec.setCurrentIndex(0)
+        self.limit.setEnabled(not audio and fmt != "GIF")
+        self.limit_mb.setVisible(self.limit.currentText() == "Custom size…")
+        mism = self._mismatch() and not audio
+        self.blur.setVisible(mism)
+        if mism and not self.blur.isChecked() and self.project.bg_fill != "blur":
+            self.blur.setChecked(True)
+        probe = copy.copy(self.project)
+        w, h = RESOLUTIONS[self.res.currentText()]
+        probe.width, probe.height, probe.fps = w, h, int(self.fps.currentText())
+        mb = E.estimate_mb(probe, fmt, self.q.currentText(), self.target_mb(), self.hevc())
+        size = f"{mb:.0f} MB" if mb >= 10 else f"{mb:.1f} MB"
+        txt = (f"Length {fmt_time(self.project.duration, False)}  ·  {len(self.project.clips)} clip(s)  ·  "
+               f"about <b>{size}</b>")
+        tm = self.target_mb()
+        if tm > 0 and self.project.duration > 0:
+            kb = E.video_kbps_for_size(tm, self.project.duration)
+            if kb < 700:
+                txt += "<br><span style='color:#ffb020'>That size limit is tight for this length: the picture will be soft. Try 720p.</span>"
+        self.info.setText(txt)
 
     def loudness(self) -> float:
         return E.LOUDNESS.get(self.loud.currentText(), 0.0)
@@ -4023,9 +4365,51 @@ class ExportDialog(QDialog):
             return E.GPU_ENCODERS.get(self.gpus[0], "")
         return ""
 
+    def hevc(self) -> bool:
+        return self.codec.isEnabled() and self.codec.currentIndex() == 1
+
+    def target_mb(self) -> float:
+        if not self.limit.isEnabled():
+            return 0.0
+        v = SIZE_LIMITS.get(self.limit.currentText(), 0)
+        return float(self.limit_mb.value()) if v < 0 else float(v)
+
+    def fill_blur(self) -> bool:
+        return self.blur.isVisible() and self.blur.isChecked()
+
+    def background(self) -> bool:
+        return self.bg.isChecked()
+
     def values(self):
         w, h = RESOLUTIONS[self.res.currentText()]
         return self.fmt.currentText(), w, h, int(self.fps.currentText()), self.q.currentText()
+
+
+class ExportProgress(QWidget):
+    """Export progress in the status bar (same calls as QProgressDialog), so editing can go on."""
+    canceled = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        h = QHBoxLayout(self); h.setContentsMargins(0, 0, 4, 0); h.setSpacing(8)
+        self.lbl = QLabel("Exporting…"); self.lbl.setStyleSheet("color:#c9ceda;")
+        self.bar = QProgressBar(); self.bar.setRange(0, 1000); self.bar.setFixedWidth(180); self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(8)
+        self.bar.setStyleSheet(f"QProgressBar {{ background:#2c2f38; border:none; border-radius:4px; }}"
+                               f"QProgressBar::chunk {{ background:{ACCENT}; border-radius:4px; }}")
+        self.btn = QToolButton(); self.btn.setIcon(make_icon("close")); self.btn.setAutoRaise(True)
+        self.btn.setToolTip("Cancel the export"); self.btn.clicked.connect(self.canceled.emit)
+        h.addWidget(self.lbl); h.addWidget(self.bar); h.addWidget(self.btn)
+
+    def setValue(self, v):
+        self.bar.setValue(int(v))
+
+    def setLabelText(self, t):
+        self.lbl.setText(t.replace("\n", "  ·  ", 1))
+
+    def close(self):
+        self.setParent(None); self.deleteLater()
+        return True
 
 
 # =========================================================================== main window
@@ -4942,7 +5326,39 @@ class MainWindow(QMainWindow):
             it.setToolTip(f"Add a “{name}” title at the playhead")
             self.text_styles.addItem(it)
         self.text_styles.itemClicked.connect(lambda it: self.add_text_preset(it.data(Qt.UserRole)))
-        tl_.addWidget(self.text_styles, 1)
+        self.text_templates = side_card_list()
+        for name in TEXT_TEMPLATES:
+            it = QListWidgetItem(template_icon(name), name); it.setData(Qt.UserRole, name)
+            it.setSizeHint(QSize(128, 94))
+            it.setToolTip(f"Add the “{name}” template at the playhead (animated titles you can edit)")
+            self.text_templates.addItem(it)
+        self.text_templates.itemClicked.connect(lambda it: self.add_text_template(it.data(Qt.UserRole)))
+        seg = QWidget(); sgl = QHBoxLayout(seg); sgl.setContentsMargins(0, 0, 0, 0); sgl.setSpacing(4)
+        text_stack = QStackedWidget(); text_stack.addWidget(self.text_styles); text_stack.addWidget(self.text_templates)
+        seg_group = QButtonGroup(self)
+        for k, lbl in enumerate(("Styles", "Templates")):
+            sb = QPushButton(lbl); sb.setCheckable(True); sb.setChecked(k == 0)
+            sb.setStyleSheet("QPushButton { min-height:24px; padding:3px 14px; border-radius:13px; background:#2a2d35;"
+                             " border:none; color:#c9ceda; }"
+                             f"QPushButton:checked {{ background:{ACCENT}; color:white; }}")
+            sb.clicked.connect(lambda _=False, k=k: text_stack.setCurrentIndex(k))
+            seg_group.addButton(sb); sgl.addWidget(sb)
+        sgl.addStretch(1)
+        self.text_seg = seg_group
+        tl_.addWidget(seg)
+        tl_.addWidget(text_stack, 1)
+        # Stickers
+        stick, stl = page_box()
+        stl.addWidget(hint("Click a sticker to add it at the playhead — it pops in. "
+                           "Drag it on the preview to move it, use the corners or the mouse wheel to resize."))
+        self.sticker_list = side_card_list(84, 84, 100, 112)
+        for name, _i, _c in STICKERS:
+            pm = QPixmap.fromImage(sticker_image(name)).scaled(168, 168, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            it = QListWidgetItem(QIcon(pm), name); it.setData(Qt.UserRole, name)
+            it.setToolTip(f"Add a “{name}” sticker at the playhead")
+            self.sticker_list.addItem(it)
+        self.sticker_list.itemClicked.connect(lambda it: self.add_sticker(it.data(Qt.UserRole)))
+        stl.addWidget(self.sticker_list, 1)
         # Captions
         caps, cl_ = page_box()
         cl_.addWidget(big_button("Auto captions", "cc", self.auto_captions, True))
@@ -4965,7 +5381,8 @@ class MainWindow(QMainWindow):
         self._filter_src = None
 
         pages = [("Media", "media", media_page), ("Audio", "music", audio), ("Text", "title", text),
-                 ("Captions", "cc", caps), ("Transitions", "transition", transitions_page), ("Filters", "filter", filt)]
+                 ("Stickers", "sticker", stick), ("Captions", "cc", caps), ("Transitions", "transition", transitions_page),
+                 ("Filters", "filter", filt)]
         for i, (label, icon, w) in enumerate(pages):
             b = QToolButton(); b.setText(label); b.setIcon(make_icon(icon)); b.setIconSize(QSize(22, 22))
             b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon); b.setCheckable(True); b.setAutoRaise(True)
@@ -5002,6 +5419,65 @@ class MainWindow(QMainWindow):
         self.reload_preview()
         self.statusBar().showMessage(f"“{name}” title added — type your words in the panel on the right, "
                                      "drag it on the preview to move it", 5000)
+
+    def _place_overlay(self, c, label="Text"):
+        """Put clip c (start already set) on a free video track, adding a track if every one is busy."""
+        ti = self._free_track("video", c.start, c.duration)
+        if ti is None:
+            names = {tr.name for tr in self.project.tracks}
+            n, name = 1, label
+            while name in names:
+                n += 1; name = f"{label} {n}"
+            self.project.tracks.append(E.Track(kind="video", name=name))
+            ti = len(self.project.tracks) - 1
+        lst = self.project.tracks[ti].clips
+        lst.append(c); lst.sort(key=lambda x: x.start)
+        return ti, lst.index(c)
+
+    def _sticker_clip(self, name, start, dur=3.0, scale=0.28, x=0.5, y=0.5, pop=True):
+        path = sticker_path(name)
+        im = sticker_image(name)
+        c = E.Clip(path=path, kind="image", src_duration=3600.0, has_audio=False, in_point=0.0, out_point=dur,
+                   src_w=im.width(), src_h=im.height())
+        c.start, c.pip_scale, c.pip_x, c.pip_y = start, scale, x, y
+        if pop:     # pop in, settle, and fade out at the end
+            c.keyframes = {"scale": [[0.0, round(scale * 0.2, 4)], [0.22, round(scale * 1.15, 4)], [0.38, scale]]}
+            c.fade_out = min(0.3, dur / 4)
+        return c
+
+    def add_sticker(self, name):
+        self.pause()
+        self.snapshot()
+        c = self._sticker_clip(name, self.t)
+        ref = self._place_overlay(c, "Stickers")
+        self.timeline.sel = ref
+        self._refresh_all()
+        self.timeline.ensure_row_visible(ref[0])
+        self.statusBar().showMessage(f"“{name}” sticker added — drag it on the preview to move it, "
+                                     "corners or mouse wheel to resize", 5000)
+
+    def add_text_template(self, name):
+        self.pause()
+        self.snapshot()
+        t0 = self.t
+        first = None
+        for it in TEXT_TEMPLATES[name]:
+            st = dict(it)
+            at, dur = st.pop("at", 0.0), st.pop("dur", 3.0)
+            if "sticker" in st:
+                c = self._sticker_clip(st["sticker"], t0 + at, dur, st.get("pip_scale", 0.28),
+                                       st.get("pip_x", 0.5), st.get("pip_y", 0.5))
+            else:
+                c = E.Clip.text_clip(st.pop("text"), dur)
+                c.start = t0 + at
+                for k, v in st.items():
+                    setattr(c, k, v)
+            ref = self._place_overlay(c)
+            first = first or ref
+        self.timeline.sel = first
+        self._refresh_all()
+        self.timeline.ensure_row_visible(first[0])
+        self.statusBar().showMessage(f"“{name}” template added — click each title to change its words", 5000)
 
     def _look_target(self):
         ref = self.timeline.sel
@@ -5064,7 +5540,7 @@ class MainWindow(QMainWindow):
                     pass
                 if pm.isNull():
                     continue
-                pm = pm.scaled(96, 56, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation).copy(0, 0, 96, 56)
+                pm = pm.scaled(192, 112, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation).copy(0, 0, 192, 112)
                 for i in range(self.filter_list.count()):
                     if self.filter_list.item(i).data(Qt.UserRole) == name:
                         self.filter_list.item(i).setIcon(QIcon(pm))
@@ -6654,6 +7130,11 @@ class MainWindow(QMainWindow):
         for i, st in active:
             decks[i % 2].apply_motion(proj.clips[i], t - st)
             self._apply_live(decks[i % 2], proj.clips[i])
+            f = E.fade_gain(proj.clips[i], t - st)          # clip fade in / out (to black)
+            if f < 1.0:
+                ct = decks[i % 2].container
+                ct.setOpacity(ct.opacity() * f)
+                decks[i % 2].audio.setVolume(decks[i % 2].audio.volume() * f)
         self.render_tracks(t, playing, exact)
         self.render_music(t, playing)
         if playing:
@@ -6917,6 +7398,9 @@ class MainWindow(QMainWindow):
                 self._apply_live(deck, c)
                 if c.kind == "text":
                     deck.text_frame(c, t - c.start)
+                f = E.fade_gain(c, t - c.start)
+                if f < 1.0:
+                    deck.container.setOpacity(deck.container.opacity() * f)
                 # higher tracks sit on top; within a track, later clips on top
                 deck.container.setZValue(10 + ti + ci * 0.001)
             deck.container.setVisible(show)
@@ -6924,6 +7408,8 @@ class MainWindow(QMainWindow):
             v = max(0.0, min(1.0, E.kf_value(c, "volume", t - c.start, c.volume))) if audible else 0.0
             if audible and tr.kind == "audio" and tr.duck:
                 v *= E.duck_gain(proj, t)
+            if audible:
+                v *= E.fade_gain(c, t - c.start)
             deck.audio.setVolume(v)
 
     def render_music(self, t, playing):
@@ -7200,6 +7686,10 @@ class MainWindow(QMainWindow):
         return True
 
     def closeEvent(self, e):
+        if getattr(self, "_bg_export", None) is not None:
+            if QMessageBox.question(self, APP_NAME, "An export is still running. Stop it and quit?") != QMessageBox.Yes:
+                e.ignore(); return
+            self._bg_export.canceled.emit()
         if self._confirm_discard():
             self.clear_autosave()
             for d in self.preview.decks:
@@ -7228,8 +7718,13 @@ class MainWindow(QMainWindow):
         dlg = ExportDialog(self.project, self, self.gpu_encoders)
         if dlg.exec() != QDialog.Accepted:
             return
+        if getattr(self, "_bg_export", None) is not None:
+            QMessageBox.information(self, APP_NAME, "An export is already running — wait for it to finish, "
+                                    "or cancel it in the status bar.")
+            return
         fmt, w, h, fps, quality = dlg.values()
         encoder = dlg.encoder()
+        opts = {"hevc": dlg.hevc(), "target_mb": dlg.target_mb(), "background": dlg.background()}
         if abs(dlg.loudness() - self.project.loudness) > 0.01:
             self.project.loudness = dlg.loudness(); self.dirty = True
         ext = E.FORMATS[fmt]["ext"]
@@ -7243,21 +7738,31 @@ class MainWindow(QMainWindow):
         self.settings.setValue("export_dir", os.path.dirname(out))
         proj = copy.deepcopy(self.project)
         proj.width, proj.height, proj.fps = w, h, fps
-        self.run_export(proj, out, fmt, quality, encoder)
+        if dlg.fill_blur():
+            proj.bg_fill = "blur"
+        self.run_export(proj, out, fmt, quality, encoder, **opts)
 
-    def run_export(self, proj, out, fmt, quality, encoder="", on_finished=None):
-        """Render with ffmpeg and a progress dialog. A failed GPU encode is retried on the CPU."""
+    def run_export(self, proj, out, fmt, quality, encoder="", on_finished=None, hevc=False, target_mb=0.0,
+                   background=False):
+        """Render with ffmpeg and a progress dialog (or a status-bar bar when `background`).
+        A failed GPU encode is retried on the CPU."""
         try:
-            args, workdir = E.build_export_command(proj, out, fmt, quality, encoder=encoder)
+            args, workdir = E.build_export_command(proj, out, fmt, quality, encoder=encoder, hevc=hevc,
+                                                   target_mb=target_mb)
         except Exception as ex:
             QMessageBox.critical(self, "Export failed", str(ex)); return
         log(f"export {fmt} {proj.width}x{proj.height} encoder={encoder or 'cpu'} -> {out}")
 
         total = max(proj.duration, 0.01)
-        prog = QProgressDialog("Rendering…", "Cancel", 0, 1000, self)
-        prog.setWindowTitle("Exporting")
-        prog.setWindowModality(Qt.WindowModal)
-        prog.setMinimumDuration(0)
+        if background:
+            prog = ExportProgress(self)
+            self.statusBar().addPermanentWidget(prog)
+            self._bg_export = prog
+        else:
+            prog = QProgressDialog("Rendering…", "Cancel", 0, 1000, self)
+            prog.setWindowTitle("Exporting")
+            prog.setWindowModality(Qt.WindowModal)
+            prog.setMinimumDuration(0)
         prog.setValue(0)
         proc = QProcess(self)
         proc.setWorkingDirectory(workdir)
@@ -7283,6 +7788,8 @@ class MainWindow(QMainWindow):
         def on_done(code, _status):
             prog.canceled.disconnect()   # closing a QProgressDialog emits canceled()
             prog.close()
+            if background:
+                self._bg_export = None
             if cancelled["v"]:
                 try: os.remove(out)
                 except OSError: pass
@@ -7312,7 +7819,8 @@ class MainWindow(QMainWindow):
             elif encoder:
                 log("GPU export failed, retrying on CPU:\n" + "".join(log_lines)[-2000:])
                 self.statusBar().showMessage("Graphics-card export failed — retrying on the CPU…", 5000)
-                self.run_export(proj, out, fmt, quality, "", on_finished)
+                self.run_export(proj, out, fmt, quality, "", on_finished, hevc=hevc, target_mb=target_mb,
+                                background=background)
             elif on_finished is not None:
                 log("export failed:\n" + "".join(log_lines)[-2000:])
                 on_finished(False, encoder)

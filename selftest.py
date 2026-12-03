@@ -479,6 +479,9 @@ def run_selftest(app, win, app_module) -> None:
         check(dlg.encoder() == "h264_nvenc", "Auto picks the graphics card")
         dlg.preset.setCurrentText("WhatsApp / small file")
         check(dlg.values()[1:3] == (1280, 720) and dlg.values()[4] == "Small file", "WhatsApp preset")
+        check(dlg.target_mb() == 16 and dlg.cards["WhatsApp / small file"].isChecked(),
+              "WhatsApp card is selected and keeps the file under 16 MB")
+        check(E.estimate_mb(P, "MP4 (H.264)", "Balanced") > 0, "export dialog estimates the file size")
         dlg.deleteLater()
         proj = copy.deepcopy(P)
         proj.width, proj.height, proj.fps = 640, 360, 25
@@ -738,6 +741,38 @@ def run_selftest(app, win, app_module) -> None:
             win.timeline.sel = (-1, 0); win._selection_changed()
             win.apply_look("Vintage")
             check(win.project.clips[0].filter == "Vintage", "filters panel applies a look to the selected clip")
+            # --- live preview: fades and every transition drawn in the player
+            fc = win.project.clips[0].copy(); fc.fade_in, fc.fade_out = 1.0, 1.0
+            check(abs(E.fade_gain(fc, 0.5) - 0.5) < 1e-6 and E.fade_gain(fc, fc.duration / 2) == 1.0
+                  and E.fade_gain(fc, fc.duration - 0.25) < 0.3, "clip fades show in the preview")
+            d0, d1 = win.preview.decks
+            win.preview.apply_transition("dissolve", 0.5, d0, d1)
+            ok_d = d1.fx.isEnabled() and d1.fx.mode == "mask"
+            win.preview.apply_transition("pixelize", 0.5, d0, d1)
+            ok_p = d0.fx.mode == "pixel" and d0.fx.k > 10
+            win.preview.apply_transition("radial", 0.25, d0, d1)
+            ok_r = not d1.fx.isEnabled() and d1.container.path().boundingRect().width() > 0
+            check(ok_d and ok_p and ok_r, "dissolve, pixelize and radial play live in the preview")
+            win.render(win.t, False, exact=True)
+            # --- stickers and text templates
+            n_tr = sum(len(tr.clips) for tr in win.project.tracks)
+            win.add_sticker("Heart")
+            sc = win.timeline.clip_of(win.timeline.sel)
+            check(sc is not None and sc.kind == "image" and os.path.isfile(sc.path) and E.has_kf(sc, "scale"),
+                  "sticker is added as a popping picture overlay")
+            win.add_text_template("Countdown")
+            n_tr2 = sum(len(tr.clips) for tr in win.project.tracks)
+            check(n_tr2 == n_tr + 5, f"countdown template adds its four titles ({n_tr2 - n_tr - 1})")
+            sp = copy.deepcopy(win.project); sp.width, sp.height, sp.fps = 640, 360, 25
+            sp.clips = sp.clips[:1]
+            for tr in sp.tracks:
+                tr.clips = [c_ for c_ in tr.clips if c_.start < sp.duration]
+            so = os.path.join(work, "stickers_small.mp4")
+            sargs, swd = E.build_export_command(sp, so, "MP4 (H.264)", "Balanced", target_mb=0.5,
+                                                hevc=E.has_encoder("libx265"))
+            E.run_quiet(sargs, cwd=swd, timeout=240)
+            sz = os.path.getsize(so) / 1e6 if os.path.isfile(so) else 0
+            check(0 < sz < 0.55, f"stickers export, and a size limit keeps the file small ({sz:.2f} MB)")
             # --- look & feel: bundled icons/font, transition cards, clip-settings sections
             ic = make_icon("split")
             check(not ic.isNull() and os.path.isfile(os.path.join(ASSETS, "icons", "scissors.svg")),

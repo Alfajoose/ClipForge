@@ -148,6 +148,18 @@ def shift_keyframes(c, dt: float):
         c.keyframes = {p: [[t + dt, v] for t, v in keys] for p, keys in c.keyframes.items()}
 
 
+def fade_gain(c, local: float) -> float:
+    """0..1 level of a clip's fade in / fade out at `local` seconds into it (same as the export)."""
+    dur = max(0.01, c.duration)
+    g = 1.0
+    if c.fade_in > 0:
+        g = min(g, max(0.0, local / min(c.fade_in, dur)))
+    if c.fade_out > 0:
+        fo = min(c.fade_out, dur)
+        g = min(g, max(0.0, (dur - local) / fo))
+    return max(0.0, min(1.0, g))
+
+
 def needs_grade(c) -> bool:
     """Does this clip have colour work the live preview can't show (shown on pause instead)?"""
     return (c.kind in ("video", "image") and
@@ -326,6 +338,63 @@ GPU_ENCODERS = {
     "AMD (AMF)": "h264_amf",
     "Intel (Quick Sync)": "h264_qsv",
 }
+
+
+AUDIO_KBPS_SMALL = 128
+
+
+_ENCODERS_CACHE = None
+
+
+def has_encoder(name: str) -> bool:
+    """Is this encoder in the bundled ffmpeg?"""
+    global _ENCODERS_CACHE
+    if not name:
+        return False
+    if _ENCODERS_CACHE is None:
+        try:
+            _ENCODERS_CACHE = run_quiet([find_ffmpeg(), "-hide_banner", "-encoders"], timeout=20).stdout.decode("utf-8", "replace")
+        except Exception:
+            _ENCODERS_CACHE = ""
+    return re.search(r"\s" + re.escape(name) + r"\s", _ENCODERS_CACHE) is not None
+
+
+def video_kbps_for_size(target_mb: float, seconds: float) -> int:
+    """Video bitrate (kbit/s) that keeps a `seconds`-long file under `target_mb` megabytes."""
+    if target_mb <= 0 or seconds <= 0:
+        return 0
+    budget = target_mb * 8 * 1000 * 0.93 / seconds        # kbit/s for everything, 7% kept for the container
+    return max(120, int(budget - AUDIO_KBPS_SMALL))
+
+
+def estimate_mb(project, fmt: str, quality: str, target_mb: float = 0.0, hevc: bool = False) -> float:
+    """Rough file size of an export, in MB."""
+    t = max(0.01, project.duration)
+    if fmt == "MP3 (audio)":
+        return 256 * t / 8 / 1000
+    if target_mb > 0:
+        return target_mb * 0.95
+    px = project.width * project.height * max(1, project.fps)
+    bpp = {"High": 0.11, "Balanced": 0.06, "Small file": 0.03}.get(quality, 0.06)   # bits per pixel per frame
+    if fmt == "GIF":
+        return min(640, project.width) ** 2 * 0.5625 * 15 * 0.4 * t / 8 / 1e6
+    v = px * bpp * (0.6 if hevc else 1.0) * t / 8 / 1e6
+    return v + 192 * t / 8 / 1000
+
+
+def _bitrate_mode(va: list, kbps: int) -> list:
+    """Turn GPU encoder arguments from constant quality into a bitrate that hits a file size."""
+    out, skip = [], 0
+    drop = {"-cq", "-qp_i", "-qp_p", "-global_quality", "-rc", "-b:v"}
+    for i, x in enumerate(va):
+        if skip:
+            skip -= 1; continue
+        if x in drop:
+            skip = 1; continue
+        out.append(x)
+    enc = out[out.index("-c:v") + 1] if "-c:v" in out else ""
+    rc = ["-rc", "vbr"] if "nvenc" in enc else (["-rc", "vbr_peak"] if "amf" in enc else [])
+    return out + rc + ["-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.2)}k", "-bufsize", f"{kbps * 2}k"]
 
 
 def gpu_args(encoder: str, crf: int) -> list:
@@ -794,12 +863,14 @@ def _hex_to_ff(color: str) -> str:
     return "0x" + c if re.fullmatch(r"[0-9a-fA-F]{6}", c) else "white"
 
 
-def _add_input(args: list, c: Clip, fps: int, W: int = 1920, H: int = 1080):
+def _add_input(args: list, c: Clip, fps: int, W: int = 1920, H: int = 1080, hwdec: bool = False):
     if c.kind == "text":
         args += ["-f", "lavfi", "-t", f"{c.duration:.4f}", "-i", f"color=c=black@0.0:s={W}x{H}:r={fps},format=rgba"]
     elif c.kind == "image":
         args += ["-loop", "1", "-framerate", str(fps), "-t", f"{c.duration:.4f}", "-i", os.path.abspath(c.path)]
     else:
+        if hwdec and c.kind == "video":       # decode on the graphics card too (falls back by itself)
+            args += ["-hwaccel", "auto"]
         args += ["-ss", f"{c.in_point:.4f}", "-t", f"{c.out_point - c.in_point:.4f}", "-i", os.path.abspath(c.path)]
 
 
@@ -1039,7 +1110,7 @@ def listen_command(c, src_t: float, out: str, seconds: float = 8.0) -> list:
 
 def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)",
                          quality: str = "Balanced", workdir: str | None = None,
-                         encoder: str = "") -> tuple[list[str], str]:
+                         encoder: str = "", hevc: bool = False, target_mb: float = 0.0) -> tuple[list[str], str]:
     """Build the ffmpeg argument list. Returns (args, workdir).
 
     Font and caption text files are copied into `workdir` and ffmpeg runs there,
@@ -1072,7 +1143,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     if project.clips:
         vlabels, alabels = [], []
         for i, c in enumerate(project.clips):
-            _add_input(args, c, FPS, W, H)
+            _add_input(args, c, FPS, W, H, hwdec=bool(encoder))
             filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=False,
                                         bg=project.bg_fill) + f"[v{i}]")
             ach = _audio_chain(k, c)
@@ -1141,7 +1212,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
                 continue
             if tr.kind == "audio" and (tr.muted or c.still):
                 continue
-            _add_input(args, c, FPS, W, H)
+            _add_input(args, c, FPS, W, H, hwdec=bool(encoder))
             tag = f"t{ti}c{ci}"
             if tr.kind == "video" and c.kind in ("video", "image", "text"):
                 filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=True) + f"[{tag}v]")
@@ -1206,18 +1277,33 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
         args += ["-map", final_a]
 
     crf = QUALITY.get(quality, 23)
+    h26x = "libx264" in (spec["v"] or [])
+    vkbps = video_kbps_for_size(target_mb, total) if target_mb > 0 and not audio_only and not is_gif else 0
     if not audio_only and not is_gif:
-        if encoder and "libx264" in spec["v"]:
-            args += gpu_args(encoder, crf)
-        elif "libx264" in spec["v"]:
-            args += spec["v"]
-            args += ["-preset", SPEED_PRESETS.get(quality, "medium"), "-crf", str(crf), "-pix_fmt", "yuv420p"]
+        if encoder and h26x:
+            va = gpu_args(encoder, crf)
+            if hevc:
+                va = [x.replace("h264_", "hevc_") for x in va] + ["-tag:v", "hvc1"]
+            if vkbps:
+                va = _bitrate_mode(va, vkbps)
+            args += va
+        elif h26x:
+            args += ["-c:v", "libx265", "-tag:v", "hvc1", "-x265-params", "log-level=error"] if hevc else spec["v"]
+            args += ["-preset", SPEED_PRESETS.get(quality, "medium")]
+            if vkbps:
+                args += ["-b:v", f"{vkbps}k", "-maxrate", f"{int(vkbps * 1.2)}k", "-bufsize", f"{vkbps * 2}k"]
+            else:
+                args += ["-crf", str(crf + 4 if hevc else crf)]
+            args += ["-pix_fmt", "yuv420p"]
         else:
             args += spec["v"]
-            args += ["-crf", str(crf + 8), "-pix_fmt", "yuv420p"]
+            args += (["-b:v", f"{vkbps}k"] if vkbps else ["-crf", str(crf + 8)]) + ["-pix_fmt", "yuv420p"]
         args += ["-r", str(FPS)]
     if spec["a"] is not None:
-        args += spec["a"] + ["-ar", "48000"]
+        a = list(spec["a"])
+        if vkbps and "-b:a" in a:
+            a[a.index("-b:a") + 1] = f"{AUDIO_KBPS_SMALL}k"
+        args += a + ["-ar", "48000"]
     args += spec["extra"]
     args += ["-t", f"{total:.4f}", "-progress", "pipe:1", "-nostats", os.path.abspath(output)]
     return args, workdir

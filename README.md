@@ -11,7 +11,7 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Transitions** between clips: crossfade, dissolve, fade to black/white, wipes, slides,
   circle open/close, zoom, pixelize, radial. Drag one from the *Transitions* tab onto a join,
   click the marker on a join in the timeline, or press **T** for a crossfade at the playhead.
-  Each transition is a picture card; hover one to watch it play
+  Each transition is a picture card; hover one to watch it play. Every transition, and clip fades, play live in the preview
 - **Clip settings panel**: sections with an on/off tick, ↺ reset and ◇ keyframe-all buttons; sliders with
   exact number boxes next to them
 - **Scrubbing**: seek bar under the preview, drag the red playhead or the ruler
@@ -19,7 +19,7 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Background music** track with volume control and automatic fade-out
 - **Canvas presets**: 1080p, 720p, 4K, vertical 9:16 (TikTok/Reels/Shorts), square, 4:5
 - **Layout**: category tabs at the top left — **Media**, **Audio** (music, voice-over, ducking), **Text** (add a title
-  or pick a ready-made style), **Captions** (auto captions, silence removal, .srt), **Transitions** and **Filters**
+  or pick a ready-made style or template), **Stickers**, **Captions** (auto captions, silence removal, .srt), **Transitions** and **Filters**
   (click a look, previewed on your own clip). The **Player** sits in the middle, clip settings in tabs on the right,
   and **Export** with the auto-save time at the top right
 - **Tool row** above the timeline, all icons (hover for the name and shortcut): Select, Split tool, undo / redo,
@@ -60,8 +60,17 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Auto-ducking**: the ♪↓ button lowers the music while voice-overs play (Light / Medium / Strong).
   Mark an audio track as music with its ↓♪ header button so it ducks too
 - **Green screen**: on overlay clips, remove a green or blue background (or pick any colour), with similarity and smoothness
-- **Export presets**: YouTube 1080p / 4K, TikTok / Reels / Shorts, Instagram post and square, WhatsApp small file, GIF, MP3
-- **Graphics-card export** (NVIDIA NVENC, AMD AMF, Intel Quick Sync) is detected automatically and is several times faster;
+- **Text templates**: intro title, lower third, 3-2-1 countdown, chapter, quote, breaking news, subscribe, the end —
+  several animated titles placed at once, each one editable
+- **Stickers**: hearts, stars, likes, fire, arrows, a highlight circle, *Subscribe*, *NEW!*, *Wow!* and more; they pop in
+  and fade out, and can be moved and resized on the preview like any overlay
+- **Export presets** as one-click cards: YouTube 1080p / 4K, TikTok / Reels / Shorts, Instagram post and square,
+  WhatsApp, GIF, MP3. The dialog shows the expected file size and can fill empty bars with a blurred copy
+- **Size limit**: keep the file under 16 MB (WhatsApp), 10 MB (Discord), 25 MB (email) or any size you type
+- **H.265 (HEVC)** option for files about half the size
+- **Background export**: keep editing while it renders, with progress and cancel in the status bar
+- **Graphics-card export** (NVIDIA NVENC, AMD AMF, Intel Quick Sync) is detected automatically and is several times faster
+  (it also decodes the source videos on the graphics card);
   if it fails, ClipForge retries on the CPU by itself
 - **Auto captions** (CC button, Ctrl+Shift+C): ClipForge listens to the speech and writes timed captions on a
   *Captions* track, in 4 styles (Classic, Bold yellow, Boxed, Word-by-word TikTok style), 20+ languages.
