@@ -242,6 +242,9 @@ class PropertiesPanel(QWidget):
         g = Section("Transition to next clip"); f = g.form
         self.trans = QComboBox(); self.trans.addItems(E.TRANSITIONS.keys()); f.addRow("Type", self.trans)
         self.trans_d = dspin(0.1, 10, 0.25, 2, " s"); f.addRow("Length", self.trans_d)
+        self.trans_max = QLabel(); self.trans_max.setObjectName("hint"); self.trans_max.setWordWrap(True)
+        f.addRow("", self.trans_max)
+        self._join = None
         lay.addWidget(g)
         self.trans_box = g
 
@@ -607,7 +610,9 @@ class PropertiesPanel(QWidget):
         self.pip_box.setVisible(where in ("overlay", "text"))
         self.pip_form.setRowVisible(self._pip_s_row, not is_text)
         self.pip_form.setRowVisible(self.pip_presets, not is_text)
-        self.trans_box.setVisible(where == "main")
+        jf = getattr(self.window(), "current_join", None)
+        self._join = jf() if jf else None
+        self.trans_box.setVisible(self._join is not None)
         self.color_box.setVisible(where not in ("audio", "text"))
         self.zoom_box.setVisible(where == "main")
         self.look_box.setVisible(where in ("main", "overlay"))
@@ -674,7 +679,13 @@ class PropertiesPanel(QWidget):
         self.rot.setCurrentIndex((clip.rotation // 90) % 4)
         self.flip.setChecked(clip.flip_h)
         self.trans.setCurrentText(E.TRANSITION_LABEL.get(clip.transition, "None (cut)"))
-        self.trans_d.setValue(clip.transition_duration)
+        if self._join is not None:
+            # the length can't be more than half of the shorter clip: say so instead of quietly capping it
+            mx = max(0.1, round(self._join[1] - 0.005, 2))
+            self.trans_d.setMaximum(mx)
+            self.trans_max.setText(f"Up to {mx:.2f} s here (half of the shorter clip). "
+                                   "Drag the ends of the transition on the timeline to change it.")
+        self.trans_d.setValue(min(clip.transition_duration, self.trans_d.maximum()))
         self.start_s.setValue(clip.start)
         self.pip_x.setValue(clip.pip_x * 100); self.pip_y.setValue(clip.pip_y * 100)
         self.pip_s.setValue(clip.pip_scale * 100); self.opac.setValue(clip.opacity * 100)
@@ -1022,11 +1033,18 @@ class PropertiesPanel(QWidget):
         c.grayscale = self.gray.isChecked()
         c.rotation = self.rot.currentIndex() * 90
         c.flip_h = self.flip.isChecked()
+        kind = E.TRANSITIONS.get(self.trans.currentText(), "none")
         if self.where == "main":
-            c.transition = E.TRANSITIONS.get(self.trans.currentText(), "none")
+            c.transition = kind
             c.transition_duration = self.trans_d.value()
         else:
             c.start = self.start_s.value()
+            j = self._join
+            if j is not None and j[0][0] >= 0 and (kind != "none" or c.transition not in ("", "none")):
+                pr = self.window().project
+                ti, i = j[0]
+                if i + 1 < len(pr.tracks[ti].clips) and pr.tracks[ti].clips[i] is c:
+                    pr.set_track_transition(ti, i, kind, self.trans_d.value())
         if self.where in ("overlay", "text"):
             if self.pip_x not in keyed: c.pip_x = self.pip_x.value() / 100
             if self.pip_y not in keyed: c.pip_y = self.pip_y.value() / 100

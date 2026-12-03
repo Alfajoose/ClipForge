@@ -7,23 +7,23 @@ import ui_base as B
 
 
 class _TransitionFx(QGraphicsEffect):
-    """Pixelize or dissolve-mask one preview layer while a transition plays (no-op otherwise)."""
+    """Pixelize, dissolve-mask or tint one preview layer while a transition plays (no-op otherwise)."""
 
     def __init__(self):
         super().__init__()
-        self.mode, self.k, self.mask = "", 1, None
+        self.mode, self.k, self.mask, self.tint = "", 1, None, None
 
-    def set(self, mode="", k=1, mask=None):
-        changed = (mode, k) != (self.mode, self.k) or mask is not self.mask
-        self.mode, self.k, self.mask = mode, k, mask
-        on = bool(mode) and not (mode == "pixel" and k <= 1)
+    def set(self, mode="", k=1, mask=None, tint=None):
+        changed = (mode, k, tint) != (self.mode, self.k, self.tint) or mask is not self.mask
+        self.mode, self.k, self.mask, self.tint = mode, k, mask, tint
+        on = bool(mode) and not (mode == "pixel" and k <= 1) and not (mode == "tint" and not tint)
         if self.isEnabled() != on:
             self.setEnabled(on)        # off = the layer draws directly, no extra cost
         elif changed and on:
             self.update()
 
     def draw(self, p):
-        if not self.mode or (self.mode == "pixel" and self.k <= 1):
+        if not self.mode or (self.mode == "pixel" and self.k <= 1) or (self.mode == "tint" and not self.tint):
             self.drawSource(p)
             return
         pm = self.sourcePixmap(Qt.DeviceCoordinates)
@@ -39,6 +39,12 @@ class _TransitionFx(QGraphicsEffect):
             q = QPainter(pm)
             q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
             q.drawImage(pm.rect(), self.mask)
+            q.end()
+        elif self.mode == "tint":         # wash the layer (only where it has pixels) toward a colour
+            pm = QPixmap(pm)
+            q = QPainter(pm)
+            q.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+            q.fillRect(pm.rect(), QColor(*self.tint))
             q.end()
         p.save(); p.setWorldTransform(QTransform()); p.drawPixmap(off, pm); p.restore()
 
@@ -717,3 +723,67 @@ class Preview(QGraphicsView):
             in_deck.fx.set("mask", mask=dissolve_mask(p))
         else:  # fade
             c.setOpacity(p)
+
+    def apply_layer_transition(self, kind: str, p: float, out_deck: Deck, in_deck: Deck):
+        """Transition between two clips on an overlay track, mirroring the export: each clip is a
+        transparent full-frame layer, so wipes and shapes are measured on the whole frame, not the clip.
+        Call after both decks were positioned (apply_pip); this only adds to that."""
+        W, H = self.W, self.H
+        p = max(0.0, min(1.0, p))
+        oc, ic = out_deck.container, in_deck.container
+        ic.setZValue(max(ic.zValue(), oc.zValue() + 0.0001))
+
+        def clip_to(deck, shape, keep_inside):
+            ct = deck.container
+            local = QPainterPath(); local.addRect(0, 0, W, H)
+            m = ct.mapFromScene(shape)
+            ct.setPath(local.intersected(m) if keep_inside else local.subtracted(m))
+
+        R = (W ** 2 + H ** 2) ** 0.5 / 2
+        ctr = QPointF(W / 2, H / 2)
+        shape = None
+        if kind in ("wipeleft", "wiperight", "wipeup", "wipedown"):
+            r = {"wipeleft": QRectF(W * (1 - p), 0, W * p, H), "wiperight": QRectF(0, 0, W * p, H),
+                 "wipeup": QRectF(0, H * (1 - p), W, H * p), "wipedown": QRectF(0, 0, W, H * p)}[kind]
+            shape = QPainterPath(); shape.addRect(r)
+        elif kind == "circleopen":
+            shape = QPainterPath(); shape.addEllipse(ctr, R * p, R * p)
+        elif kind == "circleclose":
+            full = QPainterPath(); full.addRect(-W, -H, 3 * W, 3 * H)
+            hole = QPainterPath(); hole.addEllipse(ctr, R * (1 - p), R * (1 - p))
+            shape = full.subtracted(hole)
+        elif kind == "radial":
+            RR = W + H
+            shape = QPainterPath(); shape.moveTo(ctr)
+            shape.arcTo(QRectF(ctr.x() - RR, ctr.y() - RR, 2 * RR, 2 * RR), 90, -360 * p)
+            shape.closeSubpath()
+        if shape is not None:               # the new clip shows inside the shape, the old one outside
+            clip_to(in_deck, shape, True)
+            clip_to(out_deck, shape, False)
+            return
+        fade_out = min(1.0, 2 * (1 - p))    # the old clip lets go during the second half
+        if kind in ("slideleft", "slideright", "slideup", "slidedown"):
+            dx, dy = {"slideleft": (-W, 0), "slideright": (W, 0), "slideup": (0, -H), "slidedown": (0, H)}[kind]
+            oc.setPos(oc.pos() + QPointF(dx * p, dy * p))
+            ic.setPos(ic.pos() + QPointF(-dx * (1 - p), -dy * (1 - p)))
+        elif kind in ("fadeblack", "fadewhite"):
+            col = (0, 0, 0) if kind == "fadeblack" else (255, 255, 255)
+            a = int(255 * (p * 2 if p < 0.5 else (1 - p) * 2))
+            if p < 0.5:
+                out_deck.fx.set("tint", tint=col + (a,)); in_deck.container.setVisible(False)
+            else:
+                in_deck.fx.set("tint", tint=col + (a,)); out_deck.container.setVisible(False)
+        elif kind == "zoomin":
+            oc.setScale(oc.scale() * (1 + p))
+            ic.setOpacity(ic.opacity() * p); oc.setOpacity(oc.opacity() * fade_out)
+        elif kind == "pixelize":
+            k = 1 + int(round(48 * (1 - abs(2 * p - 1))))
+            out_deck.fx.set("pixel", k); in_deck.fx.set("pixel", k)
+            ic.setOpacity(ic.opacity() * min(1.0, max(0.0, (p - 0.35) / 0.3)))
+            oc.setOpacity(oc.opacity() * fade_out)
+        elif kind == "dissolve":
+            in_deck.fx.set("mask", mask=dissolve_mask(p))
+            oc.setOpacity(oc.opacity() * fade_out)
+        else:  # fade
+            ic.setOpacity(ic.opacity() * p)
+            oc.setOpacity(oc.opacity() * fade_out)

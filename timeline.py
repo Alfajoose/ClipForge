@@ -19,6 +19,7 @@ class Timeline(QWidget):
     aboutToEdit = Signal()     # take undo snapshot
     filesDropped = Signal(list, int, float)   # paths, track (-1 main, -2 music, -3 new track), index/time
     transitionRequested = Signal(int, str)    # cut index, xfade name ("" = open menu)
+    trackTransitionRequested = Signal(int, int, str)   # track, clip index, xfade name ("" = open menu)
     addTrackRequested = Signal()
     trackAction = Signal(int, str)            # track index, "hide" | "mute" | "delete" | "rename"
     bladeRequested = Signal(int, int, float)  # track, clip index, timeline time (blade tool click)
@@ -355,32 +356,82 @@ class Timeline(QWidget):
                 return i
         return len(self.project.clips)
 
-    def cut_rects(self):
-        """[(i, rect)] for the join between main-track clip i and i+1 — where transitions go."""
+    def join_length(self, key):
+        ti, i = key
+        return self.project.transition_length(i) if ti < 0 else self.project.track_transition_length(ti, i)
+
+    def join_clip(self, key):
+        """The clip whose `transition` the join after it uses."""
+        ti, i = key
+        return self.project.clips[i] if ti < 0 else self.project.tracks[ti].clips[i]
+
+    def join_max(self, key):
+        ti, i = key
+        return self.project.max_transition(i) if ti < 0 else self.project.max_track_transition(ti, i)
+
+    def _join_spans(self):
+        """[(key, start_time, length)] of every join where a transition can go: (-1, i) on the main
+        track, (ti, i) between clip i and i+1 of video track ti."""
         out = []
         st = self.project.starts()
-        r = self.row_for(-1)
         for i in range(len(self.project.clips) - 1):
-            d = self.project.transition_length(i)
+            out.append(((-1, i), st[i + 1], self.project.transition_length(i)))
+        for ti, tr in enumerate(self.project.tracks):
+            for i in self.project.track_joins(ti):
+                d = self.project.track_transition_length(ti, i)
+                a, b = tr.clips[i], tr.clips[i + 1]
+                t0 = b.start if d > 0 else (min(b.start, a.start + a.duration) + max(b.start, a.start + a.duration)) / 2
+                out.append(((ti, i), t0, d))
+        return out
+
+    def cut_rects(self):
+        """[(key, rect)] for each join — the tag where transitions go (spans the transition when set)."""
+        out = []
+        rows = {}
+        for key, t0, d in self._join_spans():
+            r = rows.get(key[0]) or rows.setdefault(key[0], self.row_for(key[0]))
             if d > 0:
-                x0, x1 = self.x_of(st[i + 1]), self.x_of(st[i + 1] + d)
+                x0, x1 = self.x_of(t0), self.x_of(t0 + d)
             else:
-                xc = self.x_of(st[i + 1]); x0, x1 = xc - 9, xc + 9
+                xc = self.x_of(t0); x0, x1 = xc - 9, xc + 9
             if x1 - x0 < 18:
                 xc = (x0 + x1) / 2; x0, x1 = xc - 9, xc + 9
             hh = 24      # centred on the join, over the middle of the clips
-            out.append((i, QRectF(x0, r["y"] + (r["h"] - hh) / 2 + 6, x1 - x0, hh)))
+            out.append((key, QRectF(x0, r["y"] + (r["h"] - hh) / 2 + 6, x1 - x0, hh)))
         return out
 
     def cut_at(self, x, y=None):
-        best, bd = -1, 1e9
-        for i, r in self.cut_rects():
-            if y is not None and not r.adjusted(-4, -60, 4, 4).contains(x, y):
+        """The join nearest x on the row under y (the main track when y is not over a video track)."""
+        row = self.row_at(y) if y is not None else None
+        ti = row["ti"] if row and row["kind"] == "video" else -1
+        best, bd = None, 1e9
+        for key, r in self.cut_rects():
+            if key[0] != ti:
                 continue
             dd = abs(r.center().x() - x)
+            if ti >= 0 and dd > 160:
+                continue
             if dd < bd:
-                best, bd = i, dd
+                best, bd = key, dd
         return best
+
+    def join_edge_at(self, pos):
+        """(key, side) when pos is on the left/right end of a transition tag (drag to change its length)."""
+        for key, r in self.cut_rects():
+            if self.join_length(key) <= 0 or r.width() < 26:
+                continue
+            if r.top() - 3 <= pos.y() <= r.bottom() + 3:
+                if abs(pos.x() - r.left()) <= 5:
+                    return key, -1
+                if abs(pos.x() - r.right()) <= 5:
+                    return key, 1
+        return None
+
+    def emit_transition(self, key, kind):
+        if key[0] < 0:
+            self.transitionRequested.emit(key[1], kind)
+        else:
+            self.trackTransitionRequested.emit(key[0], key[1], kind)
 
     def header_buttons(self, row):
         """Clickable buttons in a track header: [(action, rect, label, active)]."""
@@ -719,6 +770,15 @@ class Timeline(QWidget):
                     x0 = self.x_of(st_[i] + d0 / 2) if d0 > 0 else rect.left()
                     x1 = self.x_of(st_[i + 1] + d1 / 2) if d1 > 0 else rect.right()
                     vis = QRectF(x0, rect.top(), max(2.0, x1 - x0), rect.height())
+            elif ref[0] >= 0 and self.project.tracks[ref[0]].kind == "video":
+                ti, i = ref
+                cl = self.project.tracks[ti].clips
+                d0 = self.project.track_transition_length(ti, i - 1) if i > 0 else 0.0
+                d1 = self.project.track_transition_length(ti, i) if i < len(cl) - 1 else 0.0
+                if d0 > 0 or d1 > 0:
+                    x0 = self.x_of(c.start + d0 / 2) if d0 > 0 else rect.left()
+                    x1 = self.x_of(cl[i + 1].start + d1 / 2) if d1 > 0 else rect.right()
+                    vis = QRectF(x0, rect.top(), max(2.0, x1 - x0), rect.height())
             self._paint_clip(p, c, rect, ref == self.sel or ref in self.multi, W, vis=vis)
             tr = self.project.tracks[ref[0]] if ref[0] >= 0 else None
             if tr is not None and (tr.hidden or tr.muted and tr.kind == "audio"):
@@ -726,12 +786,12 @@ class Timeline(QWidget):
 
         # transition markers on the main track
         fm = QFontMetrics(QFont(B.UI_FONT, 9, QFont.Bold))
-        mr_ = self.row_for(-1)
-        for i in range(n_ - 1):
-            d = self.project.transition_length(i)
+        rows_ = {}
+        for key, t0, d in self._join_spans():
             if d <= 0:
                 continue
-            zx0, zx1 = self.x_of(st_[i + 1]), self.x_of(st_[i + 1] + d)
+            mr_ = rows_.get(key[0]) or rows_.setdefault(key[0], self.row_for(key[0]))
+            zx0, zx1 = self.x_of(t0), self.x_of(t0 + d)
             zone = QRectF(zx0, mr_["y"] + 2, max(2.0, zx1 - zx0), mr_["h"] - 4)
             p.fillRect(zone, QColor(255, 176, 32, 46))
             p.setPen(QPen(QColor(255, 176, 32, 150), 1.2))
@@ -742,23 +802,36 @@ class Timeline(QWidget):
             p.setPen(QPen(QColor(255, 176, 32, 170), 1))
             p.drawLine(QPointF(zone.left(), zone.top()), QPointF(zone.left(), zone.bottom()))
             p.drawLine(QPointF(zone.right(), zone.top()), QPointF(zone.right(), zone.bottom()))
-        for i, r in self.cut_rects():
-            c = self.project.clips[i]
-            has = self.project.transition_length(i) > 0
+        for key, r in self.cut_rects():
+            c = self.join_clip(key)
+            dlen = self.join_length(key)
+            has = dlen > 0
             path = QPainterPath(); path.addRoundedRect(r, 2, 2)
-            hl = self._hover_cut == i
+            hl = self._hover_cut == key
             p.fillPath(path, QColor("#ffb020") if has else QColor(24, 21, 19, 200 if hl else 140))
             p.setPen(QPen(QColor("#ffd27a") if (has or hl) else QColor(125, 118, 106), 1.5))
             p.drawPath(path)
             p.setPen(QColor(21, 19, 17) if has else QColor(210, 207, 200))
             p.setFont(QFont(B.UI_FONT, 9, QFont.Bold))
             ic = make_icon("transition", "#1e1b19" if has else ("#ffffff" if hl else "#d2cfc8")).pixmap(16, 16)
-            if has and r.width() > 70:
-                label = fm.elidedText(E.TRANSITION_LABEL.get(c.transition, c.transition), Qt.ElideRight,
-                                      int(r.width() - 30))
+            secs = f"{dlen:.1f}s" if dlen < 9.95 else f"{dlen:.0f}s"
+            if has and r.width() > 44:
+                name = E.TRANSITION_LABEL.get(c.transition, c.transition)
+                full = f"{name} · {secs}"
+                label = full if fm.horizontalAdvance(full) <= r.width() - 30 else (
+                    secs if fm.horizontalAdvance(name) > r.width() - 30 else name)
+                if fm.horizontalAdvance(label) > r.width() - 30:
+                    label = secs
                 tw = fm.horizontalAdvance(label); x = r.center().x() - (tw + 20) / 2
-                p.drawPixmap(QPointF(x, r.center().y() - 8), ic)
-                p.drawText(QRectF(x + 20, r.y(), tw + 2, r.height()), Qt.AlignVCenter | Qt.AlignLeft, label)
+                if tw + 20 > r.width() - 4:         # only the length fits: drop the icon
+                    p.drawText(r, Qt.AlignCenter, label)
+                else:
+                    p.drawPixmap(QPointF(x, r.center().y() - 8), ic)
+                    p.drawText(QRectF(x + 20, r.y(), tw + 2, r.height()), Qt.AlignVCenter | Qt.AlignLeft, label)
+                if hl or (self._drag and self._drag.get("mode") == "tlen" and self._drag["key"] == key):
+                    p.setPen(QPen(QColor("#fff1dc"), 2))          # grab handles on both ends
+                    for xx in (r.left() + 2, r.right() - 2):
+                        p.drawLine(QPointF(xx, r.top() + 5), QPointF(xx, r.bottom() - 5))
             else:
                 p.drawPixmap(QPointF(r.center().x() - 8, r.center().y() - 8), ic)
 
@@ -825,7 +898,7 @@ class Timeline(QWidget):
         if self._snap_x is not None and d and d["mode"] in ("move", "trim", "group"):
             p.setPen(QPen(QColor("#7fe3ff"), 1.5, Qt.DashLine))
             p.drawLine(QPointF(self._snap_x, self.RULER_H), QPointF(self._snap_x, HB))
-        if self._drop_cut is not None and self._drop_cut >= 0:
+        if self._drop_cut is not None:
             for i, r in self.cut_rects():
                 if i == self._drop_cut:
                     p.setPen(QPen(QColor("#ffd84f"), 3)); p.setBrush(Qt.NoBrush)
@@ -1018,10 +1091,17 @@ class Timeline(QWidget):
                 self.seekRequested.emit(self.t_of(pos.x()))
             return
         if e.button() == Qt.LeftButton:
-            for i, r in self.cut_rects():
+            je = self.join_edge_at(pos)
+            if je is not None:              # drag an end of the transition to change its length
+                self.aboutToEdit.emit()
+                key, side = je
+                self._drag = {"mode": "tlen", "key": key, "side": side, "x0": pos.x(),
+                              "d0": self.join_length(key), "moved": False}
+                return
+            for key, r in self.cut_rects():
                 if r.contains(pos):
                     self._drag = None
-                    self.transitionRequested.emit(i, "")
+                    self.emit_transition(key, "")
                     return
             edge = self._hit_edge(pos)
             if edge:
@@ -1175,15 +1255,35 @@ class Timeline(QWidget):
             self.edited.emit()
             self.update()
             return
+        if d and d["mode"] == "tlen":
+            key = d["key"]
+            mx = self.join_max(key)
+            nd = d["d0"] + (pos.x() - d["x0"]) / self.pps * d["side"]
+            nd = round(max(0.1, min(mx, nd)), 2)
+            c = self.join_clip(key)
+            if abs(nd - self.join_length(key)) > 1e-6:
+                if key[0] < 0:
+                    c.transition_duration = nd
+                else:
+                    self.project.set_track_transition(key[0], key[1], c.transition, nd)
+                d["moved"] = True
+                self.edited.emit()
+            from PySide6.QtWidgets import QToolTip
+            QToolTip.showText(e.globalPosition().toPoint(),
+                              f"Transition {self.join_length(key):.2f} s  (max {mx:.2f} s)", self)
+            self.update()
+            return
         if not d:
             edge = self._hit_edge(pos)
-            hov = next((i for i, r in self.cut_rects() if r.contains(pos)), None) if pos.x() > self.HEADER else None
+            je = self.join_edge_at(pos) if pos.x() > self.HEADER else None
+            hov = je[0] if je else (next((k for k, r in self.cut_rects() if r.contains(pos)), None)
+                                    if pos.x() > self.HEADER else None)
             if hov != self._hover_cut:
                 self._hover_cut = hov
                 self.update()
             in_ruler = pos.y() < self.RULER_H and pos.x() > self.HEADER
             over_clip = self.item_at(pos) is not None
-            self.setCursor(Qt.SizeHorCursor if (edge or in_ruler) else
+            self.setCursor(Qt.SizeHorCursor if (edge or in_ruler or je) else
                            Qt.PointingHandCursor if hov is not None else
                            Qt.OpenHandCursor if over_clip else Qt.ArrowCursor)
             if self.tool == "blade" and pos.x() > self.HEADER and pos.y() > self.RULER_H:
@@ -1393,7 +1493,7 @@ class Timeline(QWidget):
 
     def dragMoveEvent(self, e):
         if e.mimeData().hasFormat(TRANSITION_MIME):
-            self._drop_cut = self.cut_at(e.position().x())
+            self._drop_cut = self.cut_at(e.position().x(), e.position().y())
             self.update()
             e.acceptProposedAction()
         elif e.mimeData().hasUrls():
@@ -1412,11 +1512,11 @@ class Timeline(QWidget):
 
     def dropEvent(self, e):
         if e.mimeData().hasFormat(TRANSITION_MIME):
-            cut = self.cut_at(e.position().x())
+            cut = self.cut_at(e.position().x(), e.position().y())
             self._drop_cut = None
-            if cut >= 0:
+            if cut is not None:
                 kind = bytes(e.mimeData().data(TRANSITION_MIME)).decode()
-                self.transitionRequested.emit(cut, kind)
+                self.emit_transition(cut, kind)
             e.acceptProposedAction()
             self.update()
             return

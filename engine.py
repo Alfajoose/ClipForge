@@ -1162,6 +1162,74 @@ class Project:
         # never let a transition eat more than half of either clip
         return max(0.0, min(a.transition_duration, a.duration / 2, b.duration / 2))
 
+    # ---- transitions on extra video tracks: clip i blends into clip i+1 where the two overlap
+    JOIN_GAP = 0.5      # clips this close (or overlapping) on a track count as joined: a transition can go there
+
+    def track_transition_length(self, ti: int, i: int) -> float:
+        """Effective transition between clip i and i+1 of video track ti: their overlap (0 for a cut)."""
+        if not (0 <= ti < len(self.tracks)) or self.tracks[ti].kind != "video":
+            return 0.0
+        cl = self.tracks[ti].clips
+        if not (0 <= i < len(cl) - 1):
+            return 0.0
+        a, b = cl[i], cl[i + 1]
+        if a.transition in ("", "none"):
+            return 0.0
+        ov = a.start + a.duration - b.start
+        if ov < 0.02:
+            return 0.0
+        return min(ov, a.duration / 2, b.duration / 2)
+
+    def track_joins(self, ti: int) -> list:
+        """Indexes i where clip i and i+1 of video track ti touch or overlap (places a transition can go)."""
+        if not (0 <= ti < len(self.tracks)) or self.tracks[ti].kind != "video":
+            return []
+        cl = self.tracks[ti].clips
+        return [i for i in range(len(cl) - 1) if cl[i + 1].start <= cl[i].start + cl[i].duration + self.JOIN_GAP]
+
+    def track_runs(self, ti: int) -> list:
+        """Clip indexes of track ti grouped into runs joined by transitions: [[0], [1, 2, 3], [4]]."""
+        cl = self.tracks[ti].clips if 0 <= ti < len(self.tracks) else []
+        runs = []
+        for i in range(len(cl)):
+            if runs and self.track_transition_length(ti, i - 1) > 0:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+        return runs
+
+    def max_track_transition(self, ti: int, i: int) -> float:
+        cl = self.tracks[ti].clips
+        return max(0.0, min(cl[i].duration, cl[i + 1].duration) / 2)
+
+    def set_track_transition(self, ti: int, i: int, kind: str, duration: float | None = None) -> float:
+        """Put a transition between clip i and i+1 of track ti: clip i+1 (and the clips after it on the
+        track) move so the two overlap by the transition length. Returns the length used."""
+        cl = self.tracks[ti].clips
+        a, b = cl[i], cl[i + 1]
+        if kind in ("", "none"):
+            ov = self.track_transition_length(ti, i)
+            a.transition = "none"
+            if ov > 0:                 # taking the transition out: the clips butt up again
+                for c in cl[i + 1:]:
+                    c.start += ov
+            return 0.0
+        a.transition = kind
+        if duration is not None:
+            a.transition_duration = duration
+        d = max(0.05, min(a.transition_duration, self.max_track_transition(ti, i)))
+        delta = (a.start + a.duration - d) - b.start
+        if abs(delta) > 1e-6:
+            for c in cl[i + 1:]:
+                c.start = max(0.0, c.start + delta)
+        return d
+
+    def max_transition(self, i: int) -> float:
+        """Longest transition the main-track join after clip i can have (half of the shorter clip)."""
+        if not (0 <= i < len(self.clips) - 1):
+            return 0.0
+        return max(0.0, min(self.clips[i].duration, self.clips[i + 1].duration) / 2)
+
     def starts(self) -> list:
         out, t = [], 0.0
         for i, c in enumerate(self.clips):
@@ -1567,7 +1635,7 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
 
 
 def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0,
-                 duck: str | None = None) -> str | None:
+                 duck: str | None = None, xin: float = 0.0, xout: float = 0.0) -> str | None:
     if c.still or not c.has_audio or c.muted or (c.volume * volume_mult <= 0 and not has_kf(c, "volume")):
         return None
     dur = c.duration
@@ -1600,6 +1668,10 @@ def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0,
     if c.fade_out > 0:
         fo = min(c.fade_out, dur)
         a.append(f"afade=t=out:st={max(0.0, dur - fo):.3f}:d={fo:.3f}")
+    if xin > 0:            # a transition on a track: the sound crossfades too
+        a.append(f"afade=t=in:st=0:d={min(xin, dur):.3f}")
+    if xout > 0:
+        a.append(f"afade=t=out:st={max(0.0, dur - xout):.3f}:d={min(xout, dur):.3f}")
     a.append(f"apad,atrim=duration={dur:.4f},asetpts=PTS-STARTPTS")
     if delay > 0:
         a.append(f"adelay={int(round(delay * 1000))}:all=1")
@@ -1736,6 +1808,14 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     base_v = "[vcat]"
     mix = ["[acat]"]
     for ti, tr in enumerate(project.tracks):
+        # clips joined by transitions: each becomes a full-frame transparent layer, blended with xfade
+        run_of = {}
+        if tr.kind == "video" and not tr.hidden:
+            for run in project.track_runs(ti):
+                if len(run) > 1 and all(tr.clips[j].kind in ("video", "image", "text") for j in run):
+                    for j in run:
+                        run_of[j] = run
+        layers = {}
         for ci, c in enumerate(tr.clips):
             if tr.kind == "video" and tr.hidden:
                 continue
@@ -1743,6 +1823,53 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
                 continue
             _add_input(args, c, FPS, W, H, hwdec=bool(encoder))
             tag = f"t{ti}c{ci}"
+            if ci in run_of:
+                run = run_of[ci]
+                cz = c.copy(); cz.start = 0.0
+                filters.append(_video_chain(k, cz, W, H, FPS, font_name, workdir, overlay=True) + f"[{tag}v]")
+                ox, oy = ("0", "0") if c.kind == "text" else (
+                    f"'main_w*({kf_expr(c, 'x', c.pip_x, 't')})-overlay_w/2'",
+                    f"'main_h*({kf_expr(c, 'y', c.pip_y, 't')})-overlay_h/2'")
+                filters.append(f"color=c=black@0.0:s={W}x{H}:r={FPS}:d={c.duration:.4f},format=yuva420p[{tag}bg]")
+                filters.append(f"[{tag}bg][{tag}v]overlay=x={ox}:y={oy}:eof_action=pass:format=auto,"
+                               f"trim=duration={c.duration:.4f},settb=AVTB,fps={FPS},format=yuva420p[{tag}L]")
+                layers[ci] = f"[{tag}L]"
+                if ci == run[-1]:            # the whole run is ready: blend, then lay it over the picture
+                    cur, clen = layers[run[0]], tr.clips[run[0]].duration
+                    for j in run[1:]:
+                        d = project.track_transition_length(ti, j - 1)
+                        kind = tr.clips[j - 1].transition
+                        if kind not in TRANSITION_LABEL:
+                            kind = "fade"
+                        xf = f"duration={d:.4f}:offset={max(0.0, clen - d):.4f}"
+                        if kind in ("fadeblack", "fadewhite"):
+                            # xfade would fill the transparent canvas with the colour too: blend the
+                            # picture with the chosen kind but keep the outline with a plain crossfade
+                            filters.append(f"{cur}split[t{ti}x{j}a][t{ti}x{j}b]")
+                            filters.append(f"{layers[j]}split[t{ti}x{j}c][t{ti}x{j}d]")
+                            filters.append(f"[t{ti}x{j}a][t{ti}x{j}c]xfade=transition={kind}:{xf}[t{ti}x{j}p]")
+                            filters.append(f"[t{ti}x{j}b]alphaextract[t{ti}x{j}e]")
+                            filters.append(f"[t{ti}x{j}d]alphaextract[t{ti}x{j}f]")
+                            filters.append(f"[t{ti}x{j}e][t{ti}x{j}f]xfade=transition=fade:{xf}[t{ti}x{j}m]")
+                            filters.append(f"[t{ti}x{j}p][t{ti}x{j}m]alphamerge,format=yuva420p[t{ti}x{j}]")
+                        else:
+                            filters.append(f"{cur}{layers[j]}xfade=transition={kind}:{xf}[t{ti}x{j}]")
+                        cur, clen = f"[t{ti}x{j}]", clen + tr.clips[j].duration - d
+                    s0 = tr.clips[run[0]].start
+                    filters.append(f"{cur}setpts=PTS+{s0:.4f}/TB[t{ti}r{run[0]}]")
+                    filters.append(f"{base_v}[t{ti}r{run[0]}]overlay=x=0:y=0:eof_action=pass"
+                                   f":enable='between(t,{s0:.4f},{s0 + clen:.4f})'[t{ti}o{run[0]}]")
+                    base_v = f"[t{ti}o{run[0]}]"
+                if not tr.muted:
+                    i_ = run.index(ci)
+                    xin = project.track_transition_length(ti, ci - 1) if i_ > 0 else 0.0
+                    xout = project.track_transition_length(ti, ci) if i_ < len(run) - 1 else 0.0
+                    ach = _audio_chain(k, c, delay=c.start, xin=xin, xout=xout)
+                    if ach:
+                        filters.append(ach + f"[{tag}a]")
+                        mix.append(f"[{tag}a]")
+                k += 1
+                continue
             if tr.kind == "video" and c.kind in ("video", "image", "text"):
                 filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=True) + f"[{tag}v]")
                 end = c.start + c.duration
@@ -1876,10 +2003,14 @@ def _cut_ok(project, t: float, starts: list) -> bool:
     for i, c in enumerate(project.clips):
         if starts[i] + eps < t < starts[i] + c.duration - eps and not _splittable(c):
             return False
-    for tr in project.tracks:
-        for c in tr.clips:
+    for ti, tr in enumerate(project.tracks):
+        for ci, c in enumerate(tr.clips):
             if c.start + eps < t < c.start + c.duration - eps and not _splittable(c):
                 return False
+            d = project.track_transition_length(ti, ci)
+            nb = tr.clips[ci + 1] if d > 0 else None
+            if nb is not None and c.start - eps <= t <= nb.start + nb.duration + eps:
+                return False              # never through clips joined by a transition on a track either
     return True
 
 

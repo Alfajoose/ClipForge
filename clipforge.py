@@ -429,6 +429,7 @@ class MainWindow(QMainWindow):
         self.timeline.addTrackRequested.connect(self.add_track_menu)
         self.timeline.trackAction.connect(self.on_track_action)
         self.timeline.transitionRequested.connect(self.on_transition_request)
+        self.timeline.trackTransitionRequested.connect(self.on_track_transition_request)
         self.timeline.bladeRequested.connect(self.on_blade)
         self.timeline.hoverTime.connect(self._on_hover)
         self.timeline.zoomChanged.connect(self._sync_zoom_slider)
@@ -2777,6 +2778,21 @@ class MainWindow(QMainWindow):
             self._refresh_all()
 
     # ---------------------------------------------------------------- transitions
+    def current_join(self):
+        """((track, i), longest length) of the join after the selected clip, if a transition can go there."""
+        sel = self.timeline.sel
+        if sel is None:
+            return None
+        ti, i = sel
+        pr = self.project
+        if ti < 0:
+            return ((-1, i), pr.max_transition(i)) if 0 <= i < len(pr.clips) - 1 else None
+        if 0 <= ti < len(pr.tracks) and pr.tracks[ti].kind == "video" and i in pr.track_joins(ti) \
+                and pr.tracks[ti].clips[i].kind in ("video", "image", "text") \
+                and pr.tracks[ti].clips[i + 1].kind in ("video", "image", "text"):
+            return (ti, i), pr.max_track_transition(ti, i)
+        return None
+
     def set_transition(self, cut: int, kind: str, duration: float | None = None):
         if not (0 <= cut < len(self.project.clips) - 1):
             return
@@ -2785,6 +2801,9 @@ class MainWindow(QMainWindow):
         c.transition = kind
         if duration is not None:
             c.transition_duration = duration
+        mx = self.project.max_transition(cut)
+        if kind != "none" and c.transition_duration > mx:
+            c.transition_duration = max(0.1, round(mx, 2))   # store what actually plays
         self.timeline.selected = cut
         self._refresh_all()
         name = E.TRANSITION_LABEL.get(kind, kind)
@@ -2798,7 +2817,33 @@ class MainWindow(QMainWindow):
             return -1
         return min(range(len(st) - 1), key=lambda i: abs(st[i + 1] - t))
 
+    def set_track_transition(self, ti: int, i: int, kind: str, duration: float | None = None):
+        pr = self.project
+        if not (0 <= ti < len(pr.tracks)) or i not in pr.track_joins(ti):
+            return
+        self.snapshot()
+        d = pr.set_track_transition(ti, i, kind, duration)
+        c = pr.tracks[ti].clips[i]
+        if kind != "none":
+            c.transition_duration = max(0.1, round(d, 2))
+        self.timeline.sel = (ti, i)
+        self._refresh_all()
+        self.reload_preview()
+        name = E.TRANSITION_LABEL.get(kind, kind)
+        self.statusBar().showMessage(f"Transition on {pr.tracks[ti].name}: {name} ({d:.1f} s)"
+                                     if kind != "none" else "Transition removed", 2500)
+        if kind != "none":
+            self.seek(max(0.0, pr.tracks[ti].clips[i + 1].start - 0.5))
+
     def apply_transition_here(self, kind: str):
+        sel = self.timeline.sel
+        pr = self.project
+        if sel is not None and sel[0] >= 0 and pr.track_joins(sel[0]):
+            ti = sel[0]                 # a clip on a video track is selected: its nearest join
+            cl = pr.tracks[ti].clips
+            j = min(pr.track_joins(ti), key=lambda i: abs(cl[i + 1].start - self.t))
+            self.set_track_transition(ti, j, kind)
+            return
         cut = self.nearest_cut(self.t)
         if cut < 0:
             self.statusBar().showMessage("Add at least two clips to use transitions", 3000)
@@ -2809,23 +2854,47 @@ class MainWindow(QMainWindow):
         if kind:
             self.set_transition(cut, kind)
             return
-        from PySide6.QtGui import QCursor
-        c = self.project.clips[cut]
+        self._transition_menu((-1, cut))
+
+    def on_track_transition_request(self, ti: int, i: int, kind: str):
+        if kind:
+            self.set_track_transition(ti, i, kind)
+            return
+        self._transition_menu((ti, i))
+
+    def transition_menu_for(self, key) -> QMenu:
+        """The menu for the join `key` ((-1, i) main track, (ti, i) a video track)."""
+        ti, i = key
+        pr = self.project
+        if ti < 0:
+            c, cur, mx = pr.clips[i], pr.transition_length(i), pr.max_transition(i)
+            setter = lambda kind, d=None: self.set_transition(i, kind, d)
+        else:
+            c, cur, mx = pr.tracks[ti].clips[i], pr.track_transition_length(ti, i), pr.max_track_transition(ti, i)
+            setter = lambda kind, d=None: self.set_track_transition(ti, i, kind, d)
+        on = cur > 0 if ti >= 0 else c.transition not in ("", "none")
         menu = QMenu(self)
         menu.addSection("Transition")
         for label, name in E.TRANSITIONS.items():
             a = menu.addAction(label)
             a.setCheckable(True)
-            a.setChecked(c.transition == name or (name == "none" and c.transition in ("", "none")))
-            a.triggered.connect(lambda _=False, n=name: self.set_transition(cut, n))
-        menu.addSection("Duration")
-        for d in (0.5, 1.0, 1.5, 2.0, 3.0):
-            a = menu.addAction(f"{d:g} s")
+            a.setChecked((on and c.transition == name) or (name == "none" and not on))
+            a.triggered.connect(lambda _=False, n=name: setter(n))
+        menu.addSection(f"Length (up to {mx:.1f} s)")
+        kind_now = c.transition if on else "fade"
+        presets = [d for d in (0.5, 1.0, 1.5, 2.0, 3.0) if d <= mx + 1e-6]
+        if not presets or mx - presets[-1] > 0.05:
+            presets.append(round(mx, 2))
+        for d in presets:
+            a = menu.addAction(f"{d:g} s" + ("  (longest)" if abs(d - mx) < 0.01 else ""))
             a.setCheckable(True)
-            a.setChecked(abs(c.transition_duration - d) < 1e-6)
-            a.triggered.connect(lambda _=False, dd=d: self.set_transition(
-                cut, c.transition if c.transition not in ("", "none") else "fade", dd))
-        menu.exec(QCursor.pos())
+            a.setChecked(on and abs(cur - d) < 0.01)
+            a.triggered.connect(lambda _=False, dd=d: setter(kind_now, dd))
+        return menu
+
+    def _transition_menu(self, key):
+        from PySide6.QtGui import QCursor
+        self.transition_menu_for(key).exec(QCursor.pos())
 
     def crossfade_all(self):
         if len(self.project.clips) < 2:
@@ -3563,6 +3632,7 @@ class MainWindow(QMainWindow):
         for key in list(pv.extra):
             if key not in wanted:
                 pv.free_overlay(key)
+        fades = {}
         for (ti, ci), c in wanted.items():
             deck = pv.overlay_deck((ti, ci))
             if deck is None:
@@ -3597,6 +3667,26 @@ class MainWindow(QMainWindow):
             if audible:
                 v *= E.fade_gain(c, t - c.start)
             deck.audio.setVolume(v)
+            fades[(ti, ci)] = deck
+        # transitions between clips on a track (where the two overlap)
+        for ti, tr in enumerate(proj.tracks):
+            if tr.kind != "video" or tr.hidden:
+                continue
+            for ci in range(len(tr.clips) - 1):
+                d = proj.track_transition_length(ti, ci)
+                b = tr.clips[ci + 1]
+                if d <= 0 or not (b.start <= t < b.start + d):
+                    continue
+                od, idk = pv.extra.get((ti, ci)), pv.extra.get((ti, ci + 1))
+                if od is None or idk is None or not od.container.isVisible() or not idk.container.isVisible():
+                    continue
+                p = (t - b.start) / d
+                pv.apply_layer_transition(tr.clips[ci].transition, p, od, idk)
+                ao, ai = fades.get((ti, ci)), fades.get((ti, ci + 1))
+                if ao is not None and not tr.muted:
+                    ao.audio.setVolume(ao.audio.volume() * (1 - p))
+                if ai is not None and not tr.muted:
+                    ai.audio.setVolume(ai.audio.volume() * p)
 
     def render_music(self, t, playing):
         """Background music bed in the preview (looped, with ducking and the end fade)."""

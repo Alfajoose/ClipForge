@@ -1022,6 +1022,57 @@ def run_selftest(app, win, app_module) -> None:
             check(cover and len(parts2) == len(segs2) >= 3 and abs(dj2 - dw2) < 0.05 and abs(dw2 - sp2.duration) < 0.1
                   and fd2 < 6, f"smooth playback: {len(segs2)} pieces join into the same video "
                                f"({dj2:.2f}s vs {dw2:.2f}s, frames off by {fd2:.1f})")
+            # --- transitions on an overlay track (clips blend where they overlap)
+            import numpy as _npt
+            for col_ in ("red", "blue"):
+                E.run_quiet([ff, "-y", "-f", "lavfi", "-i", f"color=c={col_}:s=480x270", "-frames:v", "1",
+                             os.path.join(work, f"tt_{col_}.png")], timeout=60)
+            def _tt_project(kind_, scale_):
+                tp_ = E.Project(); tp_.width, tp_.height, tp_.fps = 480, 270, 25
+                tp_.clips = [E.Clip.from_media(E.probe(cv)), E.Clip.from_media(E.probe(cv))]
+                ra_ = E.Clip.from_media(E.probe(os.path.join(work, "tt_red.png")))
+                rb_ = E.Clip.from_media(E.probe(os.path.join(work, "tt_blue.png")))
+                ra_.out_point = 2.0; rb_.out_point = 2.0
+                ra_.start, rb_.start = 0.5, 2.5
+                ra_.pip_scale = rb_.pip_scale = scale_
+                tp_.tracks = [E.Track(kind="video", name="V2", clips=[ra_, rb_])]
+                used_ = tp_.set_track_transition(0, 0, kind_, 10.0)      # far too long: capped at half a clip
+                return tp_, used_, rb_
+            def _rgb_at(f_, t_):
+                r_ = E.run_quiet([ff, "-loglevel", "error", "-ss", f"{t_:.3f}", "-i", f_, "-frames:v", "1", "-f",
+                                  "rawvideo", "-pix_fmt", "rgb24", "-s", "96x54", "-"], timeout=60)
+                return _npt.frombuffer(r_.stdout, _npt.uint8).reshape(54, 96, 3).astype(float)
+            tp_, used_, rb_ = _tt_project("wipeleft", 1.0)
+            tw_ = os.path.join(work, "tt_wipe.mp4")
+            ta_, twd_ = E.build_export_command(tp_, tw_, "MP4 (H.264)", "Fast")
+            ok_ = E.run_quiet(ta_, cwd=twd_, timeout=240).returncode == 0
+            blue_ = 0.0
+            if ok_:
+                fm_ = _rgb_at(tw_, rb_.start + used_ * 0.5)
+                blue_ = float(_npt.mean(fm_[:, :, 2].mean(axis=0) > fm_[:, :, 0].mean(axis=0)))
+            check(ok_ and abs(used_ - 1.0) < 1e-6 and abs(rb_.start - 1.5) < 1e-6 and tp_.track_runs(0) == [[0, 1]]
+                  and 0.35 < blue_ < 0.65 and abs(E.probe(tw_).duration - tp_.duration) < 0.1,
+                  f"transition on a video track: capped at {used_:.2f}s, the clips overlap, the wipe is "
+                  f"{blue_:.0%} across half-way")
+            tp_, used_, rb_ = _tt_project("fadeblack", 0.5)
+            tf_ = os.path.join(work, "tt_fb.mp4")
+            ta_, twd_ = E.build_export_command(tp_, tf_, "MP4 (H.264)", "Fast")
+            ok_ = E.run_quiet(ta_, cwd=twd_, timeout=240).returncode == 0
+            tp_.tracks = []
+            tn_ = os.path.join(work, "tt_none.mp4")
+            ta_, twd_ = E.build_export_command(tp_, tn_, "MP4 (H.264)", "Fast")
+            ok_ = ok_ and E.run_quiet(ta_, cwd=twd_, timeout=240).returncode == 0
+            if ok_:
+                tm_ = rb_.start + used_ * 0.5
+                fa_, fb_ = _rgb_at(tf_, tm_), _rgb_at(tn_, tm_)
+                edge_ = abs(fa_[:8] - fb_[:8]).mean()          # the top band is outside the picture-in-picture
+                mid_ = fa_[22:32, 40:56].mean()                 # the middle of the PiP: dipped to black
+            check(ok_ and edge_ < 8 and mid_ < 40,
+                  f"fade through black on a track only darkens that clip (outside off by {edge_:.1f}, "
+                  f"inside {mid_:.0f})" if ok_ else "fade through black on a track renders")
+            tc_ = _tt_project("fade", 1.0)[0]
+            cut_ok_ = [E._cut_ok(tc_, t_, tc_.starts()) for t_ in (1.0, 2.0, 2.9)]
+            check(not any(cut_ok_), "smooth playback never splits clips joined by a track transition")
             old_sp = win.settings.value("smooth_playback", "true")
             win.set_smooth_playback(True)
             t_rp = time.time()
@@ -1065,6 +1116,16 @@ def run_selftest(app, win, app_module) -> None:
             pp._reset_section(pp.color_box)
             check(abs(win.project.clips[0].brightness) < 1e-9 and abs(pp.bright.value()) < 1e-9,
                   "section ↺ resets its settings")
+            # --- transition length: the field and menu never offer more than can play
+            if len(win.project.clips) >= 2:
+                win.timeline.sel = (-1, 0); win._selection_changed()
+                mx_ = win.project.max_transition(0)
+                menu_ = win.transition_menu_for((-1, 0))
+                lens_ = [float(a_.text().split(" ")[0]) for a_ in menu_.actions()
+                         if a_.text().endswith("s") or "longest" in a_.text()]
+                check(abs(win.props.trans_d.maximum() - max(0.1, round(mx_ - 0.005, 2))) < 1e-6
+                      and lens_ and max(lens_) <= mx_ + 1e-6 and win.props.trans_max.text() != "",
+                      f"transition length is capped at {mx_:.2f}s in the clip settings and the menu")
             # --- updates
             check(U.is_newer("v1.0.99", "1.0.12") and not U.is_newer("v1.0.12", "1.0.12")
                   and not U.is_newer("v1.0.9", "1.0.12"), "version comparison")
