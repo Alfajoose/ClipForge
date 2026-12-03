@@ -540,12 +540,17 @@ class Timeline(QWidget):
         return max(0.0, best)
 
     # ---------- painting
-    def _paint_clip(self, p, c, r, selected, W, ghost=False):
+    def _paint_clip(self, p, c, r, selected, W, ghost=False, vis=None):
+        """r is the clip's full time span (pictures and waveform line up with it); vis is the part to show,
+        when a transition overlaps it with its neighbour (the clips then meet halfway through the overlap)."""
         if r.right() < self.HEADER or r.left() > W:
             return
-        path = chamfer_path(r.adjusted(1, 0, -1, 0), 4)
+        v = vis if vis is not None else r
+        path = chamfer_path(v.adjusted(1, 0, -1, 0), 4)
         base = CLIP_COLORS.get(c.kind, CLIP_COLORS["video"])
         p.save()
+        if vis is not None:
+            p.setClipRect(v.adjusted(0, -1, 0, 1), Qt.IntersectClip)
         if ghost:
             p.setOpacity(0.6)
         p.fillPath(path, base.darker(160))
@@ -584,7 +589,7 @@ class Timeline(QWidget):
             body = QRectF(max(r.left(), self.HEADER) + 8, r.top() + 18, r.width() - 12, r.height() - 18)
             p.drawText(body, Qt.AlignVCenter | Qt.AlignLeft,
                        QFontMetrics(f).elidedText(" ".join(c.text.split()) or "Text", Qt.ElideRight, int(max(0, body.width()))))
-        band = QRectF(r.left(), r.top(), r.width(), 18)
+        band = QRectF(v.left(), v.top(), v.width(), 18)
         p.fillRect(band, base)
         p.setPen(Qt.white)
         p.setFont(QFont(B.UI_FONT, 10))
@@ -602,7 +607,7 @@ class Timeline(QWidget):
             label = "[" + " ".join(badges) + "] " + label
         fm = QFontMetrics(QFont(B.UI_FONT, 10))
         p.drawText(band.adjusted(6, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft,
-                   fm.elidedText(label, Qt.ElideRight, int(max(0, r.width() - 10))))
+                   fm.elidedText(label, Qt.ElideRight, int(max(0, v.width() - 10))))
         p.setPen(QPen(QColor(255, 255, 255, 160), 1.5))
         if c.fade_in > 0:
             fx = min(r.width(), c.fade_in * self.pps)
@@ -701,14 +706,41 @@ class Timeline(QWidget):
             shade = {"main": QColor(36, 33, 30), "video": QColor(34, 30, 27),
                      "audio": QColor(31, 28, 25), "music": QColor(30, 27, 24)}[r["kind"]]
             p.fillRect(QRectF(self.HEADER, r["y"], W, r["h"]), shade)
+        st_ = self.project.starts()
+        n_ = len(self.project.clips)
         for ref, rect, c in self.items():
-            self._paint_clip(p, c, rect, ref == self.sel or ref in self.multi, W)
+            vis = None
+            if ref[0] == -1:          # main track: clips with a transition overlap; they meet halfway through it
+                i = ref[1]
+                d0 = self.project.transition_length(i - 1) if i > 0 else 0.0
+                d1 = self.project.transition_length(i) if i < n_ - 1 else 0.0
+                if d0 > 0 or d1 > 0:
+                    x0 = self.x_of(st_[i] + d0 / 2) if d0 > 0 else rect.left()
+                    x1 = self.x_of(st_[i + 1] + d1 / 2) if d1 > 0 else rect.right()
+                    vis = QRectF(x0, rect.top(), max(2.0, x1 - x0), rect.height())
+            self._paint_clip(p, c, rect, ref == self.sel or ref in self.multi, W, vis=vis)
             tr = self.project.tracks[ref[0]] if ref[0] >= 0 else None
             if tr is not None and (tr.hidden or tr.muted and tr.kind == "audio"):
                 p.fillRect(rect, QColor(23, 20, 18, 150))
 
         # transition markers on the main track
         fm = QFontMetrics(QFont(B.UI_FONT, 9, QFont.Bold))
+        mr_ = self.row_for(-1)
+        for i in range(n_ - 1):
+            d = self.project.transition_length(i)
+            if d <= 0:
+                continue
+            zx0, zx1 = self.x_of(st_[i + 1]), self.x_of(st_[i + 1] + d)
+            zone = QRectF(zx0, mr_["y"] + 2, max(2.0, zx1 - zx0), mr_["h"] - 4)
+            p.fillRect(zone, QColor(255, 176, 32, 46))
+            p.setPen(QPen(QColor(255, 176, 32, 150), 1.2))
+            p.drawLine(zone.bottomLeft(), zone.topRight() + QPointF(0, 18))      # A hands over to B
+            p.setPen(QPen(QColor("#ffb020"), 2))
+            p.drawLine(QPointF(zone.left(), zone.top() + 1), QPointF(zone.right(), zone.top() + 1))
+            p.drawLine(QPointF(zone.left(), zone.bottom() - 1), QPointF(zone.right(), zone.bottom() - 1))
+            p.setPen(QPen(QColor(255, 176, 32, 170), 1))
+            p.drawLine(QPointF(zone.left(), zone.top()), QPointF(zone.left(), zone.bottom()))
+            p.drawLine(QPointF(zone.right(), zone.top()), QPointF(zone.right(), zone.bottom()))
         for i, r in self.cut_rects():
             c = self.project.clips[i]
             has = self.project.transition_length(i) > 0
