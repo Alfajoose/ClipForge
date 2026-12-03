@@ -31,8 +31,8 @@ class Timeline(QWidget):
     RULER_H = 30
     HEADER = 128
     MAIN_H = 84
-    VTRACK_H = 60
-    ATRACK_H = 48
+    VTRACK_H = 66
+    ATRACK_H = 58
     MUSIC_H = 40
     GAP = 4
     EDGE = 7
@@ -387,14 +387,15 @@ class Timeline(QWidget):
         if row["kind"] not in ("video", "audio"):
             return []
         tr = self.project.tracks[row["ti"]]
-        y = row["y"] + row["h"] - 26
+        bw, bh = 34, 26
+        y = row["y"] + row["h"] - bh - 4
         out, x = [], 8
         if tr.kind == "video":
-            out.append(("hide", QRectF(x, y, 30, 22), "◉" if not tr.hidden else "○", not tr.hidden)); x += 34
-        out.append(("mute", QRectF(x, y, 30, 22), "🔊" if not tr.muted else "🔇", not tr.muted)); x += 34
-        if tr.kind == "audio":
-            out.append(("duck", QRectF(x, y, 30, 22), "↓♪", tr.duck)); x += 34
-        out.append(("delete", QRectF(self.HEADER - 36, y, 28, 22), "✕", True))
+            out.append(("hide", QRectF(x, y, bw, bh), "hover" if not tr.hidden else "eye_off", not tr.hidden)); x += bw + 4
+        out.append(("mute", QRectF(x, y, bw, bh), "volume" if not tr.muted else "silence", not tr.muted)); x += bw + 4
+        if tr.kind == "audio" and x + bw <= self.HEADER - bw - 10:
+            out.append(("duck", QRectF(x, y, bw, bh), "duck", tr.duck)); x += bw + 4
+        out.append(("delete", QRectF(self.HEADER - bw - 8, y, bw, bh), "close", True))
         return out
 
     def add_track_rect(self):
@@ -918,12 +919,12 @@ class Timeline(QWidget):
                 p.setPen(QColor(126, 119, 108)); p.setFont(QFont(B.UI_FONT, 8))
                 p.drawText(QRectF(12, r["y"] + 22, self.HEADER - 18, 16), Qt.AlignLeft | Qt.AlignVCenter, sub)
             for action, br, label, active in self.header_buttons(r):
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(61, 56, 51) if active else QColor(90, 40, 40))
-                p.drawRoundedRect(br, 4, 4)
-                p.setPen(QColor(236, 233, 226))
-                p.setFont(QFont("Segoe UI Emoji" if action == "mute" else B.UI_FONT, 9))
-                p.drawText(br, Qt.AlignCenter, label)
+                off = not active and action in ("hide", "mute")        # hidden / muted: shown in the accent
+                p.setPen(QPen(QColor(ACCENT), 1) if off else Qt.NoPen)
+                p.setBrush(QColor(58, 34, 22) if off else QColor(52, 48, 43))
+                p.drawRoundedRect(br.adjusted(0.5, 0.5, -0.5, -0.5), 2, 2)
+                col = ACCENT_HOT if off else ("#a39d93" if action == "duck" and not active else "#ece8e0")
+                p.drawPixmap(QPointF(br.center().x() - 9, br.center().y() - 9), make_icon(label, col).pixmap(18, 18))
         p.restore()
 
         # corner "add track" button

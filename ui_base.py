@@ -77,7 +77,7 @@ ICON_FILES = {
     "reset": "refresh-ccw", "keyframe": "diamond", "check": "check", "close": "x",
     "p_youtube": "monitor-play", "p_4k": "tv", "p_vertical": "smartphone", "p_portrait": "rectangle-vertical",
     "p_square": "square", "p_whatsapp": "message-circle", "p_gif": "image-play", "p_mp3": "music",
-    "p_custom": "sliders-horizontal", "sticker": "sticker",
+    "p_custom": "sliders-horizontal", "sticker": "sticker", "eye_off": "eye", "volume": "volume-off", "new": "plus", "open": "import", "save": "download",
 }
 _FILLED_ICONS = {"play", "pause", "start", "end"}
 ICON_DISABLED = "#645e55"
@@ -1451,9 +1451,11 @@ def apply_dark_theme(app: QApplication):
         QMenu::item { border-radius:3px; }
         QMenu::item:selected { background: #47291b; color: #ffffff; }
         QMenu::separator { height: 1px; background: #3b3732; margin: 5px 8px; }
-        QMenuBar { background: #1e1b19; }
-        QMenuBar::item { border-radius:3px; }
-        QMenuBar::item:selected { background: #322e29; }
+        QMenuBar { background: #141210; border-bottom: 1px solid #2a2622; }
+        QMenuBar::item { background: #221f1b; color: #bdb6aa; margin: 6px 1px 0px 1px;
+                         border-top-left-radius: 3px; border-top-right-radius: 3px; border-bottom: 2px solid transparent; }
+        QMenuBar::item:selected { background: #2f2a25; color: #ffffff; }
+        QMenuBar::item:pressed { background: #2a1d15; color: #ffb27a; border-bottom: 2px solid #ff6b2c; }
         QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
         QScrollBar::handle:vertical { background: #403c36; border-radius: 3px; min-height: 30px; }
         QScrollBar::handle:vertical:hover { background: #514c45; }
@@ -1471,7 +1473,7 @@ def apply_dark_theme(app: QApplication):
         QSlider::sub-page:horizontal { background: #ff6b2c; border-radius:1px; }
         QSlider::handle:horizontal { width: 10px; margin: -8px 0; border-radius: 2px; background: #e9e5dd; border: 1px solid #14110f; }
         QSlider::handle:horizontal:hover { background: #ffb27a; }
-        QMenuBar::item { padding: 6px 12px; }
+        QMenuBar::item { padding: 6px 16px; }
         QMenu::item { padding: 7px 28px 7px 20px; }
         QStatusBar { min-height: 26px; }
         QPushButton:hover { background: #3c3732; }

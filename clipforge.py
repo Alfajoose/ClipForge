@@ -385,7 +385,20 @@ class MainWindow(QMainWindow):
         brand = QWidget(self); bl = QHBoxLayout(brand); bl.setContentsMargins(10, 0, 6, 0); bl.setSpacing(7)
         logo = QLabel(); logo.setPixmap(QIcon(os.path.join(ASSETS, "clipforge.svg")).pixmap(QSize(20, 20)))
         word = QLabel("ClipForge"); word.setFont(label_font(14, QFont.DemiBold, 112)); word.setStyleSheet("color:#e9e5dd;")
-        bl.addWidget(logo); bl.addWidget(word)
+        bl.addWidget(logo); bl.addWidget(word); bl.addSpacing(10)
+        # quick-access buttons, then the menus as a row of tabs
+        quick = QFrame(); quick.setObjectName("quick")
+        quick.setStyleSheet("QFrame#quick { background:#1d1a17; border:1px solid #2a2622; border-radius:3px; }"
+                            "QToolButton { border:none; border-radius:2px; padding:3px; }"
+                            "QToolButton:hover { background:#34302a; }")
+        ql = QHBoxLayout(quick); ql.setContentsMargins(3, 1, 3, 1); ql.setSpacing(1)
+        for icon, tip, slot in (("new", "New project (Ctrl+N)", self.new_project),
+                                ("open", "Open project (Ctrl+O)", lambda: self.open_project()),
+                                ("save", "Save project (Ctrl+S)", lambda: self.save_project()),
+                                ("undo", "Undo (Ctrl+Z)", self.undo), ("redo", "Redo (Ctrl+Y)", self.redo)):
+            qb = QToolButton(); qb.setIcon(make_icon(icon)); qb.setIconSize(QSize(18, 18)); qb.setToolTip(tip)
+            qb.setAutoRaise(True); qb.clicked.connect(slot); ql.addWidget(qb)
+        bl.addWidget(quick); bl.addSpacing(8)
         self.menuBar().setCornerWidget(brand, Qt.TopLeftCorner)
         for b in self.toolbar_buttons.values():
             b.setStyleSheet("QToolButton { border-radius:3px; } QToolButton:hover { background:#3c3732; }"
