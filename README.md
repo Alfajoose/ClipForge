@@ -54,8 +54,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Edit right on the preview**: click a title or overlay to select it, drag it to move it (it snaps to the centre;
   hold Alt to stop snapping), drag a corner or turn the mouse wheel to resize, double-click a title to edit the words.
   On animated clips this sets a keyframe at the playhead
-- **Smooth preview for heavy footage**: 4K, HEVC/H.265, high-frame-rate and very high-bitrate files get a light 540p
-  copy in the background (progress in the status bar). The preview plays the copy; export always uses the original.
+- **Smooth preview for heavy footage**: 4K, HEVC/H.265, high-frame-rate and very high-bitrate files, plus files whose
+  keyframes are far apart (screen recordings, some phone and action-cam footage, which scrub badly), get a light 540p
+  copy with a keyframe every half second in the background (progress in the status bar). The preview plays the copy; export always uses the original.
   Turn it off or delete the copies in the ⚙ menu
 - **Smooth playback of any timeline**: ClipForge renders the timeline in the background, in short pieces, with the
   same engine as the export. When it is ready (green strip under the time ruler, *Smooth playback ready* in the

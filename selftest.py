@@ -633,6 +633,13 @@ def run_selftest(app, win, app_module) -> None:
                      "-t", "3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", big])
         binfo = E.probe(big)
         check(E.needs_proxy(binfo) and not E.needs_proxy(E.probe(flat)), "heavy footage is detected for proxies")
+        lg_, sg_ = os.path.join(work, "longgop.mp4"), os.path.join(work, "shortgop.mp4")
+        for out_, g_ in ((lg_, 250), (sg_, 30)):
+            E.run_quiet([ff, "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-t", "12", "-c:v", "libx264",
+                         "-preset", "ultrafast", "-g", str(g_), "-pix_fmt", "yuv420p", out_], timeout=120)
+        gl_, gs_ = E.keyframe_gap(lg_), E.keyframe_gap(sg_)
+        check(E.needs_proxy(E.probe(lg_)) and not E.needs_proxy(E.probe(sg_)) and gl_ > 9 and gs_ < 1.5,
+              f"footage with far-apart keyframes gets a scrubbing copy ({gl_:.1f}s vs {gs_:.1f}s between keyframes)")
         try:
             os.remove(E.proxy_path(big, win.proxy_dir()))
         except OSError:

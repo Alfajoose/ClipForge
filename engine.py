@@ -622,13 +622,60 @@ PROXY_HEIGHT = 540
 HEAVY_CODECS = {"hevc", "h265", "av1", "prores", "vp9", "dnxhd", "mjpeg", "cfhd"}
 
 
+LONG_GOP = 3.0            # seconds between keyframes above which scrubbing gets sluggish
+_GOP_CACHE: dict = {}
+
+
+def keyframe_gap(path: str, scan: float = 60.0) -> float:
+    """Longest stretch (seconds) of the first `scan` seconds with no keyframe. The preview can only jump to a
+    keyframe and decode forward from it, so screen recordings / OBS / some cameras (one keyframe every
+    5-10 s) scrub slowly. Reads packet flags only (no decoding): ~0.1 s for a minute of video."""
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_size, int(st.st_mtime))
+    except OSError:
+        return 0.0
+    if key in _GOP_CACHE:
+        return _GOP_CACHE[key]
+    gap = 0.0
+    try:
+        r = run_quiet([find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-t", f"{scan:.1f}",
+                       "-i", os.path.abspath(path), "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"], timeout=60)
+        out = r.stdout.decode("utf-8", "replace") if isinstance(r.stdout, bytes) else r.stdout
+        tb, keys, last = 1.0, [], 0.0
+        for ln in out.splitlines():
+            if ln.startswith("#tb 0:"):
+                n, d = ln.split(":", 1)[1].strip().split("/")
+                tb = int(n) / max(1, int(d))
+                continue
+            if ln.startswith("#") or not ln.strip():
+                continue
+            parts = [x.strip() for x in ln.split(",")]
+            if len(parts) < 6 or parts[0] != "0":
+                continue
+            t = int(parts[2]) * tb
+            last = max(last, t)
+            flags = next((x for x in parts[6:] if x.startswith("F=")), None)
+            if flags is None or int(flags[2:], 16) & 1:
+                keys.append(t)
+        if keys:
+            keys.sort()
+            gap = max([b - a for a, b in zip(keys, keys[1:])] + [last - keys[-1], keys[0]])
+    except Exception:
+        gap = 0.0
+    _GOP_CACHE[key] = gap
+    return gap
+
+
 def needs_proxy(info: MediaInfo) -> bool:
-    """Footage that is likely to stutter in the preview: bigger than 1080p, heavy codecs, very high bitrate."""
+    """Footage that is likely to stutter in the preview: bigger than 1080p, heavy codecs, very high bitrate,
+    HDR, or keyframes far apart (slow to scrub)."""
     if info.kind != "video" or not info.has_video or info.duration < 1.0:
         return False
     pixels = info.width * info.height
     return (pixels > 1920 * 1088 or info.vcodec in HEAVY_CODECS or info.bitrate > 40000 or bool(info.hdr)
-            or (info.fps > 50 and pixels > 1280 * 720))
+            or (info.fps > 50 and pixels > 1280 * 720)
+            or (info.duration > LONG_GOP and keyframe_gap(info.path) > LONG_GOP))
 
 
 def proxy_path(path: str, folder: str) -> str:
