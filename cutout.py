@@ -396,3 +396,104 @@ def track_region(c, local0: float, progress=lambda f: None, cancel=lambda: False
         out = [tuple(r) for r in A]
     progress(1.0)
     return _simplify(out, 0.004)
+
+
+# ------------------------------------------------------------------ auto reframe (follow the person)
+def _geometry_filters(c) -> list:
+    vf = []
+    if c.rotation == 90:
+        vf.append("transpose=1")
+    elif c.rotation == 180:
+        vf.append("hflip,vflip")
+    elif c.rotation == 270:
+        vf.append("transpose=2")
+    if c.flip_h:
+        vf.append("hflip")
+    if c.cropped:
+        l, r_, t_, b = (max(0.0, min(0.95, x)) for x in (c.crop_l, c.crop_r, c.crop_t, c.crop_b))
+        vf.append(f"crop=iw*{max(0.05, 1 - l - r_):.4f}:ih*{max(0.05, 1 - t_ - b):.4f}:iw*{l:.4f}:ih*{t_:.4f}")
+    return vf
+
+
+def subject_path(c, progress=lambda f: None, cancel=lambda: False, fps: float = 4.0):
+    """Where the person is in clip c over time: [(local_time, x, y)] as fractions of the (rotated,
+    cropped) picture, smoothed like a calm camera operator. Empty if nobody is found."""
+    import numpy as np
+    ff = E.find_ffmpeg()
+    vf = _geometry_filters(c)
+    W, H = 320, 320
+    probe = subprocess.run([ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-ss", f"{c.src_at(0):.4f}",
+                            "-i", os.path.abspath(c.path), "-frames:v", "1",
+                            "-vf", ",".join(vf + ["scale=640:-2"]), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                           capture_output=True, timeout=60, creationflags=E._NO_WINDOW)
+    if len(probe.stdout) >= 640 * 2:
+        h0 = len(probe.stdout) // 640
+        sc = 320 / max(640, h0)
+        W, H = max(64, round(640 * sc / 32) * 32), max(64, round(h0 * sc / 32) * 32)
+    if c.kind == "image":
+        src0, dur = 0.0, 0.0
+        args = ["-i", os.path.abspath(c.path), "-frames:v", "1"]
+    else:
+        src0, src1 = c.in_point, c.out_point
+        dur = src1 - src0
+        args = ["-ss", f"{src0:.4f}", "-t", f"{dur:.4f}", "-i", os.path.abspath(c.path), "-an"]
+    p = subprocess.Popen([ff, "-hide_banner", "-nostdin", "-loglevel", "error"] + args +
+                         ["-vf", ",".join(vf + ([f"fps={fps}"] if dur else []) + [f"scale={W}:{H}"]),
+                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=E._NO_WINDOW)
+    raw = []
+    total = max(1, int(dur * fps) + 1)
+    xs = np.arange(W, dtype=np.float32)[None, :]
+    ys = np.arange(H, dtype=np.float32)[:, None]
+    i = 0
+    try:
+        while True:
+            if cancel():
+                raise Cancelled()
+            buf = p.stdout.read(W * H * 3)
+            if len(buf) < W * H * 3:
+                break
+            m = matte_frame(np.frombuffer(buf, np.uint8).reshape(H, W, 3)).astype(np.float32) / 255.0
+            mass = float(m.sum())
+            if mass > 0.01 * W * H:
+                cx = float((m * xs).sum() / mass) / W
+                rows = np.nonzero(m.max(axis=1) > 0.5)[0]
+                top = rows[0] / H if len(rows) else 0.3
+                cy = float((m * ys).sum() / mass) / H
+                cy = top + 0.35 * (cy - top) + 0.08          # lean towards the head
+                raw.append((src0 + i / fps, cx, cy, True))
+            else:
+                raw.append((src0 + i / fps, None, None, False))
+            i += 1
+            progress(min(0.99, i / total))
+    finally:
+        try:
+            p.kill()
+        except Exception:
+            pass
+    found = [r for r in raw if r[3]]
+    if not found:
+        return []
+    # fill the gaps with the nearest sighting, then smooth like a camera operator (no jitter, no whip pans)
+    lastx, lasty = found[0][1], found[0][2]
+    pts = []
+    for t, x, y, ok in raw:
+        if ok:
+            lastx, lasty = x, y
+        pts.append([t, lastx, lasty])
+    A = np.asarray(pts, float)
+    for j in (1, 2):
+        # centred moving average (looks ahead, so the framing doesn't lag), then hold still through small moves
+        col = A[:, j].copy()
+        k = 3
+        n = len(col)
+        avg = [col[q - kk:q + kk + 1].mean() for q in range(n) for kk in [min(k, q, n - 1 - q)]]
+        sm, out = avg[0], []
+        for v in avg:
+            if abs(v - sm) > 0.025:
+                sm = v - np.sign(v - sm) * 0.025
+            out.append(sm)
+        A[:, j] = out
+    progress(1.0)
+    res = [(c.local_at(float(t)) if c.kind != "image" else 0.0, float(x), float(y)) for t, x, y in A]
+    return _simplify(res, 0.012)

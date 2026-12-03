@@ -46,7 +46,8 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Linkage**: overlays and audio clips move with the main clip they sit on
 - **Multiple tracks**: extra video tracks (picture-in-picture, logos, B-roll) and audio tracks
 - **Keyframes**: click the ◆ next to position, size, opacity, volume, zoom or pan to animate it.
-  Set keys at different times and ClipForge animates between them. Keys show as ◆ on the clip; click one to jump to it
+  Set keys at different times and ClipForge animates between them. Keys show as ◆ on the clip; click one to jump to it.
+  New keys **ease in and out** smoothly; right-click a ◆ to choose Smooth, Ease in, Ease out or Linear (or delete it)
 - **Zoom & pan / Ken Burns** for main-track clips: one click for a slow zoom-in (or zoom-out) with a drift
 - **Looks**: one-click colour looks (Warm, Cool, Cinematic, Teal & orange, Vintage, Noir…) with a strength slider,
   plus your own `.cube` LUTs. Looks, colour and green screen show **live while the video plays**, and exactly when paused
@@ -77,6 +78,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   Runs offline on your PC (the speech model downloads once, 75–460 MB). File → Export captions as .srt
 - **Remove silences & filler words** (Ctrl+Shift+X): cuts the quiet pauses out of talking clips and, optionally,
   "um" / "uh"; everything after moves up. Adjust how quiet, how long a pause, and how much breathing room to keep
+- **Edit by text** (Ctrl+Shift+E, or Captions → *Edit by text…*): ClipForge writes out what is said; cross out
+  words (select them and press Delete) and click *Cut the video* — the clips, captions and other tracks are cut to
+  match. *Mark all um / uh* crosses out the filler words in one go. Offline
 - **Speed ramps** (Edit tab): Speed up, Slow down, Bullet time, Montage, Jump cut — the speed changes smoothly over
   the clip, in the preview and the export
 - **Audio effects** (Audio tab → Effects): voice changer (Deep voice, Chipmunk, Robot, Phone call, Megaphone, Echo,
@@ -92,6 +96,12 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   background becomes see-through. Made once per clip in the background (runs on your PC), then shown live while playing
 - **Masks that follow**: put a mask on a face or number plate and click *Follow the object* — ClipForge tracks it to
   the end of the clip and keyframes the mask. The mask position can also be keyframed by hand with ◆
+- **Stabilize** (Edit tab → Rotate & crop, or right-click → *Stabilize shaky video*): Light, Medium or Strong
+  smooths out a shaky handheld shot. A steadied copy is made once, then the clip plays it; set it back to Off any time
+- **Auto reframe**: the canvas menu's *Make it vertical 9:16* / *Make it square 1:1, following the person* turns a
+  landscape video into a phone video, with the AI keeping the person in frame as they move. Per clip: Motion tab →
+  Reframe (*Fill the frame*, *Follow the person*, and the framing can be keyframed by hand)
+- **Real audio waveforms** on the timeline for audio clips and for the sound of video clips, sized by their volume
 - **Copy / paste effects** (Ctrl+Alt+C / Ctrl+Alt+V, or right-click): copy a clip's look, colour, mask, cut-out,
   audio effects and fades onto any number of other clips
 - **Audio clean-up** per clip: noise reduction (hum, hiss, fans, wind) and Enhance voice, with *Listen* to hear the result
@@ -135,6 +145,7 @@ Double-click **`build.bat`**. It creates:
 | Ctrl+T | Add text | Ctrl+C / X / V | Copy / cut / paste at playhead |
 | Ctrl+Shift+D | Detach audio | Shift+F | Freeze frame |
 | Ctrl+Shift+R | Reverse clip | Ctrl+A | Select all clips |
+| Ctrl+Shift+E | Edit by text | Ctrl+Alt+C / V | Copy / paste effects |
 
 ## Files
 - `clipforge.py`: the application (UI, timeline, preview, playback)
@@ -151,9 +162,9 @@ and run `ClipForge\ClipForge.exe`. Every push to `main` builds a new release aut
 |---|---|
 | `clipforge.py` | The window: preview, timeline, clip settings, dialogs |
 | `engine.py` | Project model and everything FFmpeg: probing, export filter graph, stills, colour LUTs, proxies |
-| `speech.py` | Auto captions (offline Whisper), filler words, silence detection |
+| `speech.py` | Auto captions (offline Whisper), filler words, silence detection, edit by text |
 | `updater.py` | Update check against GitHub releases and installer download |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |
 | `installer.iss` | Inno Setup script for the installer |
 | `assets/` | Icons ([Lucide](https://lucide.dev), ISC licence) and the [Inter](https://rsms.me/inter/) font (SIL OFL); the build adds the [MODNet](https://github.com/ZHKKKe/MODNet) portrait-matting model (Apache 2.0) |
-| `cutout.py` | Background removal (MODNet via onnxruntime) and mask tracking |
+| `cutout.py` | Background removal (MODNet via onnxruntime), mask tracking, finding the person for auto reframe |

@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QGraphicsScene, QGraphicsPixmapItem, QGraphicsTextItem, QGraphicsRectItem, QFormLayout,
     QGraphicsPathItem, QGraphicsItem, QTabWidget, QMenu,
     QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QScrollArea,
-    QDialog, QDialogButtonBox, QProgressDialog, QToolButton, QSlider, QColorDialog, QStyle,
+    QDialog, QDialogButtonBox, QProgressDialog, QTextEdit, QToolButton, QSlider, QColorDialog, QStyle,
     QAbstractItemView, QSizePolicy, QFrame, QGraphicsEffect, QPlainTextEdit, QScrollBar, QStyledItemDelegate,
     QWidgetAction, QInputDialog, QListView, QProgressBar, QAbstractSpinBox, QButtonGroup, QStackedWidget)
 
@@ -64,7 +64,7 @@ _ICON_CACHE: dict = {}
 ICON_FILES = {
     "add": "plus", "select": "mouse-pointer-2", "blade": "slice", "undo": "undo-2", "redo": "redo-2",
     "split": "scissors", "del_left": "arrow-left-to-line", "del_right": "arrow-right-to-line",
-    "delete": "trash-2", "marker": "bookmark", "crop": "crop", "mirror": "flip-horizontal-2", "mic": "mic", "speech": "speech", "beat": "drum", "track": "scan-face",
+    "delete": "trash-2", "marker": "bookmark", "crop": "crop", "mirror": "flip-horizontal-2", "mic": "mic", "speech": "speech", "beat": "drum", "track": "scan-face", "edit_text": "text-cursor-input",
     "fx_copy": "clipboard-copy", "fx_paste": "clipboard-paste",
     "magnet": "magnet", "snap": "align-center-vertical", "link": "link", "hover": "eye",
     "fit": "unfold-horizontal", "zoom_in": "zoom-in", "zoom_out": "zoom-out", "music": "music",
@@ -376,6 +376,68 @@ class ThumbCache(QObject):
             self.updated.emit(path)
 
 
+class _WaveSignals(QObject):
+    done = Signal(str, object)
+
+
+class WaveJob(QRunnable):
+    def __init__(self, path, out, signals):
+        super().__init__()
+        self.path, self.out, self.signals = path, out, signals
+
+    def run(self):
+        pk = None
+        try:
+            import numpy as np
+            pk = E.audio_peaks(self.path)
+            if pk is not None:
+                np.save(self.out, pk)
+        except Exception as ex:
+            log(f"waveform failed for {self.path}: {ex}")
+        self.signals.done.emit(self.path, pk)
+
+
+class WaveCache(QObject):
+    """Real waveforms of the sound in each file (made once in the background, kept on disk)."""
+    updated = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.peaks = {}
+        self.pending = set()
+        self.sig = _WaveSignals()
+        self.sig.done.connect(self._done)
+        self.pool = QThreadPool.globalInstance()
+
+    def get(self, path: str):
+        if path in self.peaks:
+            return self.peaks[path]
+        if path and path not in self.pending and os.path.isfile(path):
+            self.pending.add(path)
+            try:
+                st = os.stat(path)
+                key = hashlib.md5(f"{path}|{st.st_size}|{st.st_mtime}".encode("utf-8")).hexdigest()
+            except OSError:
+                return None
+            d = os.path.join(LOG_DIR, "waves"); os.makedirs(d, exist_ok=True)
+            out = os.path.join(d, key + ".npy")
+            if os.path.exists(out):
+                try:
+                    import numpy as np
+                    self._done(path, np.load(out))
+                    return self.peaks.get(path)
+                except Exception:
+                    pass
+            self.pool.start(WaveJob(path, out, self.sig))
+        return None
+
+    def _done(self, path, pk):
+        if pk is not None and len(pk):
+            m = float(pk.max()) or 1.0
+            self.peaks[path] = (pk / max(m, 0.05)).astype("float32")     # each file shown at full height
+            self.updated.emit(path)
+
+
 class _StripSignals(QObject):
     done = Signal(str, object)
 
@@ -438,6 +500,7 @@ class FilmstripCache(QObject):
 
 THUMBS: ThumbCache | None = None
 STRIPS: FilmstripCache | None = None
+WAVES = None      # WaveCache, made with the first timeline
 
 
 def dropped_paths(md, parent=None) -> list:
@@ -1243,6 +1306,7 @@ class Timeline(QWidget):
     zoomChanged = Signal()
     markersChanged = Signal()
     contextRequested = Signal(object)         # clip ref (or None) under a right-click
+    keyMenuRequested = Signal(object, float)  # right-click on a keyframe ◆: (clip ref, key time in clip)
 
     RULER_H = 30
     HEADER = 128
@@ -1279,6 +1343,10 @@ class Timeline(QWidget):
         self.setMinimumHeight(self.RULER_H + self.MAIN_H + self.MUSIC_H + 40)
         THUMBS.updated.connect(lambda _p: self.update())
         STRIPS.updated.connect(lambda _p: self.update())
+        global WAVES
+        if WAVES is None:
+            WAVES = WaveCache()
+        WAVES.updated.connect(lambda _p: self.update())
         self.hbar = QScrollBar(Qt.Horizontal, self)
         self.hbar.valueChanged.connect(self._bar_moved)
         self.hbar.setVisible(False)
@@ -1477,7 +1545,7 @@ class Timeline(QWidget):
         keys = c.keyframes.setdefault("volume", [])
         v = E.kf_value(c, "volume", local, c.volume)
         keys.append([round(local, 3), round(v, 3)])
-        keys.sort()
+        keys.sort(key=lambda k: k[0])
         return next(i for i, k in enumerate(keys) if abs(k[0] - round(local, 3)) < 1e-9)
 
     @staticmethod
@@ -1487,6 +1555,54 @@ class Timeline(QWidget):
             return []
         ts = sorted({round(k[0], 2) for keys in c.keyframes.values() for k in keys})
         return [t for t in ts if -0.001 <= t <= c.duration + 0.001]
+
+    def _paint_wave(self, p, c, r, W):
+        """The clip's real waveform: the whole body for audio clips, a strip along the bottom for videos."""
+        import numpy as np
+        pk = WAVES.get(c.path)
+        x0 = int(max(r.left() + 1, self.HEADER)); x1 = int(min(r.right() - 1, W))
+        if x1 <= x0:
+            return
+        if c.kind == "audio":
+            top, bot = r.top() + 19, r.bottom() - 3
+            col = QColor(170, 235, 200, 190)
+        else:
+            top, bot = r.bottom() - 17, r.bottom() - 2
+            p.fillRect(QRectF(x0, top, x1 - x0, bot - top), QColor(10, 14, 22, 150))
+            col = QColor(150, 220, 255, 200)
+        mid = (top + bot) / 2 if c.kind == "audio" else bot
+        amp = (bot - top) / 2 if c.kind == "audio" else (bot - top)
+        if pk is None:          # still being read: a faint line
+            p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 70), 1))
+            p.drawLine(QPointF(x0, mid), QPointF(x1, mid))
+            return
+        xs = np.arange(x0, x1 + 1, dtype=np.float64)
+        loc = (xs - r.left()) / self.pps
+        if c.ramp != "None":
+            src = np.array([c.src_at(float(t)) for t in loc])
+        else:
+            src = c.in_point + loc * max(0.01, c.speed)
+        idx = np.clip((src * E.WAVE_RATE).astype(np.int64), 0, len(pk) - 1)
+        lo, hi = idx[:-1], np.minimum(np.maximum(idx[1:], idx[:-1] + 1), len(pk))
+        vals = np.array([pk[a:b].max() if b > a else pk[a] for a, b in zip(lo, hi)], dtype=np.float32)
+        gain = min(1.5, c.volume) if not c.muted else 0.0
+        vals = np.minimum(1.0, np.sqrt(vals) * gain)        # sqrt: quiet parts stay visible
+        path = QPainterPath()
+        if c.kind == "audio":
+            path.moveTo(x0, mid)
+            for i, v in enumerate(vals):
+                path.lineTo(x0 + i, mid - v * amp)
+            for i in range(len(vals) - 1, -1, -1):
+                path.lineTo(x0 + i, mid + vals[i] * amp)
+        else:
+            path.moveTo(x0, bot)
+            for i, v in enumerate(vals):
+                path.lineTo(x0 + i, bot - v * amp)
+            path.lineTo(x0 + len(vals), bot)
+        path.closeSubpath()
+        p.setPen(Qt.NoPen); p.setBrush(col)
+        p.drawPath(path)
+        p.setBrush(Qt.NoBrush)
 
     def key_hit(self, pos):
         """(ref, clip-start, key time) when pos is on a keyframe ◆, else None."""
@@ -1741,16 +1857,8 @@ class Timeline(QWidget):
                     p.drawPixmap(QPointF(x, r.top() + 19), sp)
                     x += sp.width() + 1
             p.setOpacity(1 if not ghost else 0.6)
-        if c.kind == "audio":   # simple decorative waveform
-            p.setPen(QPen(QColor(170, 235, 200, 150), 1))
-            mid = r.top() + 18 + (r.height() - 18) / 2
-            amp = (r.height() - 24) / 2
-            x = max(r.left() + 2, self.HEADER)
-            while x < min(r.right() - 2, W):
-                k = (x - r.left()) * 0.37 + c.in_point * 40
-                a = amp * (0.35 + 0.65 * abs(((k * 7.13) % 1.0) - 0.5) * 2) * (0.6 + 0.4 * abs(((k * 0.11) % 2) - 1))
-                p.drawLine(QPointF(x, mid - a), QPointF(x, mid + a))
-                x += 3
+        if c.kind == "audio" or (c.kind == "video" and c.has_audio and not c.muted):
+            self._paint_wave(p, c, r, W)
         if c.kind == "text":
             f = QFont(c.font, 11); f.setBold(c.bold)
             p.setFont(f); p.setPen(QColor(255, 236, 214))
@@ -1796,7 +1904,7 @@ class Timeline(QWidget):
             top, bot = r.top() + 22, r.bottom() - 4
             keys = sorted((c.keyframes or {}).get("volume") or [])
             pts = [QPointF(r.left(), self._vol_y(top, bot, E.kf_value(c, "volume", 0.0, c.volume)))]
-            pts += [QPointF(r.left() + kt * self.pps, self._vol_y(top, bot, kv)) for kt, kv in keys]
+            pts += [QPointF(r.left() + kt * self.pps, self._vol_y(top, bot, kv)) for kt, kv, *_e in keys]
             pts.append(QPointF(r.right(), self._vol_y(top, bot, E.kf_value(c, "volume", c.duration, c.volume))))
             p.setPen(QPen(QColor(0, 0, 0, 150), 4))
             p.drawPolyline(pts)
@@ -2148,6 +2256,11 @@ class Timeline(QWidget):
             self.sel = cur[-1] if cur else None
             self.selectionChanged.emit()
             self.update()
+            return
+        if e.button() == Qt.RightButton and self.key_hit(pos) is not None:
+            kref, _st, kt = self.key_hit(pos)
+            self._select(kref)
+            self.keyMenuRequested.emit(kref, kt)
             return
         if e.button() == Qt.RightButton:
             if ref is not None and ref not in self.selection():
@@ -2659,6 +2772,15 @@ def cutout_rgba(arr, matte, fill: str, blurred=None):
     return out
 
 
+def picture_aspect(c) -> float:
+    """Width / height of a clip's picture after rotation and crop."""
+    w, h = (c.src_w or 16), (c.src_h or 9)
+    if c.rotation % 180 == 90:
+        w, h = h, w
+    l, r_, t_, b = (max(0.0, min(0.95, x)) for x in (c.crop_l, c.crop_r, c.crop_t, c.crop_b))
+    return (w * max(0.05, 1 - l - r_)) / max(1e-6, h * max(0.05, 1 - t_ - b))
+
+
 class Deck:
     """One layer of the preview: its own media player plus the items that draw one clip.
     Two decks let the preview blend the outgoing and incoming clip during a transition."""
@@ -2989,14 +3111,24 @@ class Deck:
         if self.overlay or clip.kind not in ("video", "image"):
             self.motion.setTransform(QTransform())
             return
+        tr = QTransform()
+        if clip.reframe:
+            S = picture_aspect(clip)
+            if S > W / H:
+                pw, ph = W, W / S
+            else:
+                pw, ph = H * S, H
+            x0, y0, fw, fh = E.reframe_window(clip, S, W / H, local)
+            zr = W / max(1e-6, fw * pw)
+            tr = QTransform().scale(zr, zr).translate(-((W - pw) / 2 + x0 * pw), -((H - ph) / 2 + y0 * ph))
         z = max(1.0, E.kf_value(clip, "scale", local, clip.zoom))
         if z <= 1.0005:
-            self.motion.setTransform(QTransform())
+            self.motion.setTransform(tr)
             return
         px = min(1.0, max(0.0, E.kf_value(clip, "x", local, clip.pan_x)))
         py = min(1.0, max(0.0, E.kf_value(clip, "y", local, clip.pan_y)))
         ox, oy = (W - W / z) * px, (H - H / z) * py
-        self.motion.setTransform(QTransform().scale(z, z).translate(-ox, -oy))
+        self.motion.setTransform(tr * QTransform().scale(z, z).translate(-ox, -oy))
 
     def update_blur(self, clip: E.Clip, src_t: float, enabled: bool):
         """Fill the letterbox bars with a blurred, zoomed copy of the picture."""
@@ -3584,6 +3716,19 @@ class PropertiesPanel(QWidget):
         f.addRow(self.clear_kf_b)
         lay.addWidget(g)
 
+        g = Section("Reframe"); f = g.form
+        self.reframe_box = g
+        self.rf_on = QCheckBox("Fill the frame")
+        self.rf_on.setToolTip("Crop the clip to the video's shape so it fills it (e.g. a 16:9 clip in a 9:16 Short)")
+        g.set_check(self.rf_on)
+        self.rf_auto = QPushButton(make_icon("track"), "  Follow the person")
+        self.rf_auto.setToolTip("AI finds the person in the clip and moves the frame with them")
+        self.rf_auto.clicked.connect(lambda: self.window().auto_reframe_clip())
+        f.addRow(self.rf_auto)
+        self.rf_x = dspin(0, 100, 1, 0, " %"); f.addRow("Left / right", keyed(slid(self.rf_x), "the framing", self.rf_x))
+        self.rf_y = dspin(0, 100, 1, 0, " %"); f.addRow("Up / down", keyed(slid(self.rf_y), "the framing", self.rf_y))
+        lay.addWidget(g)
+
         g = Section("Look"); f = g.form
         self.look_box = g
         self.looks = QListWidget()
@@ -3689,6 +3834,11 @@ class PropertiesPanel(QWidget):
 
         g = Section("Rotate && crop"); f = g.form
         self.transform_box = g
+        self.stab = QComboBox(); self.stab.addItems(["Off", "Light", "Medium", "Strong"])
+        self.stab.setToolTip("Smooth out a shaky camera. ClipForge makes a steadied copy of the clip once\n"
+                             "(it zooms in a little to hide the moving edges).")
+        self.stab.activated.connect(lambda i: self.window().stabilize_clip(self.stab.itemText(i)))
+        f.addRow("Stabilize", self.stab)
         self.rot = QComboBox(); self.rot.addItems(["0°", "90°", "180°", "270°"]); f.addRow("Rotate", self.rot)
         self.flip = QCheckBox("Mirror horizontally"); f.addRow("", self.flip)
         crow = QWidget(); ch = QHBoxLayout(crow); ch.setContentsMargins(0, 0, 0, 0)
@@ -3722,7 +3872,7 @@ class PropertiesPanel(QWidget):
             "Edit": [self.timing_box, self.fade_box, self.trans_box, self.transform_box],
             "Audio": [self.audio_box, self.fx_box],
             "Look": [self.look_box, self.color_box, self.cut_box, self.mask_box, self.key_box],
-            "Motion": [self.pip_box, self.zoom_box],
+            "Motion": [self.reframe_box, self.pip_box, self.zoom_box],
             "Text": [self.title_box],
         }
         for tab, groups in placement.items():
@@ -3738,6 +3888,7 @@ class PropertiesPanel(QWidget):
               self.mask_box: (("mask", "mask_mode", "mask_x", "mask_y", "mask_w", "mask_h",
                                "mask_amount", "mask_feather"), ("mask_x", "mask_y"), (self.mask_x, self.mask_y)),
               self.cut_box: (("bg_remove", "bg_color"), (), ()),
+              self.reframe_box: (("reframe", "reframe_x", "reframe_y"), ("rx", "ry"), (self.rf_x, self.rf_y)),
               self.audio_box: (("volume", "muted", "denoise", "voice_enhance"), ("volume",), (self.vol,)),
               self.fade_box: (("fade_in", "fade_out"), (), ()),
               self.trans_box: (("transition", "transition_duration"), (), ()),
@@ -3773,6 +3924,8 @@ class PropertiesPanel(QWidget):
         for w in (self.ramp, self.voice_fx, self.mask_shape, self.mask_mode, self.cut_fill):
             w.currentIndexChanged.connect(self._commit)
         self.cut_on.toggled.connect(self._commit)
+        self.rf_on.toggled.connect(self._commit)
+        self.rf_x.valueChanged.connect(self._commit); self.rf_y.valueChanged.connect(self._commit)
         self.denoise.valueChanged.connect(self._commit)
         self.enhance.toggled.connect(self._commit)
         self.key_on.toggled.connect(self._commit)
@@ -3900,6 +4053,7 @@ class PropertiesPanel(QWidget):
         self.fx_box.setVisible(not is_text)
         self.mask_box.setVisible(where in ("main", "overlay"))
         self.cut_box.setVisible(where in ("main", "overlay") and kind in ("video", "image"))
+        self.reframe_box.setVisible(where == "main" and kind in ("video", "image"))
         self.cut_box.form.setRowVisible(self.cut_fill, where == "main")
         self.title_form.setRowVisible(self.tpos, not is_text)
         for w in self.text_only:
@@ -3939,7 +4093,12 @@ class PropertiesPanel(QWidget):
         self.mask_amt.setValue(clip.mask_amount * 100); self.mask_feather.setValue(clip.mask_feather * 100)
         self._mask_rows_on(clip.mask != "None")
         self.track_b.setEnabled(clip.kind == "video")
+        self.stab.setCurrentText(clip.stab_level if clip.stab_from and clip.stab_level else "Off")
+        self.transform_box.form.setRowVisible(self.stab, clip.kind == "video")
         self.cut_on.setChecked(clip.bg_remove)
+        self.rf_on.setChecked(clip.reframe)
+        self.rf_x.setValue(clip.reframe_x * 100); self.rf_y.setValue(clip.reframe_y * 100)
+        self.rf_auto.setEnabled(clip.kind == "video")
         self.cut_fill.setCurrentText(next((k for k, v in BG_FILLS.items() if v == clip.bg_color), "Black"))
         self._cut_status(clip)
         self.vol.setValue(int(round(clip.volume * 100))); self.vol_lbl.setText(f"{int(clip.volume * 100)}%")
@@ -4000,12 +4159,14 @@ class PropertiesPanel(QWidget):
             m.update({self.zoom_s: ("scale",) + pct, self.panx: ("x",) + pct, self.pany: ("y",) + pct})
         if self.where in ("main", "overlay"):
             m.update({self.mask_x: ("mask_x",) + pct, self.mask_y: ("mask_y",) + pct})
+        if self.where == "main":
+            m.update({self.rf_x: ("rx",) + pct, self.rf_y: ("ry",) + pct})
         return m
 
     def _key_at(self, prop):
         """Index of the keyframe at the playhead (within a frame), or -1."""
         keys = (self.clip.keyframes or {}).get(prop) or []
-        for i, (kt, _v) in enumerate(keys):
+        for i, (kt, _v, *_e) in enumerate(keys):
             if abs(kt - self.local_t) < 0.04:
                 return i
         return -1
@@ -4038,6 +4199,8 @@ class PropertiesPanel(QWidget):
         c = self.clip
         if prop in ("mask_x", "mask_y"):
             return getattr(c, prop)
+        if prop in ("rx", "ry"):
+            return c.reframe_x if prop == "rx" else c.reframe_y
         if prop == "volume":
             return c.volume
         if prop == "opacity":
@@ -4064,11 +4227,11 @@ class PropertiesPanel(QWidget):
         else:
             if not keys:
                 # first keyframe: also pin the current value at the start so there is something to animate from
-                keys.append([0.0, self._base_value(prop)])
+                keys.append([0.0, self._base_value(prop), "smooth"])
             val = to(widget.value())
             keys[:] = [k for k in keys if abs(k[0] - self.local_t) >= 0.04]
-            keys.append([round(self.local_t, 3), val])
-            keys.sort()
+            keys.append([round(self.local_t, 3), val, "smooth"])
+            keys.sort(key=lambda k: k[0])
         self.set_time(self.local_t)
         self.changed.emit()
 
@@ -4112,10 +4275,10 @@ class PropertiesPanel(QWidget):
                     c.keyframes.pop(prop, None)
             elif i < 0:
                 if not keys:
-                    keys.append([0.0, self._base_value(prop)])
+                    keys.append([0.0, self._base_value(prop), "smooth"])
                 keys[:] = [k for k in keys if abs(k[0] - self.local_t) >= 0.04]
-                keys.append([round(self.local_t, 3), to(w.value())])
-                keys.sort()
+                keys.append([round(self.local_t, 3), to(w.value()), "smooth"])
+                keys.sort(key=lambda k: k[0])
         self.set_time(self.local_t)
         self.changed.emit()
 
@@ -4271,6 +4434,10 @@ class PropertiesPanel(QWidget):
             c.mask_w, c.mask_h = self.mask_w.value() / 100, self.mask_h.value() / 100
             c.mask_amount, c.mask_feather = self.mask_amt.value() / 100, self.mask_feather.value() / 100
             self._mask_rows_on(c.mask != "None")
+            if self.where == "main" and c.kind in ("video", "image"):
+                c.reframe = self.rf_on.isChecked()
+                if self.rf_x not in keyed: c.reframe_x = self.rf_x.value() / 100
+                if self.rf_y not in keyed: c.reframe_y = self.rf_y.value() / 100
             if c.kind in ("video", "image"):
                 was = c.bg_remove
                 c.bg_remove = self.cut_on.isChecked()
@@ -4321,8 +4488,8 @@ class PropertiesPanel(QWidget):
             prop, to, _frm = keyed[sender]
             keys = c.keyframes.setdefault(prop, [])
             keys[:] = [k for k in keys if abs(k[0] - self.local_t) >= 0.04]
-            keys.append([round(self.local_t, 3), to(sender.value())])
-            keys.sort()
+            keys.append([round(self.local_t, 3), to(sender.value()), "smooth"])
+            keys.sort(key=lambda k: k[0])
             self.kf_btns[sender].setChecked(True)
         if self.where == "text":
             c.font, c.bold = self.tfont.currentText(), self.tbold.isChecked()
@@ -4385,6 +4552,197 @@ class CaptionsDialog(QDialog):
 
     def values(self):
         return self.style.currentText(), S.LANGUAGES[self.lang.currentText()], S.MODELS[self.model.currentText()]
+
+
+class TextEditDialog(QDialog):
+    """Edit by text: the timeline's speech as a transcript. Delete words, and the video is cut to match."""
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Edit by text")
+        self.setWindowFlag(Qt.Tool, True)
+        self.resize(760, 620)
+        self.words = []           # [(start, end, text)] in timeline time
+        self.removed = set()
+        self.pos = []             # [(char start, char end)] of each word in the text
+        self.sig = None
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.lang = QComboBox(); self.lang.addItems(S.LANGUAGES.keys())
+        self.model = QComboBox(); self.model.addItems(S.MODELS.keys())
+        self.go = QPushButton("Transcribe"); self.go.clicked.connect(self.transcribe)
+        top.addWidget(QLabel("Language")); top.addWidget(self.lang, 1)
+        top.addWidget(QLabel("Accuracy")); top.addWidget(self.model, 1); top.addWidget(self.go)
+        lay.addLayout(top)
+        self.hint = QLabel("Select words and press Delete — they are crossed out. Click <b>Cut the video</b> and the "
+                           "video, captions and other tracks are cut to match. Click a word to jump there.")
+        self.hint.setWordWrap(True); self.hint.setStyleSheet("color:#8a93a6;")
+        lay.addWidget(self.hint)
+        self.view = QTextEdit()
+        self.view.setReadOnly(True)
+        self.view.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.view.setStyleSheet("QTextEdit { font-size:16px; line-height:150%; padding:10px; }")
+        self.view.installEventFilter(self)
+        self.view.viewport().installEventFilter(self)
+        self.view.cursorPositionChanged.connect(self._clicked)
+        lay.addWidget(self.view, 1)
+        bot = QHBoxLayout()
+        self.del_b = QPushButton(make_icon("delete"), "  Delete selected words"); self.del_b.clicked.connect(self.delete_selection)
+        self.fill_b = QPushButton("Mark all um / uh"); self.fill_b.clicked.connect(self.mark_fillers)
+        self.keep_b = QPushButton("Keep selected"); self.keep_b.clicked.connect(self.restore_selection)
+        self.info = QLabel(""); self.info.setWordWrap(True); self.info.setStyleSheet("color:#8a93a6;")
+        self.apply_b = QPushButton("  Cut the video"); self.apply_b.setIcon(make_icon("split", "#ffffff"))
+        self.apply_b.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; padding:6px 16px; border-radius:6px; }}"
+                                   "QPushButton:disabled { background:#3a3e48; color:#8a93a6; }")
+        self.apply_b.clicked.connect(self.apply)
+        for b in (self.del_b, self.keep_b, self.fill_b):
+            bot.addWidget(b)
+        bot.addWidget(self.info, 1); bot.addWidget(self.apply_b)
+        lay.addLayout(bot)
+        self.timer = QTimer(self, interval=150, timeout=self._follow)
+        self.timer.start()
+        self._cur = -1
+        self._update_info()
+
+    # ---- transcript
+    @staticmethod
+    def signature(project):
+        return repr([(c.path, round(c.in_point, 3), round(c.out_point, 3), round(c.speed, 3), round(c.gap_before, 3))
+                     for c in project.clips])
+
+    def transcribe(self):
+        lang = S.LANGUAGES.get(self.lang.currentText())
+        model = S.MODELS.get(self.model.currentText(), "base")
+        proj = copy.deepcopy(self.win.project)
+        sig = self.signature(proj)
+
+        def work(progress, cancel):
+            progress(0.0, "Collecting the speech from your timeline…")
+            path = S.voice_mix(proj, cancel)
+            samples = S.load_audio(path)
+            shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+            return S.transcribe(samples, model, lang, progress, cancel, fillers=True)
+
+        def done(r):
+            self.set_words(r[0], sig)
+        self.win.run_bg("Transcribe", work, done)
+
+    def set_words(self, words, sig):
+        self.words, self.removed, self.sig = list(words), set(), sig
+        self.win._transcript = (self.words, sig)
+        self._render()
+
+    def _render(self):
+        from PySide6.QtGui import QTextCursor, QTextCharFormat
+        self.view.blockSignals(True)
+        self.view.clear()
+        cur = self.view.textCursor()
+        normal = QTextCharFormat(); normal.setForeground(QColor("#e6e9ef"))
+        gone = QTextCharFormat(); gone.setForeground(QColor("#ff6b6b")); gone.setFontStrikeOut(True)
+        gone.setBackground(QColor(255, 80, 80, 40))
+        filler = QTextCharFormat(); filler.setForeground(QColor("#ffc24a"))
+        self.pos = []
+        for i, (a, b, t) in enumerate(self.words):
+            if i:
+                gap = a - self.words[i - 1][1]
+                cur.insertText("\n\n" if gap > 1.5 else ("  ·  " if gap > 0.7 else " "), normal)
+            st = cur.position()
+            fmt = gone if i in self.removed else (filler if S._bare(t) in S.FILLERS else normal)
+            cur.insertText(t, fmt)
+            self.pos.append((st, cur.position()))
+        if not self.words:
+            cur.insertText("No transcript yet — click Transcribe. (The first time, the speech model is downloaded.)", normal)
+        self.view.blockSignals(False)
+        self._update_info()
+
+    def _update_info(self):
+        n = len(self.removed)
+        secs = sum(b - a for a, b in S.text_cut_spans(self.words, self.removed)) if n else 0.0
+        self.info.setText(f"{n} word{'s' if n != 1 else ''} out\n{secs:.1f} s will be cut" if n else
+                          (f"{len(self.words)} words" if self.words else ""))
+        self.apply_b.setEnabled(n > 0)
+        changed = self.sig is not None and self.sig != self.signature(self.win.project)
+        if changed and self.words:
+            self.hint.setText("<b>The timeline has changed since this transcript was made.</b> Click Transcribe "
+                              "again before cutting, so the words line up with the video.")
+            self.apply_b.setEnabled(False)
+
+    def _selected_words(self):
+        c = self.view.textCursor()
+        a, b = c.selectionStart(), c.selectionEnd()
+        if a == b:
+            return []
+        return [i for i, (s0, e0) in enumerate(self.pos) if e0 > a and s0 < b]
+
+    def delete_selection(self):
+        sel = self._selected_words()
+        if not sel:
+            return
+        self.removed |= set(sel)
+        self._render()
+
+    def restore_selection(self):
+        sel = self._selected_words()
+        self.removed -= set(sel) if sel else set(self.removed)
+        self._render()
+
+    def mark_fillers(self):
+        self.removed |= {i for i, w in enumerate(self.words) if S._bare(w[2]) in S.FILLERS}
+        self._render()
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == ev.Type.KeyPress and ev.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            self.delete_selection()
+            return True
+        return super().eventFilter(obj, ev)
+
+    def _clicked(self):
+        c = self.view.textCursor()
+        if c.hasSelection() or not self.words:
+            return
+        p = c.position()
+        for i, (s0, e0) in enumerate(self.pos):
+            if s0 <= p <= e0:
+                self.win.pause()
+                self.win.seek(self.words[i][0])
+                return
+
+    def _follow(self):
+        """Highlight the word being spoken at the playhead."""
+        if not self.words or not self.isVisible():
+            return
+        t = self.win.t
+        i = next((k for k, (a, b, _w) in enumerate(self.words) if a - 0.05 <= t < b + 0.05), -1)
+        if i == self._cur:
+            return
+        self._cur = i
+        sels = []
+        if i >= 0:
+            from PySide6.QtGui import QTextCursor
+            es = QTextEdit.ExtraSelection()
+            cur = QTextCursor(self.view.document())
+            cur.setPosition(self.pos[i][0]); cur.setPosition(self.pos[i][1], QTextCursor.KeepAnchor)
+            es.cursor = cur
+            es.format.setBackground(QColor(ACCENT))
+            es.format.setForeground(QColor("#ffffff"))
+            sels.append(es)
+            if self.win.playing:
+                vc = QTextCursor(cur); vc.clearSelection()
+                self.view.blockSignals(True); self.view.setTextCursor(vc); self.view.ensureCursorVisible()
+                self.view.blockSignals(False)
+        self.view.setExtraSelections(sels)
+
+    def apply(self):
+        spans = S.text_cut_spans(self.words, self.removed)
+        results = S.spans_to_clip_cuts(self.win.project, spans)
+        if not results:
+            QMessageBox.information(self, "Edit by text", "Those words are not on the main track, so there is nothing "
+                                    "to cut there. (Edit by text cuts the main track; the other tracks move with it.)")
+            return
+        self.win.apply_silence_cuts(results)
+        self.set_words(S.shift_words(self.words, spans), self.signature(self.win.project))
+        removed, cuts, _f = getattr(self.win, "_last_silence", (0, 0, 0))
+        self.info.setText(f"Cut {removed:.1f} s — Ctrl+Z in the main window undoes it")
 
 
 class SilenceDialog(QDialog):
@@ -5268,6 +5626,11 @@ class MainWindow(QMainWindow):
             a = cm.addAction(key); a.setCheckable(True); cg.addAction(a)
             a.triggered.connect(lambda _=False, k=key: self.canvas_combo.setCurrentText(k))
             self.canvas_actions[key] = a
+        cm.addSection("Auto reframe")
+        ar = cm.addAction(make_icon("track"), "Make it vertical 9:16, following the person")
+        ar.triggered.connect(lambda: self.auto_reframe_all("Vertical 9:16  (1080×1920)"))
+        ar = cm.addAction(make_icon("track"), "Make it square 1:1, following the person")
+        ar.triggered.connect(lambda: self.auto_reframe_all("Square 1:1  (1080×1080)"))
         cm.addSection("Empty bars")
         bg_g = QActionGroup(cm)
         self.bg_actions = {}
@@ -5481,6 +5844,7 @@ class MainWindow(QMainWindow):
         self.timeline.zoomChanged.connect(self._sync_zoom_slider)
         self.timeline.markersChanged.connect(self._refresh_all)
         self.timeline.contextRequested.connect(self.clip_menu)
+        self.timeline.keyMenuRequested.connect(self.key_menu)
         self.clipboard = []
         self._fx_clip = None
         self._cut_job, self._cut_queue = None, []
@@ -5551,6 +5915,7 @@ class MainWindow(QMainWindow):
         act(m, "Record voice-over…", self.record_voice, "Ctrl+R")
         act(m, "Auto captions…", self.auto_captions, "Ctrl+Shift+C")
         act(m, "Remove silences && filler words…", self.remove_silences, "Ctrl+Shift+X")
+        act(m, "Edit by text…", self.edit_by_text, "Ctrl+Shift+E")
         m.addSeparator()
         act(m, "Select tool", lambda: self.set_tool("select"), "V")
         act(m, "Split (blade) tool", lambda: self.set_tool("blade"), "B")
@@ -5707,6 +6072,8 @@ class MainWindow(QMainWindow):
         cl_.addWidget(big_button("Auto captions", "cc", self.auto_captions, True))
         cl_.addWidget(hint("ClipForge listens to the speech in your video and writes timed captions on their own "
                            "track, in 20+ languages. It runs on your PC — nothing is uploaded."))
+        cl_.addWidget(big_button("Edit by text…", "edit_text", self.edit_by_text))
+        cl_.addWidget(hint("Read your video as text: delete words or sentences and the video is cut to match."))
         cl_.addWidget(big_button("Remove silences && filler words…", "silence", self.remove_silences))
         cl_.addWidget(big_button("Export captions as .srt…", "import", self.export_srt))
         cl_.addStretch(1)
@@ -6440,6 +6807,41 @@ class MainWindow(QMainWindow):
         self.timeline.select_clips(pasted)
         self.statusBar().showMessage(f"Pasted {len(pasted)} clip(s)", 2000)
 
+    def key_menu(self, ref, kt):
+        """Right-click on a keyframe ◆: how the motion eases out of it, or delete it."""
+        from PySide6.QtGui import QCursor
+        c = self.timeline.clip_of(ref)
+        if c is None or not c.keyframes:
+            return
+        here = [(p, k) for p, keys in c.keyframes.items() for k in keys if abs(round(k[0], 2) - kt) < 0.006]
+        if not here:
+            return
+        cur = {E.key_ease(k) for _p, k in here}
+        m = QMenu(self)
+        hdr = m.addAction(f"Keyframe at {fmt_time(kt)} — motion after it:"); hdr.setEnabled(False)
+        for name, label in E.EASES.items():
+            a = m.addAction(label.replace("&&", "&"))
+            a.setCheckable(True); a.setChecked(cur == {name})
+            a.triggered.connect(lambda _=False, n=name: self._set_ease(c, kt, n))
+        m.addSeparator()
+        m.addAction(make_icon("delete"), "Delete this keyframe", lambda: self._delete_key(c, kt))
+        m.exec(QCursor.pos())
+
+    def _set_ease(self, c, kt, name):
+        self.snapshot()
+        for keys in c.keyframes.values():
+            for i, k in enumerate(keys):
+                if abs(round(k[0], 2) - kt) < 0.006:
+                    keys[i] = [k[0], k[1]] if name == "linear" else [k[0], k[1], name]
+        self._refresh_all()
+        self.statusBar().showMessage(f"Motion after this keyframe: {E.EASES[name].replace('&&', '&')}", 2500)
+
+    def _delete_key(self, c, kt):
+        self.snapshot()
+        c.keyframes = {p: [k for k in keys if abs(round(k[0], 2) - kt) >= 0.006] for p, keys in c.keyframes.items()}
+        c.keyframes = {p: keys for p, keys in c.keyframes.items() if keys}
+        self._refresh_all()
+
     def clip_menu(self, ref):
         from PySide6.QtGui import QCursor
         m = QMenu(self)
@@ -6463,6 +6865,11 @@ class MainWindow(QMainWindow):
                 m.addAction("Detach audio", self.detach_audio)
             if c.kind == "video":
                 m.addAction("Freeze frame", self.freeze_frame)
+                if c.stab_from:
+                    m.addAction("Remove stabilization", lambda: self.stabilize_clip("Off"))
+                else:
+                    m.addAction("Stabilize shaky video", lambda: (self.props.set_clip(c, "main" if ref[0] == -1 else "overlay"),
+                                                                  self.stabilize_clip("Medium")))
                 m.addAction("Un-reverse" if c.reversed_from else "Reverse", self.reverse_clip)
             if c.kind in ("video", "image"):
                 m.addAction(make_icon("crop"), "Crop…", self.crop_clip)
@@ -6541,6 +6948,185 @@ class MainWindow(QMainWindow):
             self.timeline.sel = (ref[0], tr.clips.index(f))
         self._refresh_all()
         self.statusBar().showMessage(f"Freeze frame added ({length:g} s) — drag its edge to change the length", 4000)
+
+    # ---- auto reframe
+    def _reframe_run(self, clips, title):
+        """Find the person in each clip (with a progress dialog) and keyframe the framing. Returns how many."""
+        import threading
+        if not X.runtime_ready() or not X.model_ready():
+            QMessageBox.warning(self, "Auto reframe", "The AI model for finding people is missing from this copy of ClipForge.")
+            return 0
+        job = {"i": 0, "p": 0.0, "done": False, "cancel": False, "res": {}}
+        work = [c.copy() for c in clips]
+
+        def run():
+            for i, wc in enumerate(work):
+                if job["cancel"]:
+                    break
+                job["i"] = i
+                try:
+                    if wc.kind == "video":
+                        job["res"][i] = X.subject_path(wc, lambda f: job.__setitem__("p", f), lambda: job["cancel"])
+                except X.Cancelled:
+                    break
+                except Exception:
+                    log(f"auto reframe failed: {traceback.format_exc()}")
+            job["done"] = True
+        dlg = QProgressDialog(title, "Cancel", 0, 100, self)
+        dlg.setWindowTitle("Auto reframe"); dlg.setMinimumDuration(0); dlg.setWindowModality(Qt.WindowModal)
+        dlg.canceled.connect(lambda: job.__setitem__("cancel", True))
+        threading.Thread(target=run, daemon=True).start()
+        while not job["done"]:
+            dlg.setLabelText(f"{title}\nClip {job['i'] + 1} of {len(work)}")
+            dlg.setValue(int((job["i"] + job["p"]) / max(1, len(work)) * 100))
+            QApplication.processEvents(); time.sleep(0.03)
+        dlg.canceled.disconnect(); dlg.close()
+        if job["cancel"]:
+            return -1
+        self.snapshot()
+        n = 0
+        for i, c in enumerate(clips):
+            c.reframe = True
+            pts = job["res"].get(i) or []
+            c.keyframes = {k: v for k, v in (c.keyframes or {}).items() if k not in ("rx", "ry")}
+            if len(pts) >= 2:
+                c.keyframes["rx"] = [[round(t, 3), round(x, 4)] for t, x, _y in pts]
+                c.keyframes["ry"] = [[round(t, 3), round(y, 4)] for t, _x, y in pts]
+                n += 1
+            elif len(pts) == 1:
+                c.reframe_x, c.reframe_y = pts[0][1], pts[0][2]
+                n += 1
+        return n
+
+    def auto_reframe_clip(self):
+        c = self.props.clip
+        if c is None or c.kind != "video" or self.props.where != "main":
+            return
+        self.pause()
+        n = self._reframe_run([c], "Finding the person in the clip…")
+        if n < 0:
+            return
+        self._refresh_all(); self.props.set_clip(c, "main")
+        self.statusBar().showMessage("The frame now follows the person" if n else
+                                     "Nobody found in this clip — it is cropped around the centre", 4000)
+
+    def auto_reframe_all(self, shape_key):
+        clips = [c for c in self.project.clips if c.kind in ("video", "image")]
+        if not clips:
+            self.statusBar().showMessage("Add some clips first", 2500)
+            return
+        self.pause()
+        if self.canvas_combo.currentText() != shape_key:
+            self.canvas_combo.setCurrentText(shape_key)
+        n = self._reframe_run(clips, "Finding the people in your clips…")
+        if n < 0:
+            return
+        self._refresh_all()
+        self.statusBar().showMessage(f"Reframed {len(clips)} clip(s); {n} follow a person. Fine-tune any clip in its "
+                                     "Motion tab → Reframe.", 6000)
+
+    def stabilize_clip(self, level: str):
+        """Off: back to the original file.  Light / Medium / Strong: play a steadied copy of the clip."""
+        c = self.props.clip
+        if c is None or c.kind != "video":
+            return
+        cur = c.stab_level if c.stab_from else "Off"
+        if level == cur:
+            return
+        self.pause()
+
+        def unstab():
+            a = c.stab_in
+            c.path, c.stab_from, c.stab_level = c.stab_from, "", ""
+            c.in_point, c.out_point = c.in_point + a, c.out_point + a
+            if c.ramp != "None":
+                c.ramp_in, c.ramp_out = c.ramp_in + a, c.ramp_out + a
+            c.stab_in = 0.0
+            if os.path.exists(c.path):
+                c.src_duration = E.probe(c.path).duration
+            c.matte = ""
+        if level == "Off":
+            self.snapshot(); unstab()
+            self._refresh_all(); self.props.set_clip(c, self.props.where)
+            if c.bg_remove:
+                self.ensure_cutout(c)
+            self.statusBar().showMessage("Clip uses the original (unsteadied) video again", 2500)
+            return
+        work = c.copy()
+        if work.stab_from:                    # change of strength: start again from the original
+            a = work.stab_in
+            work.path, work.in_point, work.out_point = work.stab_from, work.in_point + a, work.out_point + a
+        seg = work.out_point - work.in_point
+        key = hashlib.md5(f"{work.path}|{work.in_point:.3f}|{work.out_point:.3f}|{level}|v1".encode()).hexdigest()[:16]
+        dest = os.path.join(self._app_dir("stabilized"), f"steady_{key}.mp4")
+
+        def apply():
+            self.snapshot()
+            if c.stab_from:
+                unstab()
+            a = c.in_point
+            c.stab_from, c.stab_in, c.stab_level = c.path, a, level
+            c.path, c.in_point, c.out_point = dest, 0.0, c.out_point - a
+            if c.ramp != "None":
+                c.ramp_in, c.ramp_out = c.ramp_in - a, c.ramp_out - a
+            c.src_duration = E.probe(dest).duration
+            c.out_point = min(c.out_point, c.src_duration)
+            c.matte = ""              # the picture moved: the cut-out is made again
+            self._refresh_all(); self.props.set_clip(c, self.props.where)
+            if c.bg_remove:
+                self.ensure_cutout(c)
+            self.statusBar().showMessage(f"Clip stabilized ({level.lower()})", 3000)
+
+        if os.path.exists(dest) and os.path.getsize(dest) > 0:
+            apply()
+            return
+        import threading
+        wd = tempfile.mkdtemp(prefix="clipforge_stab_")
+        cmds = E.stabilize_commands(work, dest + ".part.mp4", level)
+        job = {"p": 0.0, "done": False, "rc": 0, "cancel": False, "proc": None, "err": ""}
+
+        def run():
+            import subprocess
+            for n, cmd in enumerate(cmds):
+                if job["cancel"]:
+                    break
+                pr = subprocess.Popen(cmd, cwd=wd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                      creationflags=E._NO_WINDOW)
+                job["proc"] = pr
+                for line in pr.stdout:
+                    if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                        try:
+                            t = int(line.split("=")[1]) / 1e6
+                            job["p"] = (n + min(1.0, t / max(0.1, seg))) / len(cmds)
+                        except ValueError:
+                            pass
+                pr.wait()
+                if pr.returncode != 0:
+                    job["rc"] = pr.returncode
+                    job["err"] = pr.stderr.read()[-600:]
+                    break
+            job["done"] = True
+        dlg = QProgressDialog("Stabilizing the clip… (the first pass studies the camera's movement)", "Cancel", 0, 100, self)
+        dlg.setWindowTitle("Stabilize"); dlg.setMinimumDuration(0); dlg.setWindowModality(Qt.WindowModal)
+        dlg.canceled.connect(lambda: (job.__setitem__("cancel", True), job["proc"] and job["proc"].kill()))
+        threading.Thread(target=run, daemon=True).start()
+        while not job["done"]:
+            dlg.setValue(int(job["p"] * 100))
+            QApplication.processEvents()
+            time.sleep(0.03)
+        dlg.canceled.disconnect(); dlg.close()
+        shutil.rmtree(wd, ignore_errors=True)
+        part = dest + ".part.mp4"
+        if job["cancel"] or job["rc"] != 0 or not os.path.exists(part):
+            if os.path.exists(part):
+                os.remove(part)
+            if not job["cancel"]:
+                log(f"stabilize failed: {job['err']}")
+                QMessageBox.warning(self, APP_NAME, "Could not stabilize this clip (see Help → Open error log).")
+            self.props.set_clip(c, self.props.where)
+            return
+        os.replace(part, dest)
+        apply()
 
     def reverse_clip(self):
         ref = self.timeline.sel
@@ -6864,6 +7450,21 @@ class MainWindow(QMainWindow):
             if c is not None and not c.still and c.has_audio and c.kind in ("video", "audio"):
                 out.append((r, c))
         return out
+
+    def edit_by_text(self):
+        if self.project.duration <= 0:
+            QMessageBox.information(self, APP_NAME, "Add a clip with speech to the timeline first.")
+            return
+        dlg = getattr(self, "_text_dlg", None)
+        if dlg is None:
+            dlg = self._text_dlg = TextEditDialog(self)
+            tr = getattr(self, "_transcript", None)
+            if tr:
+                dlg.set_words(*tr)
+        dlg.show(); dlg.raise_(); dlg.activateWindow()
+        dlg._update_info()
+        if not dlg.words:
+            dlg.transcribe()
 
     def remove_silences(self):
         items = self._silence_targets()
@@ -7792,7 +8393,7 @@ class MainWindow(QMainWindow):
                 if abs(k[0] - local) < 0.04:
                     k[1] = val; break
             else:
-                keys.append([round(max(0.0, local), 3), val]); keys.sort()
+                keys.append([round(max(0.0, local), 3), val, "smooth"]); keys.sort(key=lambda k: k[0])
         else:
             setattr(c, attr, val)
 
@@ -8545,6 +9146,7 @@ N — Toggle snapping
 Ctrl+R — Record voice-over
 Ctrl+Shift+C — Auto captions
 Ctrl+Shift+X — Remove silences & filler words
+Ctrl+Shift+E — Edit by text
 Ctrl+Shift+V / A — Add video / audio track
 Ctrl+T — Add text
 Ctrl+C / Ctrl+X / Ctrl+V — Copy / cut / paste at the playhead

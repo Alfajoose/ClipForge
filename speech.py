@@ -303,3 +303,64 @@ def synthesize(text: str, out_wav: str, voice: str = "", rate: int = 0) -> bool:
         r = subprocess.run(args, capture_output=True, timeout=300)
         return r.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) > 100
     return False
+
+
+# ---------------------------------------------------------------- edit by text
+def text_cut_spans(words, removed, lead: float = 0.04, tail: float = 0.06) -> list:
+    """Timeline spans [(a, b)] to cut for the removed word indexes: each run of removed words, plus the
+    pause after it (so the next kept word follows naturally), never eating into kept words."""
+    spans = []
+    n = len(words)
+    i = 0
+    while i < n:
+        if i not in removed:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and (j + 1) in removed:
+            j += 1
+        prev_end = words[i - 1][1] if i > 0 else None
+        next_start = words[j + 1][0] if j + 1 < n else None
+        a = words[i][0] - lead
+        if prev_end is not None:
+            a = max(a, prev_end + 0.02)
+        b = words[j][1] + tail
+        if next_start is not None:
+            b = max(b, next_start - 0.08)          # take the pause before the next kept word too
+            b = min(b, next_start - 0.02)
+        if b > a + 0.02:
+            spans.append((max(0.0, a), b))
+        i = j + 1
+    return spans
+
+
+def spans_to_clip_cuts(project, spans) -> list:
+    """Main-track cuts for timeline spans: [(ref, keep ranges in source time, n cuts, 0)] for each clip
+    touched (what MainWindow.apply_silence_cuts takes)."""
+    out = []
+    for i, c in enumerate(project.clips):
+        if c.kind not in ("video", "audio") or c.still:
+            continue
+        s0 = project.start_of(i)
+        d = c.duration
+        cuts = []
+        for a, b in spans:
+            la, lb = max(a, s0) - s0, min(b, s0 + d) - s0
+            if lb - la > 0.02:
+                cuts.append((c.src_at(la), c.src_at(lb)))
+        if cuts:
+            out.append(((-1, i), keep_ranges(c.in_point, c.out_point, cuts, pad=0.0, min_keep=0.05), len(cuts), 0))
+    return out
+
+
+def shift_words(words, spans) -> list:
+    """Word times after the spans are cut out of the timeline (words inside a span are dropped)."""
+    spans = sorted(spans)
+    out = []
+    for a, b, t in words:
+        mid = (a + b) / 2
+        if any(s <= mid <= e for s, e in spans):
+            continue
+        before = sum(min(e, a) - s for s, e in spans if s < a)
+        out.append((a - before, b - before, t))
+    return out

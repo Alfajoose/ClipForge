@@ -109,7 +109,35 @@ FILTERS = {
     "Dreamy": "eq=brightness=0.04:saturation=1.2,curves=all='0/0.06 1/1'",
 }
 DUCK_LEVELS = {"Light": 0.55, "Medium": 0.3, "Strong": 0.12}
-KF_PROPS = ("scale", "x", "y", "opacity", "volume", "mask_x", "mask_y")
+KF_PROPS = ("scale", "x", "y", "opacity", "volume", "mask_x", "mask_y", "rx", "ry")
+
+
+EASES = {"linear": "Linear", "smooth": "Ease in && out", "in": "Ease in (speed up)", "out": "Ease out (slow down)"}
+
+
+def _ease(u: float, kind: str) -> float:
+    if kind == "smooth":
+        return u * u * (3 - 2 * u)
+    if kind == "in":
+        return u * u
+    if kind == "out":
+        return u * (2 - u)
+    return u
+
+
+def _ease_expr(U: str, kind: str) -> str:
+    if kind == "smooth":
+        return f"({U})*({U})*(3-2*({U}))"
+    if kind == "in":
+        return f"({U})*({U})"
+    if kind == "out":
+        return f"({U})*(2-({U}))"
+    return U
+
+
+def key_ease(k) -> str:
+    """How the curve leaves keyframe k ([time, value] or [time, value, ease])."""
+    return k[2] if len(k) > 2 and k[2] in EASES else "linear"
 
 
 def kf_value(c, prop: str, t: float, default: float) -> float:
@@ -117,23 +145,27 @@ def kf_value(c, prop: str, t: float, default: float) -> float:
     keys = c.keyframes.get(prop) if c.keyframes else None
     if not keys:
         return default
-    keys = sorted(keys)
+    keys = sorted(keys, key=lambda k: k[0])
     if t <= keys[0][0]:
         return keys[0][1]
-    for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
+    for k0, k1 in zip(keys, keys[1:]):
+        t0, v0, t1, v1 = k0[0], k0[1], k1[0], k1[1]
         if t <= t1:
-            return v0 + (v1 - v0) * (t - t0) / max(1e-6, t1 - t0)
+            u = (t - t0) / max(1e-6, t1 - t0)
+            return v0 + (v1 - v0) * _ease(u, key_ease(k0))
     return keys[-1][1]
 
 
 def kf_expr(c, prop: str, default: float, var: str = "t") -> str:
-    """The same piecewise-linear curve as an ffmpeg expression in `var`."""
-    keys = sorted(c.keyframes.get(prop) or []) if c.keyframes else []
+    """The same curve as an ffmpeg expression in `var`."""
+    keys = sorted(c.keyframes.get(prop) or [], key=lambda k: k[0]) if c.keyframes else []
     if not keys:
         return f"{default:.5f}"
     expr = f"{keys[-1][1]:.5f}"
-    for (t0, v0), (t1, v1) in reversed(list(zip(keys, keys[1:]))):
-        seg = f"{v0:.5f}+({v1 - v0:.5f})*(({var})-{t0:.4f})/{max(1e-6, t1 - t0):.4f}"
+    for k0, k1 in reversed(list(zip(keys, keys[1:]))):
+        t0, v0, t1, v1 = k0[0], k0[1], k1[0], k1[1]
+        U = f"(({var})-{t0:.4f})/{max(1e-6, t1 - t0):.4f}"
+        seg = f"{v0:.5f}+({v1 - v0:.5f})*{_ease_expr(U, key_ease(k0))}"
         expr = f"if(lt({var},{t1:.4f}),{seg},{expr})"
     return f"if(lt({var},{keys[0][0]:.4f}),{keys[0][1]:.5f},{expr})"
 
@@ -145,7 +177,7 @@ def has_kf(c, prop: str) -> bool:
 def shift_keyframes(c, dt: float):
     """Move all keyframes of c by dt seconds (used when the clip's start is trimmed)."""
     if c.keyframes:
-        c.keyframes = {p: [[t + dt, v] for t, v in keys] for p, keys in c.keyframes.items()}
+        c.keyframes = {p: [[k[0] + dt] + list(k[1:]) for k in keys] for p, keys in c.keyframes.items()}
 
 
 def fade_gain(c, local: float) -> float:
@@ -730,6 +762,37 @@ def mask_chain(c, tag: str, full_frame: bool = False) -> list:
             f"[mkq{tag}][mkp{tag}]overlay=x='main_w*{X0}':y='main_h*{Y0}'"]
 
 
+WAVE_RATE = 100          # waveform peaks per second
+
+
+def audio_peaks(path: str):
+    """Loudness peaks of a file's sound, WAVE_RATE per second, 0..1 (numpy float32), or None."""
+    import numpy as np
+    sr = 8000
+    step = sr // WAVE_RATE
+    p = subprocess.Popen([find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-i", os.path.abspath(path),
+                          "-vn", "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    out = []
+    rest = b""
+    try:
+        while True:
+            buf = p.stdout.read(step * 2 * 4000)
+            if not buf:
+                break
+            buf = rest + buf
+            n = len(buf) // (step * 2) * (step * 2)
+            rest = buf[n:]
+            a = np.frombuffer(buf[:n], np.int16).reshape(-1, step)
+            out.append(np.abs(a.astype(np.int32)).max(axis=1).astype(np.float32))
+    finally:
+        p.wait()
+    if not out:
+        return None
+    pk = np.concatenate(out) / 32768.0
+    return pk.astype(np.float32)
+
+
 def detect_beats(path: str, start: float = 0.0, duration: float = 0.0):
     """Beats in a music file: (bpm, [times in seconds from `start`]). Uses an onset envelope and the
     strongest steady tempo between 70 and 180 BPM."""
@@ -832,6 +895,14 @@ class Clip:
     shadow: bool = True
     text_anim: str = "fade"           # none | fade | slide | pop | type
     reversed_from: str = ""           # original file when this clip plays a reversed copy
+    stab_from: str = ""               # original file when this clip plays a stabilized copy
+    stab_in: float = 0.0              # ... and where in the original that copy starts
+    stab_level: str = ""              # Light | Medium | Strong
+    # reframe (main track): crop the picture to the canvas shape so it fills it; the crop window's centre
+    # (fractions of the picture) can be keyframed ("rx" / "ry"), e.g. by auto reframe following a person
+    reframe: bool = False
+    reframe_x: float = 0.5
+    reframe_y: float = 0.5
     rev_in: float = 0.0               # ... and the original in/out range that was reversed
     rev_out: float = 0.0
     # main-track framing (Ken Burns): zoom >= 1 and the point the zoom is centred on
@@ -950,10 +1021,10 @@ class Clip:
         if self.kind == "text":
             t = " ".join(self.text.split())
             return "T  " + (t[:40] or "Text")
-        base = os.path.basename(self.reversed_from or self.path)
+        base = os.path.basename(self.reversed_from or self.stab_from or self.path)
         if base.startswith("freeze_") and self.kind == "image":
             return "Freeze frame"
-        return base + ("  (reversed)" if self.reversed_from else "")
+        return base + ("  (reversed)" if self.reversed_from else "") + ("  (steady)" if self.stab_from else "")
 
     def copy(self) -> "Clip":
         return Clip(**asdict(self))
@@ -1240,6 +1311,57 @@ def reverse_command(c: Clip, dest: str) -> list:
     return args
 
 
+def reframe_crop(c, aspect: float) -> str:
+    """Crop to the canvas shape around the (possibly moving) reframe centre. Uses the full source
+    resolution, so the picture stays sharp."""
+    RX = kf_expr(c, "rx", c.reframe_x)
+    RY = kf_expr(c, "ry", c.reframe_y)
+    return (f"crop=w='trunc(min(iw,ih*{aspect:.5f})/2)*2':h='trunc(min(ih,iw/{aspect:.5f})/2)*2'"
+            f":x='clip(iw*({RX})-ow/2,0,iw-ow)':y='clip(ih*({RY})-oh/2,0,ih-oh)'")
+
+
+def reframe_window(c, pic_aspect: float, aspect: float, local: float) -> tuple:
+    """(x0, y0, w, h) of the reframe crop as fractions of the picture, at `local` seconds into the clip."""
+    if pic_aspect > aspect:
+        w, h = aspect / pic_aspect, 1.0
+    else:
+        w, h = 1.0, pic_aspect / aspect
+    rx = kf_value(c, "rx", local, c.reframe_x); ry = kf_value(c, "ry", local, c.reframe_y)
+    return (min(max(0.0, rx - w / 2), 1 - w), min(max(0.0, ry - h / 2), 1 - h), w, h)
+
+
+STAB_LEVELS = {"Light": 10, "Medium": 25, "Strong": 50}     # frames of camera-path smoothing
+
+
+def has_filter(name: str) -> bool:
+    if not hasattr(has_filter, "_cache"):
+        try:
+            r = subprocess.run([find_ffmpeg(), "-hide_banner", "-filters"], capture_output=True, text=True,
+                               timeout=30, creationflags=_NO_WINDOW)
+            has_filter._cache = r.stdout
+        except Exception:
+            has_filter._cache = ""
+    return f" {name} " in has_filter._cache
+
+
+def stabilize_commands(c: Clip, dest: str, level: str = "Medium") -> list:
+    """ffmpeg commands (run in order, in a scratch folder) that write a steadied copy of the clip's
+    in..out range: a motion-analysis pass, then the smoothed, slightly zoomed picture."""
+    ff = find_ffmpeg()
+    src = ["-ss", f"{c.in_point:.4f}", "-t", f"{c.out_point - c.in_point:.4f}", "-i", os.path.abspath(c.path)]
+    base = [ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-progress", "pipe:1", "-nostats"]
+    enc = ["-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p"]
+    enc += (["-c:a", "aac", "-b:a", "192k"] if c.has_audio else ["-an"])
+    sm = STAB_LEVELS.get(level, 25)
+    if has_filter("vidstabdetect"):
+        shaky = {"Light": 4, "Medium": 6, "Strong": 9}.get(level, 6)
+        return [base + src + ["-an", "-vf", f"vidstabdetect=shakiness={shaky}:accuracy=12:result=motion.trf", "-f", "null", "-"],
+                base + src + ["-vf", f"vidstabtransform=input=motion.trf:smoothing={sm}:optzoom=1:zoomspeed=0.25"
+                              ":interpol=bicubic,unsharp=5:5:0.5:3:3:0.3"] + enc + [os.path.abspath(dest)]]
+    rx = {"Light": 16, "Medium": 32, "Strong": 64}.get(level, 32)
+    return [base + src + ["-vf", f"deshake=rx={rx}:ry={rx}:edge=mirror"] + enc + [os.path.abspath(dest)]]
+
+
 def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: str, overlay: bool,
                  bg: str = "black") -> str:
     """Filter chain for input k. Main-track clips are letterboxed to WxH; overlays are scaled
@@ -1277,6 +1399,8 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
         v.append(f"crop=iw*{max(0.05, 1 - l - r_):.4f}:ih*{max(0.05, 1 - t_ - b):.4f}:iw*{l:.4f}:ih*{t_:.4f}")
     if cut and not overlay:
         v.append(_fill_behind(c.bg_color, str(k)))
+    if c.reframe and not overlay:
+        v.append(reframe_crop(c, W / H))
     if has_mask(c):
         v.append("format=yuv420p" if not overlay else "format=yuva420p")
         v += mask_chain(c, str(k))

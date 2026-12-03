@@ -888,6 +888,44 @@ def run_selftest(app, win, app_module) -> None:
             check(c0.voice_fx == "Robot" and c0.filter == "Warm", "copy / paste effects")
             c0.voice_fx, c0.filter = "None", "None"
             win.props.set_clip(c0, "main")
+            # --- keyframe easing, edit by text, waveforms, stabilize, reframe
+            ek_ = E.Clip(cv); ek_.keyframes = {"scale": [[0.0, 0.0, "smooth"], [2.0, 1.0]]}
+            el_ = E.Clip(cv); el_.keyframes = {"scale": [[0.0, 0.0], [2.0, 1.0]]}
+            q_s, q_l = E.kf_value(ek_, "scale", 0.5, 0), E.kf_value(el_, "scale", 0.5, 0)
+            check(q_s < 0.2 and abs(q_l - 0.25) < 1e-6 and abs(E.kf_value(ek_, "scale", 1.0, 0) - 0.5) < 1e-6,
+                  f"keyframe ease in/out (smooth {q_s:.3f} vs linear {q_l:.3f} at a quarter)")
+            tp_ = E.Project(); tp_.width, tp_.height, tp_.fps = 480, 270, 25
+            tcl_ = E.Clip.from_media(E.probe(cv)); tp_.clips = [tcl_]
+            words_ = [(0.1, 0.5, "one"), (0.6, 1.0, "two"), (1.1, 1.5, "three"), (2.0, 2.4, "four")]
+            sp_ = S.text_cut_spans(words_, {1, 2})
+            cuts_ = S.spans_to_clip_cuts(tp_, sp_)
+            kept_ = sum(b - a for a, b in cuts_[0][1]) if cuts_ else 0
+            left_ = [w_[2] for w_ in S.shift_words(words_, sp_)]
+            check(len(sp_) == 1 and 0.5 < sp_[0][0] < 0.6 and 1.85 < sp_[0][1] < 2.0 and left_ == ["one", "four"]
+                  and abs(kept_ - (3.0 - (sp_[0][1] - sp_[0][0]))) < 0.05,
+                  f"edit by text: deleted words become a cut ({sp_}, keeps {kept_:.2f}s)")
+            pk_ = E.audio_peaks(click)
+            check(pk_ is not None and abs(len(pk_) - 12 * E.WAVE_RATE) < 10 and pk_.max() > 0.5,
+                  f"audio waveform peaks ({0 if pk_ is None else len(pk_)} values)")
+            sw_ = tempfile.mkdtemp(prefix="cf_stab_")
+            so_ = os.path.join(work, "steady.mp4")
+            st_ok = True
+            for cmd_ in E.stabilize_commands(E.Clip.from_media(E.probe(cv)), so_, "Medium"):
+                st_ok = st_ok and E.run_quiet(cmd_, cwd=sw_, timeout=240).returncode == 0
+            check(st_ok and os.path.isfile(so_) and abs(E.probe(so_).duration - 3.0) < 0.3,
+                  "stabilize writes a steadied copy (" + ("vidstab" if E.has_filter("vidstabdetect") else "deshake") + ")")
+            rp_ = E.Project(); rp_.width, rp_.height, rp_.fps = 270, 480, 25
+            rc_ = E.Clip.from_media(E.probe(cv)); rc_.reframe = True
+            rc_.keyframes = {"rx": [[0.0, 0.2, "smooth"], [3.0, 0.8]]}
+            rp_.clips = [rc_]; rp_.music_path = ""
+            ro_ = os.path.join(work, "reframe.mp4")
+            ra_, rwd_ = E.build_export_command(rp_, ro_, "MP4 (H.264)", "Fast")
+            rr2_ = E.run_quiet(ra_, cwd=rwd_, timeout=240)
+            x0_, _y0, w0_, _h0 = E.reframe_window(rc_, 480 / 270, 270 / 480, 0.0)
+            x1_ = E.reframe_window(rc_, 480 / 270, 270 / 480, 3.0)[0]
+            check(rr2_.returncode == 0 and x0_ < 0.05 and x1_ > 0.6 and abs(w0_ - (270 / 480) / (480 / 270)) < 1e-3,
+                  "reframe: 16:9 clip fills a 9:16 frame and the crop moves" +
+                  ("" if rr2_.returncode == 0 else f" ({rr2_.stderr[-300:]})"))
             # --- look & feel: bundled icons/font, transition cards, clip-settings sections
             ic = make_icon("split")
             check(not ic.isNull() and os.path.isfile(os.path.join(ASSETS, "icons", "scissors.svg")),
