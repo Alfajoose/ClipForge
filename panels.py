@@ -42,15 +42,15 @@ class Section(QFrame):
         h.addWidget(self.lbl); h.addStretch(1)
 
         def hbtn(text, tip):
-            b = QToolButton(); b.setText(text); b.setToolTip(tip); b.setAutoRaise(True); b.setFixedSize(26, 26)
-            b.setStyleSheet("QToolButton { color:#938b7e; font-size:15px; border-radius:3px; }"
+            b = QToolButton(); b.setText(text); b.setToolTip(tip); b.setAutoRaise(True); b.setFixedSize(30, 30)
+            b.setStyleSheet("QToolButton { color:#938b7e; font-size:18px; border-radius:3px; }"
                             "QToolButton:hover { background:#322e29; color:white; }"
                             "QToolButton:checked { color:#ffc24a; }")
             b.setVisible(False)
             h.addWidget(b)
             return b
         self.reset_b = hbtn("", "Reset this section to its defaults")
-        self.reset_b.setIcon(make_icon("reset", "#938b7e")); self.reset_b.setIconSize(QSize(15, 15))
+        self.reset_b.setIcon(make_icon("reset", "#938b7e")); self.reset_b.setIconSize(QSize(18, 18))
         self.key_b = hbtn("◇", "Keyframe everything in this section at the playhead")
         self.key_b.setCheckable(True)
         v.addWidget(hw)

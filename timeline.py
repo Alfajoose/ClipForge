@@ -393,9 +393,9 @@ class Timeline(QWidget):
             if d > 0:
                 x0, x1 = self.x_of(t0), self.x_of(t0 + d)
             else:
-                xc = self.x_of(t0); x0, x1 = xc - 9, xc + 9
-            if x1 - x0 < 18:
-                xc = (x0 + x1) / 2; x0, x1 = xc - 9, xc + 9
+                xc = self.x_of(t0); x0, x1 = xc - 13, xc + 13
+            if x1 - x0 < 26:
+                xc = (x0 + x1) / 2; x0, x1 = xc - 13, xc + 13
             hh = 24      # centred on the join, over the middle of the clips
             out.append((key, QRectF(x0, r["y"] + (r["h"] - hh) / 2 + 6, x1 - x0, hh)))
         return out
@@ -813,7 +813,7 @@ class Timeline(QWidget):
             p.drawPath(path)
             p.setPen(QColor(21, 19, 17) if has else QColor(210, 207, 200))
             p.setFont(QFont(B.UI_FONT, 9, QFont.Bold))
-            ic = make_icon("transition", "#1e1b19" if has else ("#ffffff" if hl else "#d2cfc8")).pixmap(16, 16)
+            ic = make_icon("transition", "#1e1b19" if has else ("#ffffff" if hl else "#d2cfc8")).pixmap(18, 18)
             secs = f"{dlen:.1f}s" if dlen < 9.95 else f"{dlen:.0f}s"
             if has and r.width() > 44:
                 name = E.TRANSITION_LABEL.get(c.transition, c.transition)
@@ -822,18 +822,18 @@ class Timeline(QWidget):
                     secs if fm.horizontalAdvance(name) > r.width() - 30 else name)
                 if fm.horizontalAdvance(label) > r.width() - 30:
                     label = secs
-                tw = fm.horizontalAdvance(label); x = r.center().x() - (tw + 20) / 2
+                tw = fm.horizontalAdvance(label); x = r.center().x() - (tw + 22) / 2
                 if tw + 20 > r.width() - 4:         # only the length fits: drop the icon
                     p.drawText(r, Qt.AlignCenter, label)
                 else:
-                    p.drawPixmap(QPointF(x, r.center().y() - 8), ic)
-                    p.drawText(QRectF(x + 20, r.y(), tw + 2, r.height()), Qt.AlignVCenter | Qt.AlignLeft, label)
+                    p.drawPixmap(QPointF(x, r.center().y() - 9), ic)
+                    p.drawText(QRectF(x + 22, r.y(), tw + 2, r.height()), Qt.AlignVCenter | Qt.AlignLeft, label)
                 if hl or (self._drag and self._drag.get("mode") == "tlen" and self._drag["key"] == key):
                     p.setPen(QPen(QColor("#fff1dc"), 2))          # grab handles on both ends
                     for xx in (r.left() + 2, r.right() - 2):
                         p.drawLine(QPointF(xx, r.top() + 5), QPointF(xx, r.bottom() - 5))
             else:
-                p.drawPixmap(QPointF(r.center().x() - 8, r.center().y() - 8), ic)
+                p.drawPixmap(QPointF(r.center().x() - 9, r.center().y() - 9), ic)
 
         main = self.row_for(-1)
         if not self.project.clips:

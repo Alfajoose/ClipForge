@@ -97,7 +97,7 @@ class MainWindow(QMainWindow):
         self.bin = MediaBin()
         for mode, icon, tip in ((False, "grid", "Show as cards"), (True, "list", "Show as a list")):
             vb = QToolButton(); vb.setIcon(make_icon(icon)); vb.setToolTip(tip); vb.setAutoRaise(True)
-            vb.setIconSize(QSizeF(18, 18).toSize())
+            vb.setIconSize(QSize(20, 20)); vb.setFixedSize(30, 30)
             vb.clicked.connect(lambda _=False, m=mode: self.bin.set_list_mode(m))
             hdr.addWidget(vb)
         ll.addLayout(hdr)
@@ -396,7 +396,8 @@ class MainWindow(QMainWindow):
                                 ("open", "Open project (Ctrl+O)", lambda: self.open_project()),
                                 ("save", "Save project (Ctrl+S)", lambda: self.save_project()),
                                 ("undo", "Undo (Ctrl+Z)", self.undo), ("redo", "Redo (Ctrl+Y)", self.redo)):
-            qb = QToolButton(); qb.setIcon(make_icon(icon)); qb.setIconSize(QSize(18, 18)); qb.setToolTip(tip)
+            qb = QToolButton(); qb.setIcon(make_icon(icon)); qb.setIconSize(QSize(20, 20)); qb.setToolTip(tip)
+            qb.setFixedSize(32, 30)
             qb.setAutoRaise(True); qb.clicked.connect(slot); ql.addWidget(qb)
         bl.addWidget(quick); bl.addSpacing(8)
         self.menuBar().setCornerWidget(brand, Qt.TopLeftCorner)

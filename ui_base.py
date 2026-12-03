@@ -1486,7 +1486,37 @@ def apply_dark_theme(app: QApplication):
         QAbstractSpinBox:focus, QComboBox:focus, QLineEdit:focus { border: 1px solid #ff6b2c; }
         QStatusBar { background: #171512; color: #99968f; }
         QStatusBar QLabel { color: #99968f; }
-    """)
+    """ + _arrow_qss())
+
+
+def _arrow_qss() -> str:
+    """Number-box steppers and drop-down arrows drawn as proper chevrons (the default ones are tiny)."""
+    d = os.path.join(ASSETS, "icons", "ui").replace("\\", "/")
+    u = lambda n: f'url("{d}/{n}.svg")'
+    return f"""
+        QAbstractSpinBox {{ padding-right: 24px; }}
+        QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
+            subcontrol-origin: border; width: 22px; border: none; border-left: 1px solid #3b3732; background: #2a2622; }}
+        QAbstractSpinBox::up-button {{ subcontrol-position: top right; border-top-right-radius: 3px; }}
+        QAbstractSpinBox::down-button {{ subcontrol-position: bottom right; border-bottom-right-radius: 3px;
+                                         border-top: 1px solid #34302b; }}
+        QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{ background: #3c3732; }}
+        QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {{ background: #4a2a18; }}
+        QAbstractSpinBox::up-arrow {{ image: {u("chev_up")}; width: 11px; height: 11px; }}
+        QAbstractSpinBox::down-arrow {{ image: {u("chev_down")}; width: 11px; height: 11px; }}
+        QAbstractSpinBox::up-arrow:hover {{ image: {u("chev_up_hot")}; }}
+        QAbstractSpinBox::down-arrow:hover {{ image: {u("chev_down_hot")}; }}
+        QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off {{ image: {u("chev_up_off")}; }}
+        QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off {{ image: {u("chev_down_off")}; }}
+        QAbstractSpinBox[buttonSymbols="2"] {{ padding-right: 6px; }}
+        QComboBox {{ padding-right: 28px; }}
+        QComboBox::drop-down {{ subcontrol-origin: border; subcontrol-position: top right; width: 26px;
+                               border: none; border-left: 1px solid #3b3732; }}
+        QComboBox::drop-down:hover {{ background: #3c3732; }}
+        QComboBox::down-arrow {{ image: {u("chev_down")}; width: 13px; height: 13px; }}
+        QComboBox::down-arrow:on, QComboBox::down-arrow:hover {{ image: {u("chev_down_hot")}; }}
+        QComboBox::down-arrow:disabled {{ image: {u("chev_down_off")}; }}
+    """
 
 
 # =========================================================================== logging & errors
