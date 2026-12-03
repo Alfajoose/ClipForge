@@ -773,6 +773,65 @@ def run_selftest(app, win, app_module) -> None:
             E.run_quiet(sargs, cwd=swd, timeout=240)
             sz = os.path.getsize(so) / 1e6 if os.path.isfile(so) else 0
             check(0 < sz < 0.55, f"stickers export, and a size limit keeps the file small ({sz:.2f} MB)")
+            # --- speed ramps, audio effects, masks, text to speech, beat markers
+            rc = win.project.clips[0].copy(); rc.speed = 1.0
+            rc.ramp, rc.ramp_in, rc.ramp_out = "Bullet time", rc.in_point, rc.out_point
+            plain = (rc.out_point - rc.in_point)
+            check(abs(rc.src_at(rc.duration) - rc.out_point) < 0.02 and rc.duration > plain * 1.05
+                  and min(rc.speed_at(x * rc.duration / 20) for x in range(21)) < 0.6,
+                  f"speed ramp slows the middle down ({plain:.2f}s -> {rc.duration:.2f}s)")
+            win.timeline.sel = (-1, 0); win._selection_changed()
+            pp = win.props
+            pp.ramp.setCurrentText("Speed up")
+            c0 = win.project.clips[0]
+            check(c0.ramp == "Speed up" and c0.ramp_out > c0.ramp_in, "speed ramp is set from the Edit tab")
+            pp.voice_fx.setCurrentText("Robot"); pp.reverb.setValue(40); pp.bass.setValue(6)
+            check(c0.voice_fx == "Robot" and abs(c0.reverb - 0.4) < 1e-6 and c0.bass == 6.0,
+                  "voice effect, reverb and bass are set from the Audio tab")
+            pp.mask_shape.setCurrentText("Ellipse"); pp.mask_amt.setValue(80)
+            check(c0.mask == "Ellipse" and E.has_mask(c0) and E.needs_grade(c0), "mask is set from the Look tab")
+            from PySide6.QtGui import QImage
+            qi = QImage(320, 180, QImage.Format_RGBA8888); qi.fill(QColor("#808080"))
+            for yy in range(0, 180, 2):
+                for xx in range(0, 320, 4):
+                    qi.setPixelColor(xx, yy, QColor("#ffffff"))
+            sp_c = c0.copy(); sp_c.mask_mode = "Spotlight"
+            dark = paint_mask(qi, sp_c).pixelColor(5, 5).value()
+            bl = paint_mask(qi, c0)
+            check(dark < 80 and bl.pixelColor(160, 90) != qi.pixelColor(160, 90),
+                  "mask blur / spotlight show live in the preview")
+            mp = copy.deepcopy(win.project); mp.width, mp.height, mp.fps = 640, 360, 25
+            mp.clips = mp.clips[:1]; mp.tracks = []; mp.music_path = ""
+            mo = os.path.join(work, "ramp_fx_mask.mp4")
+            margs, mwd = E.build_export_command(mp, mo, "MP4 (H.264)", "Fast")
+            E.run_quiet(margs, cwd=mwd, timeout=240)
+            md_ = E.probe(mo).duration if os.path.isfile(mo) else 0
+            check(abs(md_ - mp.clips[0].duration) < 0.3,
+                  f"ramp + robot voice + reverb + mask export ({md_:.2f}s, expected {mp.clips[0].duration:.2f}s)")
+            for k in ("mask", "voice_fx", "ramp"):
+                setattr(c0, k, "None")
+            c0.reverb = c0.bass = 0.0
+            win.props.set_clip(c0, "main")
+            voices = S.tts_voices()
+            if voices:
+                tw = os.path.join(work, "tts.wav")
+                ok_t = S.synthesize("Hello from ClipForge.", tw, voices[0][0], 0)
+                check(ok_t and E.probe(tw).duration > 0.4, f"text to speech with {voices[0][1]}")
+            else:
+                log("text to speech: no voices on this machine (skipped)")
+            click = os.path.join(work, "click120.wav")
+            E.run_quiet([ff, "-y", "-f", "lavfi", "-i",
+                         "aevalsrc='0.9*sin(2*PI*1200*t)*exp(-60*mod(t,0.5))':s=22050:d=12", click], timeout=60)
+            bpm, beats = E.detect_beats(click, 0.0, 12.0)
+            check(abs(bpm - 120) < 2 and len(beats) >= 20, f"beat detection finds 120 BPM (got {bpm:.1f}, {len(beats)} beats)")
+            old_music = win.project.music_path
+            win.project.music_path = click
+            win.timeline.sel = None
+            win.mark_beats()
+            nb = len(win.project.markers)
+            check(nb >= 5, f"Mark the beats adds markers on the timeline ({nb})")
+            win.clear_markers()
+            win.project.music_path = old_music
             # --- look & feel: bundled icons/font, transition cards, clip-settings sections
             ic = make_icon("split")
             check(not ic.isNull() and os.path.isfile(os.path.join(ASSETS, "icons", "scissors.svg")),

@@ -215,3 +215,91 @@ def keep_ranges(start: float, end: float, cuts, pad: float = 0.12, min_keep: flo
     if end - t >= min_keep:
         keep.append((t, end))
     return keep
+
+
+# ---------------------------------------------------------------- text to speech (offline)
+_PS_LIST = ("Add-Type -AssemblyName System.Speech;"
+            "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+            "$s.GetInstalledVoices()|?{$_.Enabled}|%{$v=$_.VoiceInfo;"
+            "[Console]::Out.WriteLine($v.Name+'|'+$v.Culture+'|'+$v.Gender)}")
+_PS_SAY = ("Add-Type -AssemblyName System.Speech;"
+           "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+           "$t=[IO.File]::ReadAllText($env:CF_TTS_TEXT,[Text.Encoding]::UTF8);"
+           "if($env:CF_TTS_VOICE){$s.SelectVoice($env:CF_TTS_VOICE)};"
+           "$s.Rate=[int]$env:CF_TTS_RATE;"
+           "$s.SetOutputToWaveFile($env:CF_TTS_OUT);$s.Speak($t);$s.Dispose()")
+
+
+def _powershell() -> str | None:
+    if os.name != "nt":
+        return None
+    return shutil.which("powershell") or shutil.which("powershell.exe")
+
+
+def _espeak() -> str | None:
+    return shutil.which("espeak-ng") or shutil.which("espeak")
+
+
+_VOICES = None
+
+
+def tts_voices() -> list:
+    """[(id, label)] of the computer's voices: Windows voices, else espeak voices (Linux/test)."""
+    global _VOICES
+    if _VOICES is None:
+        _VOICES = _list_voices()
+    return list(_VOICES)
+
+
+def _list_voices() -> list:
+    ps = _powershell()
+    if ps:
+        try:
+            r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", _PS_LIST],
+                               capture_output=True, text=True, timeout=30, creationflags=E._NO_WINDOW)
+            out = []
+            for line in r.stdout.splitlines():
+                parts = line.strip().split("|")
+                if len(parts) >= 3 and parts[0]:
+                    name = parts[0].replace("Microsoft ", "").replace(" Desktop", "")
+                    out.append((parts[0], f"{name}  ({parts[1]}, {parts[2].lower()})"))
+            if out:
+                return out
+        except Exception:
+            pass
+    if _espeak():
+        return [("en", "English"), ("en-us", "English (US)"), ("en+f3", "English, female"),
+                ("es", "Spanish"), ("fr", "French"), ("de", "German")]
+    return []
+
+
+def synthesize(text: str, out_wav: str, voice: str = "", rate: int = 0) -> bool:
+    """Speak `text` into a WAV file. rate: -10 (slow) .. 10 (fast). Works offline."""
+    text = (text or "").strip()
+    if not text:
+        return False
+    rate = max(-10, min(10, int(rate)))
+    ps = _powershell()
+    if ps:
+        fd, tpath = tempfile.mkstemp(suffix=".txt")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            env = dict(os.environ, CF_TTS_TEXT=tpath, CF_TTS_VOICE=voice or "", CF_TTS_RATE=str(rate),
+                       CF_TTS_OUT=out_wav)
+            r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", _PS_SAY], env=env,
+                               capture_output=True, text=True, timeout=300, creationflags=E._NO_WINDOW)
+            if r.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) > 100:
+                return True
+            print("tts (windows) failed:", r.stderr[-400:])
+        finally:
+            try:
+                os.remove(tpath)
+            except OSError:
+                pass
+    es = _espeak()
+    if es:
+        args = [es, "-v", voice or "en", "-s", str(int(175 * (1.0 + rate / 15.0))), "-w", out_wav, "--", text]
+        r = subprocess.run(args, capture_output=True, timeout=300)
+        return r.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) > 100
+    return False

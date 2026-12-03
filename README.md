@@ -77,6 +77,16 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   Runs offline on your PC (the speech model downloads once, 75–460 MB). File → Export captions as .srt
 - **Remove silences & filler words** (Ctrl+Shift+X): cuts the quiet pauses out of talking clips and, optionally,
   "um" / "uh"; everything after moves up. Adjust how quiet, how long a pause, and how much breathing room to keep
+- **Speed ramps** (Edit tab): Speed up, Slow down, Bullet time, Montage, Jump cut — the speed changes smoothly over
+  the clip, in the preview and the export
+- **Audio effects** (Audio tab → Effects): voice changer (Deep voice, Chipmunk, Robot, Phone call, Megaphone, Echo,
+  Cave, Underwater), reverb, bass and treble, with *Listen*
+- **Text to speech** (Audio → *Text to speech…*): type a line, pick one of your PC's voices and a speed, preview it,
+  and it lands on an audio track at the playhead (optionally with a matching caption). Offline
+- **Beat markers** (Audio → *Mark the beats*): finds the tempo of the music (or the selected music clip) and puts a
+  marker on every beat, so cuts and clips snap to the rhythm
+- **Masks** (Look tab → Mask): a rectangle or ellipse that blurs a face or a number plate, or spotlights one part of
+  the picture by dimming the rest; position, size, strength and soft edge. Shown live in the preview
 - **Audio clean-up** per clip: noise reduction (hum, hiss, fans, wind) and Enhance voice, with *Listen* to hear the result
 - **Volume line**: select a clip and drag its yellow volume line; double-click to add points, right-click a point to remove it
 - **Loudness** on export: −14 LUFS for YouTube / TikTok / Instagram, −16 for podcasts, −23 for TV

@@ -163,7 +163,7 @@ def fade_gain(c, local: float) -> float:
 def needs_grade(c) -> bool:
     """Does this clip have colour work the live preview can't show (shown on pause instead)?"""
     return (c.kind in ("video", "image") and
-            (c.filter not in ("", "None") or bool(c.lut_path) or c.grayscale or c.chroma_key or
+            (has_mask(c) or c.filter not in ("", "None") or bool(c.lut_path) or c.grayscale or c.chroma_key or
              abs(c.brightness) > 1e-3 or abs(c.contrast - 1) > 1e-3 or abs(c.saturation - 1) > 1e-3))
 
 
@@ -269,6 +269,7 @@ def still_command(c, src_t: float, out: str, max_w: int = 960) -> tuple[list, st
         v.append("hflip")
     v.append(f"scale='min({max_w},iw)':-2")
     v.append("format=yuv420p")
+    v += mask_chain(c, "s", full_frame=True)
     v += _color_chain(c, "s", wd, fmt="yuv420p")
     if c.chroma_key:
         v.append("format=yuva420p")
@@ -593,6 +594,179 @@ def make_filmstrip(path: str, duration: float, out_dir: str, count: int, height:
     return frames
 
 
+RAMPS = {   # speed multipliers along the clip (smoothly interpolated)
+    "None": None,
+    "Speed up": [0.35, 0.45, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2, 2.8],
+    "Slow down": [2.8, 2.2, 1.7, 1.3, 1.0, 0.8, 0.6, 0.45, 0.35],
+    "Bullet time": [1.6, 1.5, 1.0, 0.35, 0.25, 0.35, 1.0, 1.5, 1.6],
+    "Montage": [2.6, 2.2, 1.4, 0.7, 0.5, 0.7, 1.4, 2.2, 2.6],
+    "Jump cut": [3.0, 3.0, 3.0, 1.0, 1.0, 1.0, 3.0, 3.0, 3.0],
+}
+RAMP_SEGS = 12
+
+
+def _ramp_shape(pts, x):
+    x = min(1.0, max(0.0, x)) * (len(pts) - 1)
+    i = min(len(pts) - 2, int(x))
+    return pts[i] + (pts[i + 1] - pts[i]) * (x - i)
+
+
+def ramp_segments(c):
+    """[(src_a, src_b, speed)] covering the clip's source range, or None without a speed ramp."""
+    pts = RAMPS.get(c.ramp) if c.kind == "video" else None
+    r0, r1 = c.ramp_in, c.ramp_out
+    if not pts or r1 - r0 < 0.05 or c.out_point - c.in_point < 0.05:
+        return None
+    N = RAMP_SEGS
+    edges = [r0 + (r1 - r0) * i / N for i in range(1, N)]
+    bounds = [c.in_point] + [x for x in edges if c.in_point + 1e-4 < x < c.out_point - 1e-4] + [c.out_point]
+    segs = []
+    for a, b in zip(bounds, bounds[1:]):
+        cell = min(N - 1, max(0, int(((a + b) / 2 - r0) / (r1 - r0) * N)))
+        s = max(0.1, min(16.0, c.speed * _ramp_shape(pts, (cell + 0.5) / N)))
+        segs.append((a, b, s))
+    return segs
+
+
+def _ramp_setpts(c, segs) -> str:
+    """setpts expression mapping source time (0 = in point) to output time for a speed ramp."""
+    expr, o, parts = "", 0.0, []
+    for a, b, s in segs:
+        parts.append((a - c.in_point, b - c.in_point, s, o))
+        o += (b - a) / s
+    expr = f"{parts[-1][3]:.5f}+(T-{parts[-1][0]:.5f})/{parts[-1][2]:.5f}"
+    for u0, u1, s, o0 in reversed(parts[:-1]):
+        expr = f"if(lt(T,{u1:.5f}),{o0:.5f}+(T-{u0:.5f})/{s:.5f},{expr})"
+    return f"setpts=PTS-STARTPTS,setpts='({expr})/TB'"
+
+
+VOICE_FX = {
+    "None": [],
+    "Deep voice": ["asetrate=48000*0.78", "aresample=48000", "atempo=1.2821"],
+    "Chipmunk": ["asetrate=48000*1.4", "aresample=48000", "atempo=0.7143"],
+    "Robot": ["afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75"],
+    "Phone call": ["highpass=f=320", "lowpass=f=3200", "acompressor=threshold=-18dB:ratio=4:makeup=3"],
+    "Megaphone": ["highpass=f=500", "lowpass=f=4000", "acrusher=bits=10:mix=0.25", "volume=1.6"],
+    "Echo": ["aecho=0.8:0.8:320|640:0.45|0.25"],
+    "Cave": ["aecho=0.8:0.85:60|130|220|360:0.5|0.4|0.3|0.2"],
+    "Underwater": ["lowpass=f=600", "vibrato=f=4:d=0.25", "volume=1.4"],
+}
+
+
+def fx_chain(c) -> list:
+    """Voice effect, reverb and bass / treble for a clip's audio."""
+    a = list(VOICE_FX.get(c.voice_fx, []))
+    if c.reverb > 0.01:
+        r = max(0.0, min(1.0, c.reverb))
+        dec = "|".join(f"{r * k:.3f}" for k in (0.5, 0.4, 0.3, 0.22))
+        a.append(f"aecho=1.0:{1 - 0.3 * r:.3f}:43|71|113|167:{dec}")
+    if abs(c.bass) > 0.1:
+        a.append(f"bass=g={max(-12.0, min(12.0, c.bass)):.1f}")
+    if abs(c.treble) > 0.1:
+        a.append(f"treble=g={max(-12.0, min(12.0, c.treble)):.1f}")
+    if a:
+        a.append("alimiter=limit=0.97")
+    return a
+
+
+def has_mask(c) -> bool:
+    return c.mask in ("Rectangle", "Ellipse") and c.kind in ("video", "image")
+
+
+def mask_rect(c, full_frame: bool = False) -> tuple:
+    """(x0, y0, w, h) of the mask as fractions of the cropped picture (or of the whole uncropped
+    frame when full_frame, for the paused preview which works before the crop)."""
+    w = max(0.02, min(1.0, c.mask_w)); h = max(0.02, min(1.0, c.mask_h))
+    x0 = max(0.0, min(1.0 - w, c.mask_x - w / 2)); y0 = max(0.0, min(1.0 - h, c.mask_y - h / 2))
+    if full_frame and c.cropped:
+        l, r_, t_, b = (max(0.0, min(0.95, x)) for x in (c.crop_l, c.crop_r, c.crop_t, c.crop_b))
+        cw, ch = max(0.05, 1 - l - r_), max(0.05, 1 - t_ - b)
+        x0, y0, w, h = l + x0 * cw, t_ + y0 * ch, w * cw, h * ch
+    return x0, y0, w, h
+
+
+def mask_chain(c, tag: str, full_frame: bool = False) -> list:
+    """Blur inside the mask, or dim everything outside it ("Spotlight"), with a soft edge."""
+    if not has_mask(c):
+        return []
+    x0, y0, w, h = mask_rect(c, full_frame)
+    F = max(0.01, min(1.0, c.mask_feather))
+    if c.mask == "Ellipse":
+        A = f"255*clip((1-hypot((X-W/2)/(W/2),(Y-H/2)/(H/2)))/{F:.3f},0,1)"
+    else:
+        A = f"255*clip(min(min(X,W-X)/(W/2),min(Y,H-Y)/(H/2))/{F:.3f},0,1)"
+    amt = max(0.05, min(1.0, c.mask_amount))
+    crop = (f"crop=w='max(2,trunc(iw*{w:.4f}/2)*2)':h='max(2,trunc(ih*{h:.4f}/2)*2)'"
+            f":x='iw*{x0:.4f}':y='ih*{y0:.4f}'")
+    alpha = f"format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='{A}'"
+    if c.mask_mode == "Spotlight":
+        f_ = 1 - amt
+        patch = f"{crop},{alpha}"
+        base = f"colorchannelmixer=rr={f_:.3f}:gg={f_:.3f}:bb={f_:.3f}"
+    else:
+        rad = f"max(1,min(min(w,h)/2-1,min(w,h)*{amt * 0.22:.3f}))"
+        crad = f"max(0,min(min(cw,ch)/2-1,min(cw,ch)*{amt * 0.22:.3f}))"
+        patch = f"{crop},boxblur=luma_radius='{rad}':luma_power=2:chroma_radius='{crad}':chroma_power=2,{alpha}"
+        base = "null"
+    return [f"split[mka{tag}][mkb{tag}];[mka{tag}]{patch}[mkp{tag}];[mkb{tag}]{base}[mkq{tag}];"
+            f"[mkq{tag}][mkp{tag}]overlay=x='main_w*{x0:.4f}':y='main_h*{y0:.4f}'"]
+
+
+def detect_beats(path: str, start: float = 0.0, duration: float = 0.0):
+    """Beats in a music file: (bpm, [times in seconds from `start`]). Uses an onset envelope and the
+    strongest steady tempo between 70 and 180 BPM."""
+    import numpy as np
+    sr = 11025
+    args = [find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error"]
+    if start > 0:
+        args += ["-ss", f"{start:.3f}"]
+    if duration > 0:
+        args += ["-t", f"{duration:.3f}"]
+    args += ["-i", os.path.abspath(path), "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
+    r = run_quiet(args, timeout=180)
+    x = np.frombuffer(r.stdout, np.float32)
+    if r.returncode != 0 or len(x) < sr * 3:
+        return 0.0, []
+    hop, win = 256, 1024
+    n = 1 + (len(x) - win) // hop
+    idx = np.arange(win)[None, :] + hop * np.arange(n)[:, None]
+    spec = np.abs(np.fft.rfft(x[idx] * np.hanning(win), axis=1))
+    spec = np.log1p(spec * 10)
+    flux = np.maximum(0, np.diff(spec, axis=0)).sum(axis=1)
+    flux = np.concatenate([[0], flux])
+    flux -= np.convolve(flux, np.ones(16) / 16, mode="same")       # remove the slow trend
+    flux = np.maximum(flux, 0)
+    if flux.max() <= 0:
+        return 0.0, []
+    flux /= flux.max()
+    fps = sr / hop
+    # tempo: autocorrelation peak between 70 and 180 BPM (with a mild preference for ~120)
+    ac = np.correlate(flux, flux, mode="full")[len(flux) - 1:]
+    lags = np.arange(len(ac))
+    lo, hi = int(fps * 60 / 180), int(fps * 60 / 70)
+    if hi >= len(ac):
+        return 0.0, []
+    bpm_l = 60 * fps / np.maximum(lags[lo:hi + 1], 1)
+    weight = np.exp(-0.5 * (np.log2(bpm_l / 120) / 0.9) ** 2)
+    lag = lo + int(np.argmax(ac[lo:hi + 1] * weight))
+    period = lag / fps
+    # phase: the offset whose beat grid lands on the most energy, then nudge each beat to its onset
+    best, best_s = 0, -1.0
+    for off in range(lag):
+        s_ = flux[off::lag].sum()
+        if s_ > best_s:
+            best, best_s = off, s_
+    beats, i, tol = [], best, max(1, lag // 6)
+    while i < len(flux):
+        a, b = max(0, i - tol), min(len(flux), i + tol + 1)
+        j = a + int(np.argmax(flux[a:b]))
+        beats.append(round(j / fps + win / 2 / sr, 3))
+        i = j + lag
+    if len(beats) >= 4:      # the tempo from a straight line through the beats (finer than one frame)
+        period = float(np.polyfit(np.arange(len(beats)), np.array(beats), 1)[0])
+    return round(60.0 / period, 1), beats
+
+
 @dataclass
 class Clip:
     path: str
@@ -660,6 +834,24 @@ class Clip:
     # audio clean-up
     denoise: float = 0.0          # 0 = off .. 1 = strongest background-noise reduction
     voice_enhance: bool = False   # rumble filter + gentle compression + presence boost
+    # audio effects
+    voice_fx: str = "None"        # see VOICE_FX
+    reverb: float = 0.0           # 0..1
+    bass: float = 0.0             # dB, -12..12
+    treble: float = 0.0           # dB, -12..12
+    # speed ramp: a speed curve (RAMPS) laid over the source range [ramp_in, ramp_out]
+    ramp: str = "None"
+    ramp_in: float = 0.0
+    ramp_out: float = 0.0
+    # mask: blur part of the picture (faces, number plates) or dim everything around it
+    mask: str = "None"            # None | Rectangle | Ellipse
+    mask_mode: str = "Blur"       # Blur | Spotlight
+    mask_x: float = 0.5           # centre and size as fractions of the (cropped) picture
+    mask_y: float = 0.5
+    mask_w: float = 0.35
+    mask_h: float = 0.35
+    mask_amount: float = 0.6      # blur strength / how dark the outside gets
+    mask_feather: float = 0.15
 
     @classmethod
     def from_media(cls, info: MediaInfo) -> "Clip":
@@ -682,8 +874,37 @@ class Clip:
 
     @property
     def duration(self) -> float:
+        segs = ramp_segments(self)
+        if segs:
+            return sum((b - a) / s for a, b, s in segs)
         sp = 1.0 if self.kind in ("image", "text") else max(self.speed, 0.01)
         return max(0.0, (self.out_point - self.in_point) / sp)
+
+    def src_at(self, local: float) -> float:
+        """Source-file time shown `local` seconds into the clip (speed and speed ramp included)."""
+        if self.kind in ("image", "text"):
+            return self.in_point + local
+        segs = ramp_segments(self)
+        if not segs:
+            return self.in_point + local * self.speed
+        o = 0.0
+        for a, b, s in segs:
+            d = (b - a) / s
+            if local <= o + d:
+                return a + (local - o) * s
+            o += d
+        return self.out_point
+
+    def speed_at(self, local: float) -> float:
+        segs = ramp_segments(self)
+        if not segs:
+            return 1.0 if self.still else self.speed
+        o = 0.0
+        for a, b, s in segs:
+            o += (b - a) / s
+            if local <= o:
+                return s
+        return segs[-1][2]
 
     @property
     def name(self) -> str:
@@ -971,7 +1192,8 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
     if c.kind == "text":
         return _text_chain(k, c, W, H, FPS, font_name, workdir, overlay)
     sp = 1.0 if c.kind == "image" else max(c.speed, 0.01)
-    v = [f"[{k}:v]setpts=(PTS-STARTPTS)/{sp:.5f}"]
+    segs = ramp_segments(c)
+    v = [f"[{k}:v]" + (_ramp_setpts(c, segs) if segs else f"setpts=(PTS-STARTPTS)/{sp:.5f}")]
     if c.rotation == 90:
         v.append("transpose=1")
     elif c.rotation == 180:
@@ -983,6 +1205,9 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
     if c.cropped:
         l, r_, t_, b = (max(0.0, min(0.95, x)) for x in (c.crop_l, c.crop_r, c.crop_t, c.crop_b))
         v.append(f"crop=iw*{max(0.05, 1 - l - r_):.4f}:ih*{max(0.05, 1 - t_ - b):.4f}:iw*{l:.4f}:ih*{t_:.4f}")
+    if has_mask(c):
+        v.append("format=yuv420p" if not overlay else "format=yuva420p")
+        v += mask_chain(c, str(k))
     if overlay:
         # with size keyframes: work at the largest size here, animate the size at the very end
         top = max([c.pip_scale] + [k_[1] for k_ in c.keyframes.get("scale", [])]) if has_kf(c, "scale") else c.pip_scale
@@ -1055,11 +1280,22 @@ def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0,
         return None
     dur = c.duration
     sp = max(c.speed, 0.01)
-    a = [f"[{k}:a]asetpts=PTS-STARTPTS"]
-    if abs(sp - 1.0) > 1e-3:
-        a += _atempo_chain(sp)
+    segs = ramp_segments(c)
+    if segs:      # speed ramp: each piece at its own tempo, then joined
+        n = len(segs)
+        outs = "".join(f"[rpa{k}_{i}]" for i in range(n))
+        parts = [f"[{k}:a]asetpts=PTS-STARTPTS,aresample=48000,asplit={n}{outs}"]
+        for i, (sa, sb, s) in enumerate(segs):
+            parts.append(f"[rpa{k}_{i}]atrim=start={sa - c.in_point:.4f}:end={sb - c.in_point:.4f},asetpts=PTS-STARTPTS,"
+                         + ",".join(_atempo_chain(s)) + f"[rpb{k}_{i}]")
+        a = [";".join(parts) + ";" + "".join(f"[rpb{k}_{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1"]
+    else:
+        a = [f"[{k}:a]asetpts=PTS-STARTPTS"]
+        if abs(sp - 1.0) > 1e-3:
+            a += _atempo_chain(sp)
     a.append("aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo")
     a += clean_chain(c)
+    a += fx_chain(c)
     vol = c.volume * volume_mult
     if has_kf(c, "volume"):
         a.append(f"volume='max(0,{kf_expr(c, 'volume', c.volume)})*{volume_mult:.3f}':eval=frame")
@@ -1099,7 +1335,7 @@ def clean_chain(c) -> list:
 
 def listen_command(c, src_t: float, out: str, seconds: float = 8.0) -> list:
     """ffmpeg command rendering a few seconds of a clip's cleaned audio (for 'Listen')."""
-    ch = ["aresample=48000"] + clean_chain(c)
+    ch = ["aresample=48000"] + clean_chain(c) + fx_chain(c)
     vol = c.volume
     if abs(vol - 1) > 1e-3:
         ch.append(f"volume={vol:.3f}")
