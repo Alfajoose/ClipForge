@@ -751,6 +751,18 @@ def run_selftest(app, win, app_module) -> None:
             ok = fake_drop(win, flat)
             check(ok and len(win.project.clips) == n_clips + 1, "drop a file on the preview / window adds it to the timeline")
             # --- tool row above the timeline
+            old_size = win.size()
+            win.resize(900, old_size.height())
+            for _ in range(3):
+                QApplication.processEvents()
+            hid_ = [n for n in win._overflow_order if not win.toolbar_buttons[n].isVisible()]
+            fits_ = win._tbar_layout.sizeHint().width() <= win._tbar.width()
+            check(fits_ and (not hid_ or (win.more_tools_btn.isVisible() and len(win.more_tools_btn.menu().actions()) == len(hid_)))
+                  and win._side.width() >= 290 and win.props.width() >= 290,
+                  f"narrow window: panels fit, {len(hid_)} tools move into the » menu")
+            win.resize(old_size)
+            for _ in range(3):
+                QApplication.processEvents()
             check(all(b.isVisible() for b in (win.magnet_btn, win.snap_btn, win.tool_actions["blade"])),
                   "edit tools and switches are buttons above the timeline")
             # --- side panel: categories, text styles, looks

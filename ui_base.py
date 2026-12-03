@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import (Qt, QTimer, QEventLoop, QUrl, QRectF, QSizeF, QPointF, QObject, Signal,
+from PySide6.QtCore import (Qt, QTimer, QEvent, QEventLoop, QUrl, QRectF, QSizeF, QPointF, QObject, Signal,
                             QRunnable, QThreadPool, QProcess, QMimeData, QSettings, QSize)
 from PySide6.QtGui import (QAction, QColor, QFont, QPainter, QPen, QPixmap, QIcon,
                            QKeySequence, QPalette, QPainterPath, QLinearGradient, QFontMetrics, QTransform)

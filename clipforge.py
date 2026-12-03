@@ -409,6 +409,16 @@ class MainWindow(QMainWindow):
         tbar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         tbar.setStyleSheet("QFrame { background:#24211e; border-radius:3px; }")
         tll.addWidget(tbar)
+        # narrow window: the least-used tools move into a "»" menu instead of being cut off
+        self._tbar, self._tbar_layout = tbar, bar
+        self._overflow_order = [n for n in ("marker", "detach", "silence", "crop", "mirror", "reverse", "freeze",
+                                            "fx_copy", "fx_paste", "edit_text", "beat", "del_left", "del_right")
+                                if n in self.toolbar_buttons]
+        more = self.more_tools_btn = QToolButton(); more.setIcon(make_icon("more")); more.setAutoRaise(True)
+        more.setFixedSize(36, 32); more.setToolTip("More tools"); more.setPopupMode(QToolButton.InstantPopup)
+        more.setMenu(QMenu(more)); more.setVisible(False)
+        bar.insertWidget(bar.indexOf(self.toolbar_buttons["marker"]) + 1, more)     # where the hidden tools were
+        tbar.installEventFilter(self)
 
         self.timeline = Timeline(self.project)
         self.timeline.seekRequested.connect(self.seek)
@@ -437,8 +447,12 @@ class MainWindow(QMainWindow):
         vsplit.setSizes([560, 270])
         root.addWidget(vsplit)
         self.proxy_bar = QProgressBar()
-        self.proxy_bar.setRange(0, 100); self.proxy_bar.setFixedWidth(240); self.proxy_bar.setMaximumHeight(16)
-        self.proxy_bar.setTextVisible(True); self.proxy_bar.setVisible(False)
+        self.proxy_bar.setRange(0, 100); self.proxy_bar.setFixedWidth(140); self.proxy_bar.setFixedHeight(4)
+        self.proxy_bar.setTextVisible(False); self.proxy_bar.setVisible(False)
+        self.proxy_bar.setStyleSheet(f"QProgressBar {{ background:#2e2a26; border:none; border-radius:0px; }}"
+                                     f"QProgressBar::chunk {{ background:{ACCENT}; }}")
+        self.proxy_lbl = QLabel(""); self.proxy_lbl.setVisible(False); self.proxy_lbl.setStyleSheet("color:#a39d93;")
+        self.statusBar().addPermanentWidget(self.proxy_lbl)
         self.statusBar().addPermanentWidget(self.proxy_bar)
         self.rp_lbl = QLabel("")
         self.rp_lbl.setStyleSheet("color:#8fd18f; padding-right:8px;")
@@ -702,8 +716,44 @@ class MainWindow(QMainWindow):
         self.side_btns["Media"][0].setChecked(True)
         sl.addWidget(cats)
         sl.addWidget(self.side_stack, 1)
-        side.setMinimumWidth(350)
+        side.setMinimumWidth(290)
+        self._side_cats = [b for b, _i in self.side_btns.values()]
+        side.installEventFilter(self); self._side = side
         return side
+
+    def _fit_side_tabs(self):
+        """Category tabs show icon + name, or just the icon (name in the tooltip) when the panel is narrow."""
+        style = Qt.ToolButtonTextUnderIcon if self._side.width() >= 340 else Qt.ToolButtonIconOnly
+        for b in self._side_cats:
+            if b.toolButtonStyle() != style:
+                b.setToolButtonStyle(style); b.setToolTip(b.text())
+
+    def _fit_toolbar(self):
+        """Hide tools (least used first) until the row fits; hidden ones are listed in the "»" menu."""
+        bar, avail = self._tbar_layout, self._tbar.width()
+        for n in self._overflow_order:
+            self.toolbar_buttons[n].setVisible(True)
+        self.more_tools_btn.setVisible(False)
+        hidden = []
+        for n in self._overflow_order:
+            if bar.sizeHint().width() <= avail:
+                break
+            if not hidden:
+                self.more_tools_btn.setVisible(True)
+            self.toolbar_buttons[n].setVisible(False); hidden.append(n)
+        m = self.more_tools_btn.menu(); m.clear()
+        for n in reversed(hidden):
+            b = self.toolbar_buttons[n]
+            a = m.addAction(b.icon(), b.text() or b.toolTip().split("  (")[0]); a.setToolTip(b.toolTip())
+            a.triggered.connect(b.click)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Resize:
+            if obj is getattr(self, "_tbar", None):
+                self._fit_toolbar()
+            elif obj is getattr(self, "_side", None):
+                self._fit_side_tabs()
+        return super().eventFilter(obj, ev)
 
     def show_side(self, name):
         b, i = self.side_btns[name]
@@ -1068,7 +1118,7 @@ class MainWindow(QMainWindow):
     def _next_proxy(self):
         if not self._proxy_queue or not B.USE_PROXIES:
             self._proxy_proc = self._proxy_cur = None
-            self.proxy_bar.setVisible(False)
+            self.proxy_bar.setVisible(False); self.proxy_lbl.setVisible(False)
             return
         info = self._proxy_cur = self._proxy_queue.pop(0)
         out = E.proxy_path(info.path, self.proxy_dir())
@@ -1083,7 +1133,7 @@ class MainWindow(QMainWindow):
             for m in re.finditer(r"out_time_us=(\d+)", txt):
                 f = int(m.group(1)) / 1e6 / max(0.1, info.duration)
                 self.proxy_bar.setValue(int(max(0.0, min(1.0, f)) * 100))
-            self.proxy_bar.setFormat(f"Smooth preview copy {self._proxy_done + 1}/{n}  %p%")
+            self.proxy_lbl.setText(f"Smooth preview copy {self._proxy_done + 1}/{n} · {self.proxy_bar.value()}%")
 
         def finished(code, _st=None):
             if self._proxy_proc is not p:
@@ -1109,10 +1159,10 @@ class MainWindow(QMainWindow):
         p.readyReadStandardOutput.connect(progress)
         p.finished.connect(finished)
         self.proxy_bar.setValue(0)
-        self.proxy_bar.setFormat(f"Smooth preview copy {self._proxy_done + 1}/{n}  %p%")
+        self.proxy_lbl.setText(f"Smooth preview copy {self._proxy_done + 1}/{n} · {self.proxy_bar.value()}%")
         self.proxy_bar.setToolTip(f"Making a light copy of {os.path.basename(info.path)} so the preview plays smoothly.\n"
                                   "Export always uses the original file.")
-        self.proxy_bar.setVisible(True)
+        self.proxy_bar.setVisible(True); self.proxy_lbl.setVisible(True)
         p.start()
 
     def _reload_decks(self, key=None):
@@ -1144,7 +1194,7 @@ class MainWindow(QMainWindow):
                     except OSError:
                         pass
                 self._proxy_cur = None
-            self.proxy_bar.setVisible(False)
+            self.proxy_bar.setVisible(False); self.proxy_lbl.setVisible(False)
         self._reload_decks()
         self.statusBar().showMessage("Smooth preview on: heavy footage plays from light copies" if on
                                      else "Smooth preview off: the preview plays the original files", 3000)

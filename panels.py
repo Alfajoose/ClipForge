@@ -92,7 +92,7 @@ class PropertiesPanel(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setMinimumWidth(330)
+        self.setMinimumWidth(290)
         self.clip: E.Clip | None = None
         self.where = "main"
         self._loading = False
