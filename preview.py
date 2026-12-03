@@ -1,0 +1,719 @@
+"""The preview: one Deck per layer (its own media player) drawn into a QGraphicsView."""
+from __future__ import annotations
+
+from ui_base import *  # noqa: F401,F403
+import ui_base as B
+
+
+
+class _TransitionFx(QGraphicsEffect):
+    """Pixelize or dissolve-mask one preview layer while a transition plays (no-op otherwise)."""
+
+    def __init__(self):
+        super().__init__()
+        self.mode, self.k, self.mask = "", 1, None
+
+    def set(self, mode="", k=1, mask=None):
+        changed = (mode, k) != (self.mode, self.k) or mask is not self.mask
+        self.mode, self.k, self.mask = mode, k, mask
+        on = bool(mode) and not (mode == "pixel" and k <= 1)
+        if self.isEnabled() != on:
+            self.setEnabled(on)        # off = the layer draws directly, no extra cost
+        elif changed and on:
+            self.update()
+
+    def draw(self, p):
+        if not self.mode or (self.mode == "pixel" and self.k <= 1):
+            self.drawSource(p)
+            return
+        pm = self.sourcePixmap(Qt.DeviceCoordinates)
+        off = self.sourceBoundingRect(Qt.DeviceCoordinates).topLeft().toPoint()
+        if pm.isNull():
+            return
+        if self.mode == "pixel":
+            small = pm.scaled(max(1, pm.width() // self.k), max(1, pm.height() // self.k),
+                              Qt.IgnoreAspectRatio, Qt.FastTransformation)
+            pm = small.scaled(pm.size(), Qt.IgnoreAspectRatio, Qt.FastTransformation)
+        elif self.mode == "mask" and self.mask is not None:
+            pm = QPixmap(pm)
+            q = QPainter(pm)
+            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            q.drawImage(pm.rect(), self.mask)
+            q.end()
+        p.save(); p.setWorldTransform(QTransform()); p.drawPixmap(off, pm); p.restore()
+
+
+_DISSOLVE_NOISE = None
+
+
+def dissolve_mask(p: float):
+    """A random-dots mask that lets through about p of the pixels (like ffmpeg's dissolve)."""
+    global _DISSOLVE_NOISE
+    import numpy as np
+    from PySide6.QtGui import QImage
+    if _DISSOLVE_NOISE is None:
+        _DISSOLVE_NOISE = np.random.default_rng(11).random((180, 320), dtype=np.float32)
+    a = np.zeros((180, 320, 4), np.uint8)
+    a[..., 3] = (_DISSOLVE_NOISE < p) * 255
+    return QImage(a.data, 320, 180, 320 * 4, QImage.Format_RGBA8888).copy()
+
+
+class Deck:
+    """One layer of the preview: its own media player plus the items that draw one clip.
+    Two decks let the preview blend the outgoing and incoming clip during a transition."""
+
+    def __init__(self, preview: "Preview", z: float, overlay: bool = False):
+        self.preview = preview
+        self.overlay = overlay     # overlay decks have no black background and can be resized/moved
+        # container clips its children to its path, which is how wipes/circles are drawn
+        self.container = QGraphicsPathItem()
+        self.container.setPen(Qt.NoPen)
+        self.container.setFlag(QGraphicsItem.ItemClipsChildrenToShape, True)
+        self.container.setZValue(z)
+        self.fx = _TransitionFx()
+        self.container.setGraphicsEffect(self.fx)
+        # `motion` holds the picture and its bars; zoom / pan (Ken Burns) transforms it
+        self.motion = QGraphicsRectItem(self.container)
+        self.motion.setPen(Qt.NoPen); self.motion.setBrush(Qt.NoBrush)
+        self.bg = QGraphicsRectItem(self.motion)
+        self.bg.setBrush(QColor(0, 0, 0)); self.bg.setPen(Qt.NoPen)
+        # blurred copy of the picture behind it (canvas "Blur" background)
+        self.blur_bg = QGraphicsPixmapItem(self.motion)
+        self.blur_bg.setTransformationMode(Qt.SmoothTransformation)
+        from PySide6.QtWidgets import QGraphicsBlurEffect
+        eff = QGraphicsBlurEffect(); eff.setBlurRadius(28); eff.setBlurHints(QGraphicsBlurEffect.PerformanceHint)
+        self.blur_bg.setGraphicsEffect(eff)
+        self.blur_bg.setOpacity(0.85)
+        self.blur_bg.setVisible(False)
+        self._blur_key = None
+        # the picture lives in `inner`, which clips + rescales it to show a crop
+        self.inner = QGraphicsPathItem(self.motion)
+        self.inner.setPen(Qt.NoPen)
+        self.inner.setFlag(QGraphicsItem.ItemClipsChildrenToShape, True)
+        self.video = QGraphicsVideoItem(self.inner)
+        self.video.setAspectRatioMode(Qt.KeepAspectRatio)
+        self.video.nativeSizeChanged.connect(lambda _s: self._recrop())
+        self.image = QGraphicsPixmapItem(self.inner)
+        self.image.setTransformationMode(Qt.SmoothTransformation)
+        # graded frame from ffmpeg (look / LUT / colour / green screen), shown while paused
+        self.still = QGraphicsPixmapItem(self.inner)
+        self.still.setTransformationMode(Qt.SmoothTransformation)
+        self.still.setVisible(False)
+        self.still_key = None
+        self._lut = None           # live colour grading while playing (see set_live_grade)
+        self._live = False
+        self._live_busy = False
+        self.video.videoSink().videoFrameChanged.connect(self._on_frame)
+        self.text_bg = QGraphicsRectItem(self.container)
+        self.text_bg.setPen(Qt.NoPen); self.text_bg.setBrush(QColor(0, 0, 0, 115))
+        self.text = QGraphicsTextItem(self.container)
+        # text clips: box, shadow, outline and fill drawn from a text path
+        self.tgroup = QGraphicsRectItem(self.container)
+        self.tgroup.setPen(Qt.NoPen); self.tgroup.setBrush(Qt.NoBrush)
+        self.tbox = QGraphicsRectItem(self.tgroup); self.tbox.setPen(Qt.NoPen)
+        self.tbox.setBrush(QColor(0, 0, 0, 128))
+        self.tshadow = QGraphicsPathItem(self.tgroup); self.tshadow.setPen(Qt.NoPen)
+        self.tshadow.setBrush(QColor(0, 0, 0, 140))
+        self.toutline = QGraphicsPathItem(self.tgroup); self.toutline.setBrush(Qt.NoBrush)
+        self.tfill = QGraphicsPathItem(self.tgroup); self.tfill.setPen(Qt.NoPen)
+        self.tgroup.setVisible(False)
+        self.player = QMediaPlayer(preview)
+        self.audio = QAudioOutput(preview)
+        self.player.setAudioOutput(self.audio)
+        self.player.setVideoOutput(self.video)
+        self.clip_index = -1       # which timeline clip this deck currently shows
+        self.clip_sig = None       # snapshot of clip settings, to notice edits
+        self.pending_pos = None    # position to apply once the media finishes loading
+        self.want_play = False
+        self._img_path = None
+        self._src_pm = QPixmap()
+        self._clip = None
+        self.player.mediaStatusChanged.connect(self._status)
+
+    # ---- media
+    def _status(self, st):
+        if st in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia) and self.pending_pos is not None:
+            self.player.setPosition(self.pending_pos)
+            self.pending_pos = None
+            # play() or pause() is needed to leave StoppedState, otherwise no frame is drawn
+            self.player.play() if self.want_play else self.player.pause()
+
+    def is_ready(self):
+        return self.player.mediaStatus() in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia,
+                                             QMediaPlayer.BufferingMedia, QMediaPlayer.EndOfMedia)
+
+    def set_rate(self, rate: float):
+        """Speed ramps: follow the clip's current speed while it plays."""
+        rate = round(max(0.1, min(16.0, rate)), 2)
+        if abs(self.player.playbackRate() - rate) > 0.005:
+            self.player.setPlaybackRate(rate)
+
+    def set_position(self, ms: int, play: bool, tolerance_ms: int = 0):
+        self.want_play = play
+        if not self.is_ready():
+            self.pending_pos = ms
+            return
+        playing = self.player.playbackState() == QMediaPlayer.PlayingState
+        if not play:
+            if abs(self.player.position() - ms) > tolerance_ms or self.pending_pos is not None:
+                self.player.setPosition(ms)
+            if self.player.playbackState() != QMediaPlayer.PausedState:
+                self.player.pause()
+        else:
+            if not playing:
+                self.player.setPosition(ms)
+                self.player.play()
+            elif abs(self.player.position() - ms) > tolerance_ms:
+                self.player.setPosition(ms)   # resync drift
+
+    def release(self):
+        self.container.setVisible(False)
+        self.want_play = False
+        if self.player.playbackState() == QMediaPlayer.PlayingState:
+            self.player.pause()
+        self.audio.setVolume(0)
+
+    def load(self, index: int, clip: E.Clip):
+        sig = repr(sorted(clip.__dict__.items()))
+        if index == self.clip_index and sig == self.clip_sig:
+            return
+        self.clip_index, self.clip_sig = index, sig
+        if not clip.still:
+            url = QUrl.fromLocalFile(preview_source(clip.path))
+            if self.player.source() != url:
+                self.pending_pos = int(clip.in_point * 1000)
+                self.player.setSource(url)
+            self.player.setPlaybackRate(clip.speed)
+        else:
+            self.player.pause()
+        self.layout(clip)
+
+    # ---- drawing
+    def layout(self, clip: E.Clip):
+        W, H = self.preview.W, self.preview.H
+        self.set_live_grade(None)
+        self.set_still(None)
+        self.video.setOpacity(1.0)
+        self.bg.setRect(0, 0, W, H)
+        self.bg.setVisible(not self.overlay and clip.kind != "text")
+        self.tgroup.setVisible(clip.kind == "text")
+        if clip.kind != "text":
+            self.blur_bg.setVisible(False) if self.overlay else None
+        if clip.kind in ("audio", "text"):
+            self.blur_bg.setVisible(False)
+            self.inner.setPath(QPainterPath()); self.inner.setTransform(QTransform())
+            self._clip = clip
+            self.video.setVisible(False); self.image.setVisible(False)
+            self.text.setVisible(False); self.text_bg.setVisible(False)
+            return
+        if clip.kind == "image":
+            self.video.setVisible(False)
+            ip = E.media_path(clip)
+            if self._img_path != ip:
+                self._src_pm = QPixmap(ip)
+                self._img_path = ip
+            pm = self._src_pm
+            rot = clip.rotation % 360
+            boxw, boxh = (H, W) if rot in (90, 270) else (W, H)
+            if not pm.isNull():
+                pm = pm.scaled(int(boxw), int(boxh), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.image.setPixmap(pm)
+            self._place(self.image, pm.width(), pm.height(), clip, False)
+            self.image.setVisible(True)
+        else:
+            self.image.setVisible(False)
+            self._place(self.video, 0, 0, clip, True)
+            self.video.setVisible(True)
+        self._clip = clip
+        self._apply_crop(clip)
+        self._layout_text(clip)
+
+    def text_frame(self, c: E.Clip, local: float):
+        """Draw a text clip at `local` seconds into it, matching the export's animation."""
+        from PySide6.QtGui import QFontMetricsF
+        W, H = self.preview.W, self.preview.H
+        dur = max(0.01, c.duration)
+        A = min(0.5, dur / 3)
+        alpha, size, dy = 1.0, float(c.text_size) * E.kf_value(c, "scale", local, 1.0), 0.0
+        text = c.text if c.text.strip() else " "
+        anim = c.text_anim
+        if anim in ("fade", "slide", "pop", "type") and A > 0:
+            alpha = local / A if local < A else ((dur - local) / A if local > dur - A else 1.0)
+        if anim == "slide" and A > 0:
+            dy = H * 0.06 * max(0.0, 1 - local / A)
+        if anim == "pop" and A > 0:
+            size *= 0.6 + 0.4 * min(1.0, max(0.0, local / A))
+        if anim == "type":
+            A2 = min(1.2, dur / 2)
+            n = len(text)
+            text = text[:max(1, min(n, int(max(0.0, local) / A2 * n) + 1))] if A2 > 0 else text
+            alpha = 1.0
+        font = QFont(c.font); font.setBold(c.bold); font.setPixelSize(max(4, int(size)))
+        fm = QFontMetricsF(font)
+        lines = text.split("\n")
+        lh = fm.height()
+        maxw = max(fm.horizontalAdvance(ln) for ln in lines)
+        total = lh * len(lines)
+        cx, cy = W * E.kf_value(c, "x", local, c.pip_x), H * E.kf_value(c, "y", local, c.pip_y) + dy
+        path = QPainterPath()
+        for i, ln in enumerate(lines):
+            path.addText(cx - maxw / 2, cy - total / 2 + i * lh + fm.ascent(), font, ln)
+        self.tfill.setPath(path); self.tfill.setBrush(QColor(c.text_color))
+        self.toutline.setPath(path)
+        self.toutline.setPen(QPen(QColor(0, 0, 0, 217), max(0, c.outline) * 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        self.toutline.setVisible(c.outline > 0)
+        self.tshadow.setPath(path.translated(4, 4)); self.tshadow.setVisible(c.shadow)
+        self.tbox.setRect(cx - maxw / 2 - 18, cy - total / 2 - 18, maxw + 36, total + 36)
+        self.tbox.setVisible(c.text_box)
+        if E.has_kf(c, "opacity"):
+            alpha *= E.kf_value(c, "opacity", local, c.opacity)
+        self.tgroup.setOpacity(max(0.0, min(1.0, alpha)))
+        self.tgroup.setVisible(True)
+
+    def set_live_grade(self, lut):
+        """Grade every video frame with a colour lookup table as it plays (None = off)."""
+        if lut is None:
+            if self._live:
+                self._live = False
+                self._lut = None
+                self.video.setOpacity(1.0)
+                if self.still_key is None:
+                    self.still.setVisible(False)
+            return
+        self._lut = lut
+        if not self._live:
+            self._live = True
+            self.video.setOpacity(0.0)     # keep it running (it feeds the frames), but draw ours instead
+
+    def _on_frame(self, frame):
+        if not self._live or self._lut is None or self._live_busy or self._clip is None:
+            return
+        self._live_busy = True
+        try:
+            import numpy as np
+            from PySide6.QtGui import QImage
+            img = frame.toImage()                # already upright (phone rotation applied)
+            if img.isNull():
+                return
+            W, H = self.preview.W, self.preview.H
+            vw = max(64, min(1280, int(self.preview.viewport().width() * 1.0)))
+            if img.width() > vw:
+                img = img.scaledToWidth(vw, Qt.FastTransformation)
+            img = img.convertToFormat(QImage.Format_RGBA8888)
+            w, h, bpl = img.width(), img.height(), img.bytesPerLine()
+            arr = np.frombuffer(img.constBits(), np.uint8, count=bpl * h).reshape(h, bpl // 4, 4)[:, :w]
+            out = np.ascontiguousarray(E.apply_lut(arr, self._lut) if self._lut is not True else arr)
+            c = self._clip
+            if E.has_cutout(c) and c.kind == "video":
+                m = self._live_matte(c, frame, w, h)
+                if m is not None:
+                    fill = c.bg_color or ("#000000" if self in self.preview.decks else "")
+                    blurred = None
+                    if fill == "blur":
+                        sm = QImage(out.data, w, h, w * 4, QImage.Format_RGBA8888)
+                        bq = sm.scaled(max(2, w // 24), max(2, h // 24), Qt.IgnoreAspectRatio, Qt.SmoothTransformation) \
+                               .scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation) \
+                               .convertToFormat(QImage.Format_RGBA8888)
+                        blurred = np.frombuffer(bq.constBits(), np.uint8,
+                                                count=bq.bytesPerLine() * h).reshape(h, bq.bytesPerLine() // 4, 4)[:, :w]
+                    out = np.ascontiguousarray(cutout_rgba(out, m, fill, blurred))
+            qi = QImage(out.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
+            rot = c.rotation % 360
+            if rot or c.flip_h:
+                tf = QTransform().rotate(rot)
+                if c.flip_h:
+                    tf = tf * QTransform().scale(-1, 1)
+                qi = qi.transformed(tf)
+            if E.has_mask(c):
+                qi = paint_mask(qi, c, getattr(self, "mask_local", 0.0))
+            pm = QPixmap.fromImage(qi)
+            sc = min(W / pm.width(), H / pm.height())
+            self.still.setPixmap(pm)
+            self.still.setScale(sc)
+            self.still.setPos((W - pm.width() * sc) / 2, (H - pm.height() * sc) / 2)
+            self.still.setVisible(True)
+            self.still_key = None
+        except Exception as ex:
+            log(f"live grade failed: {ex}")
+            self.set_live_grade(None)
+        finally:
+            self._live_busy = False
+
+    def _live_matte(self, c, frame, w, h):
+        """The background-removal matte for this video frame, scaled to (w, h)."""
+        import numpy as np
+        from PySide6.QtGui import QImage
+        if getattr(self, "_matte_key", None) != c.matte:
+            self._matte_key = c.matte
+            self._matte_pv = X.preview_matte(c.matte)
+        pv = self._matte_pv
+        if pv is None:
+            return None
+        arr, fps, start = pv
+        st = frame.startTime()
+        src = st / 1e6 if st is not None and st >= 0 else self.player.position() / 1000.0
+        i = max(0, min(len(arr) - 1, int(round((src - start) * fps))))
+        m = np.ascontiguousarray(arr[i])
+        mq = QImage(m.data, m.shape[1], m.shape[0], m.shape[1], QImage.Format_Grayscale8) \
+            .scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        bpl = mq.bytesPerLine()
+        return np.frombuffer(mq.constBits(), np.uint8, count=bpl * h).reshape(h, bpl)[:, :w].copy()
+
+    def set_still(self, pm: QPixmap | None, key=None):
+        """Show a graded frame in place of the live picture (None = back to live video)."""
+        if pm is None or pm.isNull():
+            if self.still.isVisible() and not self._live:
+                self.still.setVisible(False)
+                self.video.setOpacity(1.0)
+                c = self._clip
+                if c is not None:
+                    self.video.setVisible(c.kind == "video")
+                    self.image.setVisible(c.kind == "image")
+            self.still_key = None
+            return
+        W, H = self.preview.W, self.preview.H
+        sc = min(W / pm.width(), H / pm.height())
+        self.still.setPixmap(pm)
+        self.still.setScale(sc)
+        self.still.setPos((W - pm.width() * sc) / 2, (H - pm.height() * sc) / 2)
+        self.still.setVisible(True)
+        if self.video.isVisible():
+            self.video.setOpacity(0.0)
+        self.image.setVisible(False)
+        self.still_key = key
+
+    def apply_motion(self, clip: E.Clip, local: float):
+        """Zoom & pan of a main-track clip (static or keyframed), same maths as the export."""
+        W, H = self.preview.W, self.preview.H
+        if self.overlay or clip.kind not in ("video", "image"):
+            self.motion.setTransform(QTransform())
+            return
+        tr = QTransform()
+        if clip.reframe:
+            S = picture_aspect(clip)
+            if S > W / H:
+                pw, ph = W, W / S
+            else:
+                pw, ph = H * S, H
+            x0, y0, fw, fh = E.reframe_window(clip, S, W / H, local)
+            zr = W / max(1e-6, fw * pw)
+            tr = QTransform().scale(zr, zr).translate(-((W - pw) / 2 + x0 * pw), -((H - ph) / 2 + y0 * ph))
+        z = max(1.0, E.kf_value(clip, "scale", local, clip.zoom))
+        if z <= 1.0005:
+            self.motion.setTransform(tr)
+            return
+        px = min(1.0, max(0.0, E.kf_value(clip, "x", local, clip.pan_x)))
+        py = min(1.0, max(0.0, E.kf_value(clip, "y", local, clip.pan_y)))
+        ox, oy = (W - W / z) * px, (H - H / z) * py
+        self.motion.setTransform(tr * QTransform().scale(z, z).translate(-ox, -oy))
+
+    def update_blur(self, clip: E.Clip, src_t: float, enabled: bool):
+        """Fill the letterbox bars with a blurred, zoomed copy of the picture."""
+        if not enabled or self.overlay or clip.kind not in ("video", "image"):
+            self.blur_bg.setVisible(False)
+            return
+        W, H = self.preview.W, self.preview.H
+        if clip.kind == "image":
+            key, pm = (clip.path, -1), self._src_pm
+        else:
+            frames = B.STRIPS.frames.get(clip.path) or []
+            if frames:
+                j = min(range(len(frames)), key=lambda k: abs(frames[k][0] - src_t))
+                key, pm = (clip.path, j), frames[j][1]
+            else:
+                key, pm = (clip.path, -2), B.THUMBS.pix.get(clip.path)
+        key = key + (clip.rotation, clip.flip_h, W, H)
+        if pm is None or pm.isNull():
+            self.blur_bg.setVisible(False)
+            return
+        if key != self._blur_key:
+            self._blur_key = key
+            tf = QTransform().rotate(clip.rotation % 360)
+            if clip.flip_h:
+                tf = tf * QTransform().scale(-1, 1)
+            src = pm.transformed(tf)
+            sc = max(W / src.width(), H / src.height()) * 1.05
+            small = src.scaled(max(2, int(src.width() * sc / 6)), max(2, int(src.height() * sc / 6)),
+                               Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            self.blur_bg.setPixmap(small)
+            self.blur_bg.setScale(6)
+            self.blur_bg.setPos((W - small.width() * 6) / 2, (H - small.height() * 6) / 2)
+        self.blur_bg.setVisible(True)
+
+    def _recrop(self):
+        if self._clip is not None and self._clip.kind == "video":
+            self._apply_crop(self._clip)
+
+    def _apply_crop(self, clip: E.Clip):
+        """Show only the crop region of the picture, scaled up to fit the canvas (like the export)."""
+        W, H = self.preview.W, self.preview.H
+        full = QPainterPath(); full.addRect(0, 0, W, H)
+        if not clip.cropped:
+            self.inner.setPath(full)
+            self.inner.setTransform(QTransform())
+            return
+        rot = clip.rotation % 360
+        if clip.kind == "image":
+            pm = self.image.pixmap()
+            sw, sh = pm.width(), pm.height()
+            if rot in (90, 270):
+                sw, sh = sh, sw
+        else:
+            ns = self.video.nativeSize()
+            # the probed size already accounts for phone rotation flags; the player's native size doesn't
+            sw, sh = (clip.src_w, clip.src_h) if clip.src_w and clip.src_h else (
+                (ns.width(), ns.height()) if ns.isValid() and ns.width() > 0 else (W, H))
+            if not sw or not sh:
+                sw, sh = W, H
+            if rot in (90, 270):
+                sw, sh = sh, sw
+            sc = min(W / sw, H / sh)
+            sw, sh = sw * sc, sh * sc
+        if sw <= 0 or sh <= 0:
+            self.inner.setPath(full); self.inner.setTransform(QTransform())
+            return
+        R = QRectF((W - sw) / 2, (H - sh) / 2, sw, sh)
+        l, r_, t_, b = (max(0.0, min(0.95, x)) for x in (clip.crop_l, clip.crop_r, clip.crop_t, clip.crop_b))
+        cr = QRectF(R.left() + l * R.width(), R.top() + t_ * R.height(),
+                    max(1.0, R.width() * (1 - l - r_)), max(1.0, R.height() * (1 - t_ - b)))
+        path = QPainterPath(); path.addRect(cr)
+        self.inner.setPath(path)
+        s = min(W / cr.width(), H / cr.height())
+        self.inner.setTransform(QTransform().translate(W / 2, H / 2).scale(s, s)
+                                .translate(-cr.center().x(), -cr.center().y()))
+
+    def _place(self, item, w, h, clip: E.Clip, is_video: bool):
+        """Fit content of size (w,h) into the canvas honoring rotation & mirror."""
+        W, H = self.preview.W, self.preview.H
+        rot = clip.rotation % 360
+        boxw, boxh = (H, W) if rot in (90, 270) else (W, H)
+        item.setRotation(0)
+        item.setTransform(QTransform())
+        if is_video:
+            item.setSize(QSizeF(boxw, boxh))
+            cw, ch = boxw, boxh
+        else:
+            cw, ch = w, h
+        item.setTransformOriginPoint(cw / 2, ch / 2)
+        item.setPos((W - cw) / 2, (H - ch) / 2)
+        item.setRotation(rot)
+        if clip.flip_h:
+            item.setTransform(QTransform().translate(cw / 2, 0).scale(-1, 1).translate(-cw / 2, 0))
+
+    def _layout_text(self, clip):
+        W, H = self.preview.W, self.preview.H
+        t = clip.text.strip()
+        self.text.setVisible(bool(t))
+        self.text_bg.setVisible(bool(t) and clip.text_box)
+        if not t:
+            return
+        f = QFont("Arial"); f.setBold(True); f.setPixelSize(max(6, int(clip.text_size)))
+        self.text.setFont(f)
+        self.text.setDefaultTextColor(QColor(clip.text_color))
+        self.text.setPlainText(clip.text)
+        self.text.document().setDocumentMargin(0)
+        br = self.text.boundingRect()
+        x = (W - br.width()) / 2
+        y = {"top": H * 0.07, "center": (H - br.height()) / 2}.get(clip.text_pos, H - br.height() - H * 0.07)
+        self.text.setPos(x, y)
+        self.text_bg.setRect(x - 14, y - 14, br.width() + 28, br.height() + 28)
+
+    def apply_pip(self, clip: E.Clip, local: float = 0.0):
+        """Position/size/opacity of an overlay clip (picture-in-picture), keyframes included."""
+        W, H = self.preview.W, self.preview.H
+        self.reset_effect()
+        if clip.kind == "text":           # text positions itself (opacity keyframes in text_frame)
+            self.container.setOpacity(1.0 if E.has_kf(clip, "opacity") else max(0.0, min(1.0, clip.opacity)))
+            return
+        c = self.container
+        c.setScale(max(0.02, E.kf_value(clip, "scale", local, clip.pip_scale)))
+        c.setPos((E.kf_value(clip, "x", local, clip.pip_x) - 0.5) * W,
+                 (E.kf_value(clip, "y", local, clip.pip_y) - 0.5) * H)
+        c.setOpacity(max(0.0, min(1.0, E.kf_value(clip, "opacity", local, clip.opacity))))
+
+    def reset_effect(self):
+        W, H = self.preview.W, self.preview.H
+        c = self.container
+        path = QPainterPath(); path.addRect(0, 0, W, H)
+        c.setPath(path)
+        c.setPos(0, 0)
+        c.setOpacity(1.0)
+        c.setTransformOriginPoint(W / 2, H / 2)
+        c.setScale(1.0)
+        c.setVisible(True)
+        self.fx.set()
+
+
+class Preview(QGraphicsView):
+    def __init__(self):
+        super().__init__()
+        self.scene_ = QGraphicsScene(self)
+        self.setScene(self.scene_)
+        self.setBackgroundBrush(QColor(12, 12, 14))
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setRenderHint(QPainter.SmoothPixmapTransform)
+        self.W, self.H = 1920, 1080
+        self.canvas = QGraphicsRectItem()
+        self.canvas.setBrush(QColor(0, 0, 0)); self.canvas.setPen(Qt.NoPen)
+        self.scene_.addItem(self.canvas)
+        self.decks = [Deck(self, 1), Deck(self, 2)]
+        for d in self.decks:
+            self.scene_.addItem(d.container)
+            d.container.setVisible(False)
+        self.flash = QGraphicsRectItem()          # used by fade-to-black / fade-to-white
+        self.flash.setPen(Qt.NoPen); self.flash.setZValue(5); self.flash.setVisible(False)
+        self.extra: dict = {}                     # (track, clip) -> Deck for clips on extra tracks
+        self.spare: list = []
+        self.scene_.addItem(self.flash)
+        self.placeholder = QGraphicsTextItem("No clip")
+        self.placeholder.setDefaultTextColor(QColor(110, 110, 120))
+        self.scene_.addItem(self.placeholder)
+        # outline + corner handles of the selected overlay / text (drag to move, corners or wheel to resize)
+        self.host = None
+        pen = QPen(QColor(ACCENT), 2); pen.setCosmetic(True)
+        self.sel_box = QGraphicsRectItem(); self.sel_box.setPen(pen); self.sel_box.setBrush(Qt.NoBrush)
+        self.sel_box.setZValue(1000); self.sel_box.setVisible(False)
+        self.scene_.addItem(self.sel_box)
+        self.handles = []
+        for _ in range(4):
+            h = QGraphicsRectItem(); h.setPen(pen); h.setBrush(QColor("white")); h.setZValue(1001); h.setVisible(False)
+            self.scene_.addItem(h); self.handles.append(h)
+        gpen = QPen(QColor(255, 80, 200), 1, Qt.DashLine); gpen.setCosmetic(True)
+        self.guides = [QGraphicsRectItem() for _ in range(2)]   # centre lines shown while snapping
+        for g in self.guides:
+            g.setPen(gpen); g.setZValue(999); g.setVisible(False); self.scene_.addItem(g)
+        self.setMouseTracking(True)
+        self.setAcceptDrops(False)              # files dropped on the preview go to the window
+        self.viewport().setAcceptDrops(False)
+        self.set_canvas(1920, 1080)
+
+    def px(self) -> float:
+        """Scene units per screen pixel."""
+        s = self.transform().m11()
+        return 1.0 / s if s > 0 else 1.0
+
+    def show_selection(self, rect):
+        """Outline `rect` (scene coordinates) with corner handles; None hides it."""
+        on = rect is not None and rect.width() > 0
+        self.sel_box.setVisible(on)
+        for h in self.handles:
+            h.setVisible(on)
+        if not on:
+            return
+        self.sel_box.setRect(rect)
+        r = 5 * self.px()
+        for h, p in zip(self.handles, (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight())):
+            h.setRect(p.x() - r, p.y() - r, 2 * r, 2 * r)
+
+    def show_guides(self, vx: bool, hy: bool):
+        W, H = self.W, self.H
+        self.guides[0].setRect(W / 2, 0, 0, H); self.guides[0].setVisible(vx)
+        self.guides[1].setRect(0, H / 2, W, 0); self.guides[1].setVisible(hy)
+
+    def mousePressEvent(self, e):
+        if self.host is None or not self.host.preview_press(self.mapToScene(e.position().toPoint()), e):
+            super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.host is None or not self.host.preview_move(self.mapToScene(e.position().toPoint()), e):
+            super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.host is None or not self.host.preview_release(self.mapToScene(e.position().toPoint()), e):
+            super().mouseReleaseEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if self.host is None or not self.host.preview_double(self.mapToScene(e.position().toPoint()), e):
+            super().mouseDoubleClickEvent(e)
+
+    def wheelEvent(self, e):
+        if self.host is None or not self.host.preview_wheel(self.mapToScene(e.position().toPoint()), e):
+            super().wheelEvent(e)
+
+    def set_canvas(self, w, h):
+        self.W, self.H = w, h
+        self.canvas.setRect(0, 0, w, h)
+        self.flash.setRect(0, 0, w, h)
+        self.scene_.setSceneRect(0, 0, w, h)
+        f = QFont("Segoe UI"); f.setPixelSize(int(h * 0.05))
+        self.placeholder.setFont(f)
+        br = self.placeholder.boundingRect()
+        self.placeholder.setPos((w - br.width()) / 2, (h - br.height()) / 2)
+        for d in self.decks + list(self.extra.values()) + self.spare:
+            d.clip_sig = None          # force re-layout at the new size
+        self.refit()
+
+    def refit(self):
+        self.fitInView(self.scene_.sceneRect(), Qt.KeepAspectRatio)
+
+    def overlay_deck(self, key):
+        if key in self.extra:
+            return self.extra[key]
+        d = self.spare.pop() if self.spare else None
+        if d is None:
+            if len(self.extra) >= 8:     # keep the number of players bounded
+                return None
+            d = Deck(self, 10, overlay=True)
+            self.scene_.addItem(d.container)
+        d.clip_index, d.clip_sig = -1, None
+        self.extra[key] = d
+        return d
+
+    def free_overlay(self, key):
+        d = self.extra.pop(key, None)
+        if d is not None:
+            d.release()
+            self.spare.append(d)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.refit()
+
+    def apply_transition(self, kind: str, p: float, out_deck: Deck, in_deck: Deck):
+        """Draw transition `kind` at progress p (0..1) between two decks, mirroring ffmpeg's xfade."""
+        W, H = self.W, self.H
+        p = max(0.0, min(1.0, p))
+        out_deck.reset_effect(); in_deck.reset_effect()
+        out_deck.container.setZValue(1); in_deck.container.setZValue(2)
+        self.flash.setVisible(False)
+        c = in_deck.container
+        if kind in ("wipeleft", "wiperight", "wipeup", "wipedown"):
+            r = {"wipeleft": QRectF(W * (1 - p), 0, W * p, H), "wiperight": QRectF(0, 0, W * p, H),
+                 "wipeup": QRectF(0, H * (1 - p), W, H * p), "wipedown": QRectF(0, 0, W, H * p)}[kind]
+            path = QPainterPath(); path.addRect(r); c.setPath(path)
+        elif kind in ("slideleft", "slideright", "slideup", "slidedown"):
+            dx, dy = {"slideleft": (-W, 0), "slideright": (W, 0), "slideup": (0, -H), "slidedown": (0, H)}[kind]
+            out_deck.container.setPos(dx * p, dy * p)
+            c.setPos(-dx * (1 - p), -dy * (1 - p))
+        elif kind in ("circleopen", "circleclose"):
+            R = (W ** 2 + H ** 2) ** 0.5 / 2
+            if kind == "circleopen":
+                path = QPainterPath(); path.addEllipse(QPointF(W / 2, H / 2), R * p, R * p)
+            else:
+                full = QPainterPath(); full.addRect(0, 0, W, H)
+                hole = QPainterPath(); hole.addEllipse(QPointF(W / 2, H / 2), R * (1 - p), R * (1 - p))
+                path = full.subtracted(hole)
+            c.setPath(path)
+        elif kind in ("fadeblack", "fadewhite"):
+            self.flash.setBrush(QColor(0, 0, 0) if kind == "fadeblack" else QColor(255, 255, 255))
+            self.flash.setOpacity(p * 2 if p < 0.5 else (1 - p) * 2)
+            self.flash.setVisible(True)
+            c.setVisible(p >= 0.5)
+        elif kind == "zoomin":
+            out_deck.container.setScale(1 + p)
+            c.setOpacity(p)
+        elif kind == "radial":          # a clock hand sweeping from 12 o'clock
+            R = W + H
+            path = QPainterPath(); ctr = QPointF(W / 2, H / 2)
+            path.moveTo(ctr); path.arcTo(QRectF(ctr.x() - R, ctr.y() - R, 2 * R, 2 * R), 90, -360 * p)
+            path.closeSubpath(); c.setPath(path)
+        elif kind == "pixelize":        # blocks grow, swap at the middle, then shrink
+            k = 1 + int(round(48 * (1 - abs(2 * p - 1))))
+            out_deck.fx.set("pixel", k); in_deck.fx.set("pixel", k)
+            c.setOpacity(min(1.0, max(0.0, (p - 0.35) / 0.3)))
+        elif kind == "dissolve":
+            in_deck.fx.set("mask", mask=dissolve_mask(p))
+        else:  # fade
+            c.setOpacity(p)

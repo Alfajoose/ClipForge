@@ -1,0 +1,1138 @@
+"""Dialogs and tool windows: colour scopes, captions, edit by text, silences, export, crop,
+text to speech, voice-over recording, welcome."""
+from __future__ import annotations
+
+from ui_base import *  # noqa: F401,F403
+import ui_base as B
+
+
+
+class ScopeView(QWidget):
+    """Draws one colour scope (image + its scale)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.mode = "Waveform"
+        self.img = None
+        self.hist = None
+        self.setMinimumSize(360, 220)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(10, 11, 13))
+        W, H = self.width(), self.height()
+        m = 34
+        r = QRectF(m, 10, W - m - 10, H - 30)
+        p.setFont(QFont(B.UI_FONT, 8))
+        if self.mode == "Vectorscope":
+            side = min(r.width(), r.height())
+            r = QRectF(r.center().x() - side / 2, r.center().y() - side / 2, side, side)
+            if self.img is not None:
+                p.drawImage(r, self.img)
+            p.setPen(QPen(QColor(90, 95, 105), 1))
+            p.drawEllipse(r)
+            p.drawEllipse(r.adjusted(side * .25, side * .25, -side * .25, -side * .25))
+            p.drawLine(QPointF(r.left(), r.center().y()), QPointF(r.right(), r.center().y()))
+            p.drawLine(QPointF(r.center().x(), r.top()), QPointF(r.center().x(), r.bottom()))
+            # skin-tone line: faces sit along it whatever the skin colour
+            import math
+            a = math.radians(123)
+            p.setPen(QPen(QColor(230, 170, 120, 170), 1, Qt.DashLine))
+            p.drawLine(r.center(), QPointF(r.center().x() + math.cos(a) * side / 2, r.center().y() - math.sin(a) * side / 2))
+            for name, (cb, cr) in SCOPE_TARGETS.items():
+                x = r.center().x() + cb * side
+                y = r.center().y() - cr * side
+                p.setPen(QPen(QColor(200, 205, 215), 1)); p.setBrush(Qt.NoBrush)
+                p.drawRect(QRectF(x - 5, y - 5, 10, 10))
+                p.drawText(QPointF(x + 7, y + 4), name)
+            p.setPen(QColor(150, 155, 165))
+            p.drawText(QRectF(0, H - 18, W, 16), Qt.AlignCenter, "Colour: the further out, the more saturated. "
+                                                                    "Skin should sit on the dashed line.")
+            return
+        if self.mode == "Histogram":
+            if self.hist is not None:
+                import numpy as np
+                sq = {k: np.sqrt(v) for k, v in self.hist.items()}      # square-root scale: big flat areas
+                mx = max(1.0, float(max(np.percentile(v, 99) for v in sq.values())) * 1.15)   # don't flatten the rest
+                for name, col in (("Y", QColor(220, 220, 220, 120)), ("R", QColor(255, 70, 70, 170)),
+                                  ("G", QColor(70, 230, 90, 170)), ("B", QColor(80, 140, 255, 190))):
+                    h = sq[name]
+                    path = QPainterPath(QPointF(r.left(), r.bottom()))
+                    for i, v in enumerate(h):
+                        path.lineTo(r.left() + i / 255 * r.width(), r.bottom() - min(1.0, v / mx) * r.height())
+                    path.lineTo(r.right(), r.bottom())
+                    fill = QColor(col); fill.setAlpha(45 if name != "Y" else 60)
+                    p.fillPath(path, fill)
+                    p.setPen(QPen(col, 1.3)); p.drawPath(path)
+            p.setPen(QColor(150, 155, 165))
+            p.drawText(QPointF(r.left(), H - 6), "dark")
+            p.drawText(QRectF(r.left(), H - 18, r.width(), 16), Qt.AlignRight, "bright")
+            return
+        if self.img is not None:
+            p.drawImage(r, self.img)
+        # 0..100 % scale (studio range)
+        for pct in (0, 25, 50, 75, 100):
+            y = r.bottom() - pct / 100 * r.height()
+            p.setPen(QPen(QColor(80, 85, 95, 160), 1, Qt.DashLine if pct not in (0, 100) else Qt.SolidLine))
+            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            p.setPen(QColor(150, 155, 165))
+            p.drawText(QRectF(0, y - 8, m - 4, 16), Qt.AlignRight | Qt.AlignVCenter, f"{pct}")
+        if self.mode == "RGB parade":
+            p.setPen(QPen(QColor(60, 64, 72), 1))
+            for k in (1, 2):
+                x = r.left() + r.width() * k / 3
+                p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+        p.setPen(QColor(150, 155, 165))
+        p.drawText(QRectF(0, H - 18, W, 16), Qt.AlignCenter,
+                   "Brightness across the picture (left to right). Above 100 = blown out, at 0 = crushed black."
+                   if self.mode == "Waveform" else "Red, green and blue levels. Even heights = neutral colour.")
+
+
+# where pure 75 % colours land on the vectorscope (Cb, Cr)
+SCOPE_TARGETS = {}
+for _n, (_r, _g, _b) in {"R": (.75, 0, 0), "Mg": (.75, 0, .75), "B": (0, 0, .75), "Cy": (0, .75, .75),
+                         "G": (0, .75, 0), "Yl": (.75, .75, 0)}.items():
+    SCOPE_TARGETS[_n] = (-0.1146 * _r - 0.3854 * _g + 0.5 * _b, 0.5 * _r - 0.4542 * _g - 0.0458 * _b)
+
+
+def scope_data(rgb, mode: str):
+    """(QImage or None, histograms or None) for an RGB uint8 picture (h, w, 3)."""
+    import numpy as np
+    from PySide6.QtGui import QImage
+    rgb = rgb.astype(np.float32)
+    h, w = rgb.shape[:2]
+    R, G, B = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    Y = 0.2126 * R + 0.7152 * G + 0.0722 * B
+    if mode == "Histogram":
+        return None, {k: np.bincount(np.clip(v, 0, 255).astype(np.int32).ravel(), minlength=256)[:256].astype(np.float32)
+                      for k, v in (("R", R), ("G", G), ("B", B), ("Y", Y))}
+    if mode == "Vectorscope":
+        N = 256
+        cb = -0.1146 * R - 0.3854 * G + 0.5 * B
+        cr = 0.5 * R - 0.4542 * G - 0.0458 * B
+        x = np.clip((cb / 255 + 0.5) * (N - 1), 0, N - 1).astype(np.int32).ravel()
+        y = np.clip((0.5 - cr / 255) * (N - 1), 0, N - 1).astype(np.int32).ravel()
+        idx = y * N + x
+        cnt = np.bincount(idx, minlength=N * N).astype(np.float32)
+        col = np.stack([np.bincount(idx, weights=c.ravel(), minlength=N * N) for c in (R, G, B)], -1)
+        col = col / np.maximum(cnt, 1)[:, None]
+        mx = col.max(axis=1, keepdims=True)
+        col = np.where(mx > 0, col / np.maximum(mx, 1) * 255, 0)       # the colour, at full brightness
+        a = np.clip(np.log1p(cnt) / max(1e-6, np.log1p(cnt.max())) * 1.6, 0, 1)
+        out = (np.clip(col * a[:, None] + 40 * a[:, None], 0, 255)).astype(np.uint8).reshape(N, N, 3)
+        out = np.ascontiguousarray(out)
+        return QImage(out.data, N, N, N * 3, QImage.Format_RGB888).copy(), None
+    BINS = 200
+    def trace(v, cols):
+        xs = np.repeat(np.arange(v.shape[1])[None, :] * cols // v.shape[1], v.shape[0], 0).ravel()
+        ys = (BINS - 1 - np.clip(v * (BINS - 1) / 255, 0, BINS - 1)).astype(np.int32).ravel()
+        c = np.bincount(ys * cols + xs, minlength=BINS * cols).astype(np.float32).reshape(BINS, cols)
+        return np.clip(np.log1p(c) / max(1e-6, np.log1p(np.percentile(c[c > 0], 99) if (c > 0).any() else 1)), 0, 1)
+    if mode == "RGB parade":
+        cols = max(60, min(240, w // 3))
+        parts = []
+        for v, tint in ((R, (255, 80, 80)), (G, (80, 235, 100)), (B, (90, 150, 255))):
+            t = trace(v, cols)
+            parts.append(np.stack([t * tint[0], t * tint[1], t * tint[2]], -1))
+        img = np.concatenate(parts, axis=1)
+    else:
+        cols = max(120, min(480, w))
+        t = trace(Y, cols)
+        img = np.stack([t * 150, t * 255, t * 160], -1)
+    img = np.ascontiguousarray(np.clip(img, 0, 255).astype(np.uint8))
+    return QImage(img.data, img.shape[1], img.shape[0], img.shape[1] * 3, QImage.Format_RGB888).copy(), None
+
+
+class ScopesWindow(QDialog):
+    """Colour scopes of what the preview shows (follows playback and edits)."""
+    MODES = ("Waveform", "RGB parade", "Vectorscope", "Histogram")
+
+    def __init__(self, win):
+        super().__init__(win, Qt.Tool)
+        self.win = win
+        self.setWindowTitle("Colour scopes")
+        self.resize(560, 380)
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.mode = QComboBox(); self.mode.addItems(self.MODES)
+        self.mode.setCurrentText(win.settings.value("scope_mode", "Waveform"))
+        self.mode.currentTextChanged.connect(self._mode)
+        top.addWidget(QLabel("Scope")); top.addWidget(self.mode); top.addStretch(1)
+        lay.addLayout(top)
+        self.view = ScopeView(self)
+        self.view.mode = self.mode.currentText()
+        lay.addWidget(self.view, 1)
+        self.timer = QTimer(self, interval=200, timeout=self.refresh)
+
+    def _mode(self, m):
+        self.view.mode = m
+        self.win.settings.setValue("scope_mode", m)
+        self.refresh()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.timer.start(); self.refresh()
+
+    def hideEvent(self, e):
+        self.timer.stop()
+        super().hideEvent(e)
+
+    def refresh(self):
+        rgb = self.win.preview_rgb()
+        if rgb is None:
+            return
+        try:
+            self.view.img, self.view.hist = scope_data(rgb, self.view.mode)
+        except Exception as ex:
+            log(f"scopes: {ex}")
+            return
+        self.view.update()
+
+
+class CaptionsDialog(QDialog):
+    def __init__(self, win):
+        super().__init__(win)
+        self.setWindowTitle("Auto captions")
+        self.setMinimumWidth(440)
+        f = QFormLayout(self)
+        intro = QLabel("ClipForge listens to the speech in your timeline and writes captions on a new "
+                       "<b>Captions</b> track. Everything runs on your PC — nothing is uploaded.")
+        intro.setWordWrap(True)
+        f.addRow(intro)
+        self.style = QComboBox(); self.style.addItems(S.CAPTION_STYLES.keys())
+        last = win.settings.value("caption_style", "")
+        if last in S.CAPTION_STYLES:
+            self.style.setCurrentText(last)
+        f.addRow("Style", self.style)
+        self.lang = QComboBox(); self.lang.addItems(S.LANGUAGES.keys()); f.addRow("Language", self.lang)
+        self.model = QComboBox(); self.model.addItems(S.MODELS.keys()); f.addRow("Speed", self.model)
+        self.note = QLabel(); self.note.setWordWrap(True); self.note.setStyleSheet("color:#8a93a6;")
+        f.addRow(self.note)
+        self.model.currentTextChanged.connect(self._note)
+        self._note()
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Create captions")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def _note(self, *_):
+        name = S.MODELS[self.model.currentText()]
+        if S.model_ready(name):
+            self.note.setText("Speech model is installed. Music on the background-music bed is ignored.")
+        else:
+            self.note.setText("The first time, the speech model is downloaded once "
+                              f"({self.model.currentText().split(', ')[-1].rstrip(')')}). After that it works offline.")
+
+    def values(self):
+        return self.style.currentText(), S.LANGUAGES[self.lang.currentText()], S.MODELS[self.model.currentText()]
+
+
+class TextEditDialog(QDialog):
+    """Edit by text: the timeline's speech as a transcript. Delete words, and the video is cut to match."""
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Edit by text")
+        self.setWindowFlag(Qt.Tool, True)
+        self.resize(760, 620)
+        self.words = []           # [(start, end, text)] in timeline time
+        self.removed = set()
+        self.pos = []             # [(char start, char end)] of each word in the text
+        self.sig = None
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.lang = QComboBox(); self.lang.addItems(S.LANGUAGES.keys())
+        self.model = QComboBox(); self.model.addItems(S.MODELS.keys())
+        self.go = QPushButton("Transcribe"); self.go.clicked.connect(self.transcribe)
+        top.addWidget(QLabel("Language")); top.addWidget(self.lang, 1)
+        top.addWidget(QLabel("Accuracy")); top.addWidget(self.model, 1); top.addWidget(self.go)
+        lay.addLayout(top)
+        self.hint = QLabel("Select words and press Delete — they are crossed out. Click <b>Cut the video</b> and the "
+                           "video, captions and other tracks are cut to match. Click a word to jump there.")
+        self.hint.setWordWrap(True); self.hint.setStyleSheet("color:#8a93a6;")
+        lay.addWidget(self.hint)
+        self.view = QTextEdit()
+        self.view.setReadOnly(True)
+        self.view.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.view.setStyleSheet("QTextEdit { font-size:16px; line-height:150%; padding:10px; }")
+        self.view.installEventFilter(self)
+        self.view.viewport().installEventFilter(self)
+        self.view.cursorPositionChanged.connect(self._clicked)
+        lay.addWidget(self.view, 1)
+        bot = QHBoxLayout()
+        self.del_b = QPushButton(make_icon("delete"), "  Delete selected words"); self.del_b.clicked.connect(self.delete_selection)
+        self.fill_b = QPushButton("Mark all um / uh"); self.fill_b.clicked.connect(self.mark_fillers)
+        self.keep_b = QPushButton("Keep selected"); self.keep_b.clicked.connect(self.restore_selection)
+        self.info = QLabel(""); self.info.setWordWrap(True); self.info.setStyleSheet("color:#8a93a6;")
+        self.apply_b = QPushButton("  Cut the video"); self.apply_b.setIcon(make_icon("split", "#ffffff"))
+        self.apply_b.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; padding:6px 16px; border-radius:6px; }}"
+                                   "QPushButton:disabled { background:#3a3e48; color:#8a93a6; }")
+        self.apply_b.clicked.connect(self.apply)
+        for b in (self.del_b, self.keep_b, self.fill_b):
+            bot.addWidget(b)
+        bot.addWidget(self.info, 1); bot.addWidget(self.apply_b)
+        lay.addLayout(bot)
+        self.timer = QTimer(self, interval=150, timeout=self._follow)
+        self.timer.start()
+        self._cur = -1
+        self._update_info()
+
+    # ---- transcript
+    @staticmethod
+    def signature(project):
+        return repr([(c.path, round(c.in_point, 3), round(c.out_point, 3), round(c.speed, 3), round(c.gap_before, 3))
+                     for c in project.clips])
+
+    def transcribe(self):
+        lang = S.LANGUAGES.get(self.lang.currentText())
+        model = S.MODELS.get(self.model.currentText(), "base")
+        proj = copy.deepcopy(self.win.project)
+        sig = self.signature(proj)
+
+        def work(progress, cancel):
+            progress(0.0, "Collecting the speech from your timeline…")
+            path = S.voice_mix(proj, cancel)
+            samples = S.load_audio(path)
+            shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+            return S.transcribe(samples, model, lang, progress, cancel, fillers=True)
+
+        def done(r):
+            self.set_words(r[0], sig)
+        self.win.run_bg("Transcribe", work, done)
+
+    def set_words(self, words, sig):
+        self.words, self.removed, self.sig = list(words), set(), sig
+        self.win._transcript = (self.words, sig)
+        self._render()
+
+    def _render(self):
+        from PySide6.QtGui import QTextCursor, QTextCharFormat
+        self.view.blockSignals(True)
+        self.view.clear()
+        cur = self.view.textCursor()
+        normal = QTextCharFormat(); normal.setForeground(QColor("#e6e9ef"))
+        gone = QTextCharFormat(); gone.setForeground(QColor("#ff6b6b")); gone.setFontStrikeOut(True)
+        gone.setBackground(QColor(255, 80, 80, 40))
+        filler = QTextCharFormat(); filler.setForeground(QColor("#ffc24a"))
+        self.pos = []
+        for i, (a, b, t) in enumerate(self.words):
+            if i:
+                gap = a - self.words[i - 1][1]
+                cur.insertText("\n\n" if gap > 1.5 else ("  ·  " if gap > 0.7 else " "), normal)
+            st = cur.position()
+            fmt = gone if i in self.removed else (filler if S._bare(t) in S.FILLERS else normal)
+            cur.insertText(t, fmt)
+            self.pos.append((st, cur.position()))
+        if not self.words:
+            cur.insertText("No transcript yet — click Transcribe. (The first time, the speech model is downloaded.)", normal)
+        self.view.blockSignals(False)
+        self._update_info()
+
+    def _update_info(self):
+        n = len(self.removed)
+        secs = sum(b - a for a, b in S.text_cut_spans(self.words, self.removed)) if n else 0.0
+        self.info.setText(f"{n} word{'s' if n != 1 else ''} out\n{secs:.1f} s will be cut" if n else
+                          (f"{len(self.words)} words" if self.words else ""))
+        self.apply_b.setEnabled(n > 0)
+        changed = self.sig is not None and self.sig != self.signature(self.win.project)
+        if changed and self.words:
+            self.hint.setText("<b>The timeline has changed since this transcript was made.</b> Click Transcribe "
+                              "again before cutting, so the words line up with the video.")
+            self.apply_b.setEnabled(False)
+
+    def _selected_words(self):
+        c = self.view.textCursor()
+        a, b = c.selectionStart(), c.selectionEnd()
+        if a == b:
+            return []
+        return [i for i, (s0, e0) in enumerate(self.pos) if e0 > a and s0 < b]
+
+    def delete_selection(self):
+        sel = self._selected_words()
+        if not sel:
+            return
+        self.removed |= set(sel)
+        self._render()
+
+    def restore_selection(self):
+        sel = self._selected_words()
+        self.removed -= set(sel) if sel else set(self.removed)
+        self._render()
+
+    def mark_fillers(self):
+        self.removed |= {i for i, w in enumerate(self.words) if S._bare(w[2]) in S.FILLERS}
+        self._render()
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == ev.Type.KeyPress and ev.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            self.delete_selection()
+            return True
+        return super().eventFilter(obj, ev)
+
+    def _clicked(self):
+        c = self.view.textCursor()
+        if c.hasSelection() or not self.words:
+            return
+        p = c.position()
+        for i, (s0, e0) in enumerate(self.pos):
+            if s0 <= p <= e0:
+                self.win.pause()
+                self.win.seek(self.words[i][0])
+                return
+
+    def _follow(self):
+        """Highlight the word being spoken at the playhead."""
+        if not self.words or not self.isVisible():
+            return
+        t = self.win.t
+        i = next((k for k, (a, b, _w) in enumerate(self.words) if a - 0.05 <= t < b + 0.05), -1)
+        if i == self._cur:
+            return
+        self._cur = i
+        sels = []
+        if i >= 0:
+            from PySide6.QtGui import QTextCursor
+            es = QTextEdit.ExtraSelection()
+            cur = QTextCursor(self.view.document())
+            cur.setPosition(self.pos[i][0]); cur.setPosition(self.pos[i][1], QTextCursor.KeepAnchor)
+            es.cursor = cur
+            es.format.setBackground(QColor(ACCENT))
+            es.format.setForeground(QColor("#ffffff"))
+            sels.append(es)
+            if self.win.playing:
+                vc = QTextCursor(cur); vc.clearSelection()
+                self.view.blockSignals(True); self.view.setTextCursor(vc); self.view.ensureCursorVisible()
+                self.view.blockSignals(False)
+        self.view.setExtraSelections(sels)
+
+    def apply(self):
+        spans = S.text_cut_spans(self.words, self.removed)
+        results = S.spans_to_clip_cuts(self.win.project, spans)
+        if not results:
+            QMessageBox.information(self, "Edit by text", "Those words are not on the main track, so there is nothing "
+                                    "to cut there. (Edit by text cuts the main track; the other tracks move with it.)")
+            return
+        self.win.apply_silence_cuts(results)
+        self.set_words(S.shift_words(self.words, spans), self.signature(self.win.project))
+        removed, cuts, _f = getattr(self.win, "_last_silence", (0, 0, 0))
+        self.info.setText(f"Cut {removed:.1f} s — Ctrl+Z in the main window undoes it")
+
+
+class SilenceDialog(QDialog):
+    def __init__(self, win, n):
+        super().__init__(win)
+        self.setWindowTitle("Remove silences & filler words")
+        self.setMinimumWidth(440)
+        f = QFormLayout(self)
+        intro = QLabel(f"Cuts the quiet pauses out of {'the selected clip' if n == 1 else f'{n} clips'}. "
+                       "Everything after moves up so there are no gaps. Ctrl+Z undoes it.")
+        intro.setWordWrap(True)
+        f.addRow(intro)
+        self.db = QSlider(Qt.Horizontal); self.db.setRange(-60, -20); self.db.setValue(-38)
+        self.db_lbl = QLabel()
+        row = QHBoxLayout(); row.setContentsMargins(0, 0, 0, 0); row.addWidget(self.db); row.addWidget(self.db_lbl)
+        w = QWidget(); w.setLayout(row)
+        self.db.setToolTip("Sounds quieter than this count as silence. Raise it if there is background noise.")
+        f.addRow("Quieter than", w)
+        self.db.valueChanged.connect(lambda v: self.db_lbl.setText(f"{v} dB"))
+        self.db_lbl.setText(f"{self.db.value()} dB")
+        self.minlen = QDoubleSpinBox(); self.minlen.setRange(0.2, 5); self.minlen.setSingleStep(0.1)
+        self.minlen.setValue(0.6); self.minlen.setSuffix(" s")
+        f.addRow("Pause longer than", self.minlen)
+        self.pad = QDoubleSpinBox(); self.pad.setRange(0, 0.5); self.pad.setSingleStep(0.05)
+        self.pad.setValue(0.12); self.pad.setSuffix(" s")
+        self.pad.setToolTip("Breathing room kept around speech so words aren't clipped")
+        f.addRow("Keep around speech", self.pad)
+        self.fillers = QCheckBox("Also cut filler words (um, uh, erm…)")
+        self.fillers.setToolTip("Uses offline speech recognition (downloads a 140 MB model the first time)")
+        f.addRow(self.fillers)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Remove")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def values(self):
+        return float(self.db.value()), self.minlen.value(), self.pad.value(), self.fillers.isChecked()
+
+
+PRESET_CARDS = [  # (preset name, card label, icon)
+    ("YouTube 1080p", "YouTube", "p_youtube"), ("YouTube 4K", "YouTube 4K", "p_4k"),
+    ("TikTok / Reels / Shorts", "TikTok · Reels\nShorts", "p_vertical"),
+    ("Instagram post (4:5)", "Instagram\n4:5", "p_portrait"), ("Instagram square", "Instagram\nsquare", "p_square"),
+    ("WhatsApp / small file", "WhatsApp", "p_whatsapp"), ("Animated GIF", "GIF", "p_gif"),
+    ("Audio only (MP3)", "MP3 audio", "p_mp3"), ("Custom", "Custom", "p_custom"),
+]
+SIZE_LIMITS = {"No limit": 0, "WhatsApp (16 MB)": 16, "Discord (10 MB)": 10, "Email (25 MB)": 25,
+               "Discord Nitro (500 MB)": 500, "Custom size…": -1}
+
+EXPORT_PRESETS = {
+    # name: (format, resolution key or None = keep canvas, fps or None, quality)
+    "Custom": None,
+    "YouTube 1080p": ("MP4 (H.264)", "1080p  (1920×1080)", 30, "High"),
+    "YouTube 4K": ("MP4 (H.264)", "4K  (3840×2160)", 30, "High"),
+    "TikTok / Reels / Shorts": ("MP4 (H.264)", "Vertical 9:16  (1080×1920)", 30, "High"),
+    "Instagram post (4:5)": ("MP4 (H.264)", "Portrait 4:5  (1080×1350)", 30, "High"),
+    "Instagram square": ("MP4 (H.264)", "Square 1:1  (1080×1080)", 30, "High"),
+    "WhatsApp / small file": ("MP4 (H.264)", "720p  (1280×720)", 30, "Small file"),
+    "Animated GIF": ("GIF", "480p  (854×480)", 15, "Balanced"),
+    "Audio only (MP3)": ("MP3 (audio)", None, None, "Balanced"),
+}
+
+
+class ExportDialog(QDialog):
+    """Pick where the video is going (one click), then fine-tune. Shows the expected file size."""
+
+    def __init__(self, project: E.Project, parent=None, gpus=None):
+        super().__init__(parent)
+        self.setWindowTitle("Export video")
+        self.setMinimumWidth(600)
+        self.project = project
+        self._applying = False
+        outer = QVBoxLayout(self); outer.setSpacing(12)
+        hd = QLabel("Where is the video going?"); hd.setStyleSheet("font-size:15px; font-weight:700; color:#eef0f4;")
+        outer.addWidget(hd)
+        grid_w = QWidget(); from PySide6.QtWidgets import QGridLayout
+        grid = QGridLayout(grid_w); grid.setContentsMargins(0, 0, 0, 0); grid.setSpacing(8)
+        self.cards = {}
+        self._card_group = QButtonGroup(self); self._card_group.setExclusive(True)
+        for i, (name, label, icon) in enumerate(PRESET_CARDS):
+            b = QToolButton(); b.setText(label); b.setIcon(make_icon(icon)); b.setIconSize(QSize(26, 26))
+            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon); b.setCheckable(True)
+            b.setMinimumSize(96, 76); b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.setCursor(Qt.PointingHandCursor); b.setToolTip(name)
+            b.setStyleSheet("QToolButton { background:#24272e; border:1px solid #353943; border-radius:10px;"
+                            " color:#dfe3ea; font-size:12px; padding:4px; }"
+                            "QToolButton:hover { background:#2c3039; border-color:#4a505d; }"
+                            f"QToolButton:checked {{ background:#22324f; border:2px solid {ACCENT}; color:white; }}")
+            b.clicked.connect(lambda _=False, n=name: self.preset.setCurrentText(n))
+            self._card_group.addButton(b)
+            grid.addWidget(b, i // 5, i % 5)
+            self.cards[name] = b
+        outer.addWidget(grid_w)
+
+        box = QFrame(); box.setStyleSheet("QFrame#exbox { background:#1d1f25; border-radius:10px; }")
+        box.setObjectName("exbox")
+        f = QFormLayout(box); f.setContentsMargins(14, 12, 14, 12); f.setVerticalSpacing(8)
+        self.preset = QComboBox(); self.preset.addItems(EXPORT_PRESETS.keys()); self.preset.setVisible(False)
+        self.fmt = QComboBox(); self.fmt.addItems(E.FORMATS.keys()); f.addRow("Format", self.fmt)
+        self.res = QComboBox(); self.res.addItems(RESOLUTIONS.keys())
+        cur = next((k for k, v in RESOLUTIONS.items() if v == (project.width, project.height)), None)
+        if cur: self.res.setCurrentText(cur)
+        f.addRow("Resolution", self.res)
+        self.fps = QComboBox(); self.fps.addItems(["15", "24", "25", "30", "50", "60"])
+        self.fps.setCurrentText(str(project.fps)); f.addRow("Frame rate", self.fps)
+        self.q = QComboBox(); self.q.addItems(E.QUALITY.keys()); self.q.setCurrentText("Balanced")
+        f.addRow("Quality", self.q)
+        self.codec = QComboBox()
+        self.codec.addItems(["H.264 — plays everywhere", "H.265 — about half the size"])
+        self.codec.setToolTip("H.265 (HEVC) makes much smaller files at the same quality. Plays on phones, "
+                              "Windows 10/11, YouTube and most TVs; some older players can't open it.")
+        self._hevc_ok = E.has_encoder("libx265") or any(
+            E.has_encoder(E.GPU_ENCODERS.get(g, "").replace("h264_", "hevc_")) for g in (gpus or []))
+        if not self._hevc_ok:
+            self.codec.model().item(1).setEnabled(False)
+        f.addRow("Codec", self.codec)
+        lim = QWidget(); ll = QHBoxLayout(lim); ll.setContentsMargins(0, 0, 0, 0)
+        self.limit = QComboBox(); self.limit.addItems(SIZE_LIMITS.keys())
+        self.limit.setToolTip("Keeps the file under this size (the quality is lowered to fit)")
+        self.limit_mb = QDoubleSpinBox(); self.limit_mb.setRange(1, 4000); self.limit_mb.setValue(50)
+        self.limit_mb.setSuffix(" MB"); self.limit_mb.setVisible(False)
+        ll.addWidget(self.limit, 1); ll.addWidget(self.limit_mb)
+        f.addRow("Size limit", lim)
+        self.loud = QComboBox(); self.loud.addItems(E.LOUDNESS.keys())
+        cur_l = next((k for k, v in E.LOUDNESS.items() if abs(v - project.loudness) < 0.05), "Off")
+        self.loud.setCurrentText(cur_l)
+        self.loud.setToolTip("Makes the whole video as loud as the platform expects, so it isn't quiet "
+                             "next to other videos (and isn't turned down by YouTube / TikTok)")
+        f.addRow("Loudness", self.loud)
+        self.enc = QComboBox()
+        gpus = list(gpus or [])
+        self.enc.addItem("Auto (fastest available)" if gpus else "CPU (x264)")
+        for g in gpus:
+            self.enc.addItem("GPU: " + g)
+        if gpus:
+            self.enc.addItem("CPU (x264)")
+        self.enc.setToolTip("Graphics-card encoding (and decoding) is several times faster. "
+                            "If it fails, ClipForge automatically retries on the CPU.")
+        f.addRow("Encoder", self.enc)
+        self.gpu_note = QLabel("No graphics-card encoder found — using the CPU." if not gpus else
+                               f"Graphics card found: {', '.join(gpus)}")
+        self.gpu_note.setStyleSheet("color:#8a93a6;")
+        f.addRow("", self.gpu_note)
+        self.blur = QCheckBox("Fill the empty bars with a blurred copy of the video")
+        f.addRow("", self.blur)
+        outer.addWidget(box)
+        self.info = QLabel(); self.info.setWordWrap(True); self.info.setStyleSheet("color:#aab1bf;")
+        outer.addWidget(self.info)
+        self.bg = QCheckBox("Keep editing while it exports")
+        self.bg.setChecked(True)
+        self.bg.setToolTip("The export runs in the background with its progress in the status bar")
+        outer.addWidget(self.bg)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        ok = bb.button(QDialogButtonBox.Ok); ok.setText("Export…"); ok.setIcon(make_icon("export", "#ffffff"))
+        ok.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; border:none; font-weight:600; padding:7px 22px; }}"
+                         "QPushButton:hover { background:#6a9dff; }")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        outer.addWidget(bb)
+        self.gpus = gpus
+        self.preset.currentTextChanged.connect(self._preset)
+        for w in (self.fmt, self.res, self.fps, self.q, self.codec, self.limit):
+            w.currentTextChanged.connect(self._info)
+        for w in (self.fmt, self.res, self.fps, self.q, self.codec):
+            w.activated.connect(lambda *_: self.preset.setCurrentText("Custom") if not self._applying else None)
+        self.limit_mb.valueChanged.connect(self._info)
+        self.cards["Custom"].setChecked(True)
+        self._info()
+
+    def _preset(self, name):
+        if name in self.cards:
+            self.cards[name].setChecked(True)
+        p = EXPORT_PRESETS.get(name)
+        if not p:
+            return
+        self._applying = True
+        fmt, res, fps, q = p
+        self.fmt.setCurrentText(fmt)
+        if res:
+            self.res.setCurrentText(res)
+        if fps:
+            self.fps.setCurrentText(str(fps))
+        self.q.setCurrentText(q)
+        self.limit.setCurrentText("WhatsApp (16 MB)" if name.startswith("WhatsApp") else "No limit")
+        if name.startswith(("YouTube", "TikTok", "Instagram", "WhatsApp")):
+            self.loud.setCurrentText("YouTube / TikTok / Instagram (−14 LUFS)")
+        self._applying = False
+        self._info()
+
+    def _mismatch(self):
+        w, h = RESOLUTIONS[self.res.currentText()]
+        pw, ph = self.project.width, self.project.height
+        return abs(w / h - pw / ph) > 0.05
+
+    def _info(self, *_):
+        fmt = self.fmt.currentText()
+        audio = fmt == "MP3 (audio)"
+        h26x = "libx264" in (E.FORMATS[fmt]["v"] or [])
+        for wdg in (self.res, self.fps, self.q, self.enc):
+            wdg.setEnabled(not audio)
+        self.codec.setEnabled(h26x and self._hevc_ok)
+        if not h26x:
+            self.codec.setCurrentIndex(0)
+        self.limit.setEnabled(not audio and fmt != "GIF")
+        self.limit_mb.setVisible(self.limit.currentText() == "Custom size…")
+        mism = self._mismatch() and not audio
+        self.blur.setVisible(mism)
+        if mism and not self.blur.isChecked() and self.project.bg_fill != "blur":
+            self.blur.setChecked(True)
+        probe = copy.copy(self.project)
+        w, h = RESOLUTIONS[self.res.currentText()]
+        probe.width, probe.height, probe.fps = w, h, int(self.fps.currentText())
+        mb = E.estimate_mb(probe, fmt, self.q.currentText(), self.target_mb(), self.hevc())
+        size = f"{mb:.0f} MB" if mb >= 10 else f"{mb:.1f} MB"
+        txt = (f"Length {fmt_time(self.project.duration, False)}  ·  {len(self.project.clips)} clip(s)  ·  "
+               f"about <b>{size}</b>")
+        tm = self.target_mb()
+        if tm > 0 and self.project.duration > 0:
+            kb = E.video_kbps_for_size(tm, self.project.duration)
+            if kb < 700:
+                txt += "<br><span style='color:#ffb020'>That size limit is tight for this length: the picture will be soft. Try 720p.</span>"
+        self.info.setText(txt)
+
+    def loudness(self) -> float:
+        return E.LOUDNESS.get(self.loud.currentText(), 0.0)
+
+    def encoder(self) -> str:
+        t = self.enc.currentText()
+        if t.startswith("GPU: "):
+            return E.GPU_ENCODERS.get(t[5:], "")
+        if t.startswith("Auto") and self.gpus:
+            return E.GPU_ENCODERS.get(self.gpus[0], "")
+        return ""
+
+    def hevc(self) -> bool:
+        return self.codec.isEnabled() and self.codec.currentIndex() == 1
+
+    def target_mb(self) -> float:
+        if not self.limit.isEnabled():
+            return 0.0
+        v = SIZE_LIMITS.get(self.limit.currentText(), 0)
+        return float(self.limit_mb.value()) if v < 0 else float(v)
+
+    def fill_blur(self) -> bool:
+        return self.blur.isVisible() and self.blur.isChecked()
+
+    def background(self) -> bool:
+        return self.bg.isChecked()
+
+    def values(self):
+        w, h = RESOLUTIONS[self.res.currentText()]
+        return self.fmt.currentText(), w, h, int(self.fps.currentText()), self.q.currentText()
+
+
+class ExportProgress(QWidget):
+    """Export progress in the status bar (same calls as QProgressDialog), so editing can go on."""
+    canceled = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        h = QHBoxLayout(self); h.setContentsMargins(0, 0, 4, 0); h.setSpacing(8)
+        self.lbl = QLabel("Exporting…"); self.lbl.setStyleSheet("color:#c9ceda;")
+        self.bar = QProgressBar(); self.bar.setRange(0, 1000); self.bar.setFixedWidth(180); self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(8)
+        self.bar.setStyleSheet(f"QProgressBar {{ background:#2c2f38; border:none; border-radius:4px; }}"
+                               f"QProgressBar::chunk {{ background:{ACCENT}; border-radius:4px; }}")
+        self.btn = QToolButton(); self.btn.setIcon(make_icon("close")); self.btn.setAutoRaise(True)
+        self.btn.setToolTip("Cancel the export"); self.btn.clicked.connect(self.canceled.emit)
+        h.addWidget(self.lbl); h.addWidget(self.bar); h.addWidget(self.btn)
+
+    def setValue(self, v):
+        self.bar.setValue(int(v))
+
+    def setLabelText(self, t):
+        self.lbl.setText(t.replace("\n", "  ·  ", 1))
+
+    def close(self):
+        self.setParent(None); self.deleteLater()
+        return True
+
+
+# =========================================================================== main window
+# =========================================================================== crop dialog
+class CropCanvas(QWidget):
+    """Shows a frame and a draggable crop rectangle (corners, edges, or drag inside to move)."""
+    changed = Signal()
+
+    def __init__(self, pm: QPixmap):
+        super().__init__()
+        self.pm = pm
+        self.rect_n = [0.0, 0.0, 1.0, 1.0]      # x0, y0, x1, y1 as fractions of the frame
+        self.ratio = None                        # width / height in pixels, or None = free
+        self._drag = None
+        self.setMinimumSize(560, 340)
+        self.setMouseTracking(True)
+
+    def img_rect(self):
+        w, h = max(1, self.pm.width()), max(1, self.pm.height())
+        sc = min((self.width() - 24) / w, (self.height() - 24) / h)
+        return QRectF((self.width() - w * sc) / 2, (self.height() - h * sc) / 2, w * sc, h * sc)
+
+    def crop_rect(self):
+        ir = self.img_rect()
+        x0, y0, x1, y1 = self.rect_n
+        return QRectF(ir.left() + x0 * ir.width(), ir.top() + y0 * ir.height(),
+                      (x1 - x0) * ir.width(), (y1 - y0) * ir.height())
+
+    def set_ratio(self, ratio):
+        """Largest centred rectangle with this aspect ratio (None = whole frame)."""
+        self.ratio = ratio
+        if ratio is None:
+            self.rect_n = [0.0, 0.0, 1.0, 1.0]
+        else:
+            iw, ih = self.pm.width(), self.pm.height()
+            w, h = iw, iw / ratio
+            if h > ih:
+                h, w = ih, ih * ratio
+            fw, fh = w / iw, h / ih
+            self.rect_n = [(1 - fw) / 2, (1 - fh) / 2, (1 + fw) / 2, (1 + fh) / 2]
+        self.update(); self.changed.emit()
+
+    def paintEvent(self, _e):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.fillRect(self.rect(), QColor(16, 17, 20))
+        ir = self.img_rect()
+        p.drawPixmap(ir, self.pm, QRectF(self.pm.rect()))
+        cr = self.crop_rect()
+        outside = QPainterPath(); outside.addRect(ir)
+        inner = QPainterPath(); inner.addRect(cr)
+        p.fillPath(outside.subtracted(inner), QColor(0, 0, 0, 160))
+        p.setPen(QPen(QColor(255, 255, 255, 90), 1))
+        for k in (1, 2):
+            p.drawLine(QPointF(cr.left() + cr.width() * k / 3, cr.top()), QPointF(cr.left() + cr.width() * k / 3, cr.bottom()))
+            p.drawLine(QPointF(cr.left(), cr.top() + cr.height() * k / 3), QPointF(cr.right(), cr.top() + cr.height() * k / 3))
+        p.setPen(QPen(Qt.white, 2)); p.setBrush(Qt.NoBrush); p.drawRect(cr)
+        p.setPen(QPen(Qt.white, 5, Qt.SolidLine, Qt.FlatCap))
+        L = 16
+        for (x, y, dx, dy) in ((cr.left(), cr.top(), 1, 1), (cr.right(), cr.top(), -1, 1),
+                               (cr.left(), cr.bottom(), 1, -1), (cr.right(), cr.bottom(), -1, -1)):
+            p.drawLine(QPointF(x, y), QPointF(x + L * dx, y)); p.drawLine(QPointF(x, y), QPointF(x, y + L * dy))
+
+    def _hit(self, pos):
+        cr = self.crop_rect(); m = 12
+        l = abs(pos.x() - cr.left()) < m; r = abs(pos.x() - cr.right()) < m
+        t = abs(pos.y() - cr.top()) < m; b = abs(pos.y() - cr.bottom()) < m
+        inside_x = cr.left() - m < pos.x() < cr.right() + m
+        inside_y = cr.top() - m < pos.y() < cr.bottom() + m
+        edges = ""
+        if l and inside_y: edges += "l"
+        if r and inside_y and not l: edges += "r"
+        if t and inside_x: edges += "t"
+        if b and inside_x and not t: edges += "b"
+        if edges:
+            return edges
+        return "move" if cr.contains(pos) else None
+
+    def mousePressEvent(self, e):
+        h = self._hit(e.position())
+        if h:
+            self._drag = (h, e.position(), list(self.rect_n))
+
+    def mouseMoveEvent(self, e):
+        pos = e.position()
+        if not self._drag:
+            h = self._hit(pos)
+            cur = {None: Qt.ArrowCursor, "move": Qt.SizeAllCursor, "l": Qt.SizeHorCursor, "r": Qt.SizeHorCursor,
+                   "t": Qt.SizeVerCursor, "b": Qt.SizeVerCursor, "lt": Qt.SizeFDiagCursor, "rb": Qt.SizeFDiagCursor,
+                   "rt": Qt.SizeBDiagCursor, "lb": Qt.SizeBDiagCursor}.get(h, Qt.ArrowCursor)
+            self.setCursor(cur)
+            return
+        h, p0, r0 = self._drag
+        ir = self.img_rect()
+        dx = (pos.x() - p0.x()) / ir.width(); dy = (pos.y() - p0.y()) / ir.height()
+        x0, y0, x1, y1 = r0
+        MIN = 0.05
+        if h == "move":
+            w, hh = x1 - x0, y1 - y0
+            x0 = min(max(0.0, x0 + dx), 1 - w); y0 = min(max(0.0, y0 + dy), 1 - hh)
+            x1, y1 = x0 + w, y0 + hh
+        else:
+            if "l" in h: x0 = min(max(0.0, x0 + dx), x1 - MIN)
+            if "r" in h: x1 = max(min(1.0, x1 + dx), x0 + MIN)
+            if "t" in h: y0 = min(max(0.0, y0 + dy), y1 - MIN)
+            if "b" in h: y1 = max(min(1.0, y1 + dy), y0 + MIN)
+            if self.ratio:
+                iw, ih = self.pm.width(), self.pm.height()
+                if h in ("t", "b"):        # height drives width
+                    w = (y1 - y0) * ih * self.ratio / iw
+                    cx = (x0 + x1) / 2
+                    w = min(w, 1.0)
+                    x0, x1 = max(0.0, min(cx - w / 2, 1 - w)), 0
+                    x1 = x0 + w
+                    y_h = w * iw / self.ratio / ih
+                    if "t" in h: y0 = y1 - y_h
+                    else: y1 = y0 + y_h
+                else:                      # width drives height
+                    hh = (x1 - x0) * iw / self.ratio / ih
+                    if hh > 1.0:
+                        hh = 1.0
+                        w = hh * ih * self.ratio / iw
+                        if "l" in h: x0 = x1 - w
+                        else: x1 = x0 + w
+                    if "t" in h:
+                        y0 = y1 - hh
+                    else:
+                        y1 = y0 + hh
+                    if y0 < 0: y0, y1 = 0.0, hh
+                    if y1 > 1: y0, y1 = 1 - hh, 1.0
+        self.rect_n = [x0, y0, x1, y1]
+        self.update(); self.changed.emit()
+
+    def mouseReleaseEvent(self, _e):
+        self._drag = None
+
+
+class CropDialog(QDialog):
+    RATIOS = {"Free": None, "Original": "orig", "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1.0, "4:3": 4 / 3,
+              "3:4": 3 / 4, "4:5": 4 / 5, "21:9": 21 / 9}
+
+    def __init__(self, clip: E.Clip, pm: QPixmap, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Crop")
+        self.resize(820, 600)
+        lay = QVBoxLayout(self)
+        self.canvas = CropCanvas(pm)
+        self.canvas.rect_n = [clip.crop_l, clip.crop_t, 1 - clip.crop_r, 1 - clip.crop_b]
+        lay.addWidget(self.canvas, 1)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Aspect ratio"))
+        self.ratio = QComboBox(); self.ratio.addItems(self.RATIOS.keys())
+        self.ratio.currentTextChanged.connect(self._ratio)
+        row.addWidget(self.ratio)
+        reset = QPushButton("Reset"); reset.clicked.connect(lambda: (self.ratio.setCurrentText("Free"),
+                                                                    self.canvas.set_ratio(None)))
+        row.addWidget(reset)
+        self.info = QLabel(); self.info.setStyleSheet("color:#9aa3b5;")
+        row.addStretch(1); row.addWidget(self.info)
+        lay.addLayout(row)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.canvas.changed.connect(self._info)
+        self._info()
+
+    def _ratio(self, key):
+        r = self.RATIOS[key]
+        if r == "orig":
+            r = self.canvas.pm.width() / max(1, self.canvas.pm.height())
+        self.canvas.set_ratio(r)
+
+    def _info(self):
+        x0, y0, x1, y1 = self.canvas.rect_n
+        pw, ph = self.canvas.pm.width(), self.canvas.pm.height()
+        self.info.setText(f"{int((x1 - x0) * pw)} × {int((y1 - y0) * ph)} px")
+
+    def values(self):
+        x0, y0, x1, y1 = self.canvas.rect_n
+        return x0, 1 - x1, y0, 1 - y1      # left, right, top, bottom
+
+
+# =========================================================================== voice-over
+class TTSDialog(QDialog):
+    """Text to speech with the computer's own voices (offline)."""
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Text to speech")
+        self.setMinimumWidth(460)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Type what the voice should say. It runs on your PC — nothing is uploaded."))
+        self.text = QPlainTextEdit(); self.text.setPlaceholderText("Welcome to my channel! Today we…")
+        self.text.setMinimumHeight(110)
+        lay.addWidget(self.text)
+        f = QFormLayout()
+        self.voice = QComboBox()
+        for vid, label in S.tts_voices():
+            self.voice.addItem(label, vid)
+        if self.voice.count() == 0:
+            self.voice.addItem("No voices found on this computer", "")
+        f.addRow("Voice", self.voice)
+        self.rate = QSlider(Qt.Horizontal); self.rate.setRange(-10, 10); self.rate.setValue(0)
+        self.rate_lbl = QLabel("Normal")
+        self.rate.valueChanged.connect(lambda v: self.rate_lbl.setText("Normal" if v == 0 else
+                                                                       (f"Faster +{v}" if v > 0 else f"Slower {v}")))
+        r = QHBoxLayout(); r.addWidget(self.rate, 1); r.addWidget(self.rate_lbl)
+        f.addRow("Speed", r)
+        self.caption = QCheckBox("Also add the text as a caption"); self.caption.setChecked(True)
+        f.addRow("", self.caption)
+        lay.addLayout(f)
+        bb = QHBoxLayout()
+        self.preview_b = QPushButton("▶  Preview"); self.preview_b.clicked.connect(self.preview)
+        self.add_b = QPushButton("Add at playhead"); self.add_b.setDefault(True); self.add_b.clicked.connect(self.add)
+        cancel = QPushButton("Close"); cancel.clicked.connect(self.reject)
+        bb.addWidget(self.preview_b); bb.addStretch(1); bb.addWidget(cancel); bb.addWidget(self.add_b)
+        lay.addLayout(bb)
+        self.status = QLabel(""); self.status.setStyleSheet("color:#8a93a6;")
+        lay.addWidget(self.status)
+        self._player = None
+        self.made = ""
+
+    def _make(self) -> str:
+        text = self.text.toPlainText().strip()
+        if not text:
+            self.status.setText("Type some text first")
+            return ""
+        d = os.path.join(LOG_DIR, "tts"); os.makedirs(d, exist_ok=True)
+        key = hashlib.md5(f"{text}|{self.voice.currentData()}|{self.rate.value()}".encode()).hexdigest()[:12]
+        out = os.path.join(d, f"voice_{key}.wav")
+        if os.path.isfile(out) and os.path.getsize(out) > 100:
+            return out
+        self.status.setText("Speaking…"); QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
+        try:
+            ok = S.synthesize(text, out, self.voice.currentData() or "", self.rate.value())
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not ok:
+            self.status.setText("Could not make the speech — no text-to-speech voice is available")
+            return ""
+        self.status.setText("")
+        return out
+
+    def preview(self):
+        out = self._make()
+        if not out:
+            return
+        if self._player is None:
+            self._player = QMediaPlayer(self); self._audio = QAudioOutput(self)
+            self._player.setAudioOutput(self._audio)
+        self._player.stop(); self._player.setSource(QUrl()); self._player.setSource(QUrl.fromLocalFile(out))
+        self._player.play()
+
+    def add(self):
+        out = self._make()
+        if not out:
+            return
+        if self._player is not None:
+            self._player.stop()
+        self.made = out
+        self.accept()
+
+
+class RecordDialog(QDialog):
+    """Record a voice-over from the microphone while the timeline plays."""
+    recorded = Signal(str, float)     # file path, timeline start time
+
+    def __init__(self, win: "MainWindow"):
+        super().__init__(win)
+        from PySide6.QtMultimedia import QMediaDevices
+        self.win = win
+        self.setWindowTitle("Record voice-over")
+        self.setMinimumWidth(440)
+        self.rec = None
+        self.session = None
+        self.start_t = 0.0
+        self._t0 = 0.0
+        lay = QVBoxLayout(self)
+        f = QFormLayout()
+        self.dev = QComboBox()
+        self.devices = list(QMediaDevices.audioInputs())
+        for d in self.devices:
+            self.dev.addItem(d.description())
+        default = QMediaDevices.defaultAudioInput()
+        for i, d in enumerate(self.devices):
+            if d.id() == default.id():
+                self.dev.setCurrentIndex(i)
+        f.addRow("Microphone", self.dev)
+        self.play_along = QCheckBox("Play the video while recording"); self.play_along.setChecked(True)
+        f.addRow("", self.play_along)
+        lay.addLayout(f)
+        self.time = QLabel("Starts at " + fmt_time(win.t))
+        self.time.setAlignment(Qt.AlignCenter)
+        self.time.setStyleSheet("font-family:Consolas,monospace; font-size:22px; padding:10px;")
+        lay.addWidget(self.time)
+        self.btn = QPushButton("●  Record")
+        self.btn.setMinimumHeight(48)
+        self.btn.setStyleSheet("QPushButton { background:#e5484d; color:white; font-size:16px; font-weight:700;"
+                               " border-radius:8px; } QPushButton:disabled { background:#5a3a3c; }")
+        self.btn.clicked.connect(self.toggle)
+        lay.addWidget(self.btn)
+        self.note = QLabel("The recording is saved in Documents\\ClipForge\\Recordings and placed on an "
+                           "audio track at the playhead.")
+        self.note.setWordWrap(True); self.note.setStyleSheet("color:#8a93a6;")
+        lay.addWidget(self.note)
+        if not self.devices:
+            self.btn.setEnabled(False)
+            self.note.setText("No microphone was found. Plug one in and open this again.")
+        self.timer = QTimer(self, interval=100, timeout=self._tick)
+
+    def _out_path(self):
+        from PySide6.QtCore import QStandardPaths
+        docs = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation) or os.path.expanduser("~")
+        folder = os.path.join(docs, "ClipForge", "Recordings")
+        os.makedirs(folder, exist_ok=True)
+        return os.path.join(folder, time.strftime("voiceover_%Y%m%d_%H%M%S"))
+
+    def toggle(self):
+        if self.rec is None:
+            self.start()
+        else:
+            self.stop()
+
+    def start(self):
+        from PySide6.QtMultimedia import QMediaCaptureSession, QAudioInput, QMediaRecorder, QMediaFormat
+        self.session = QMediaCaptureSession(self)
+        self.ain = QAudioInput(self.devices[self.dev.currentIndex()], self)
+        self.session.setAudioInput(self.ain)
+        self.rec = QMediaRecorder(self)
+        self.session.setRecorder(self.rec)
+        fmt = QMediaFormat()
+        supported = fmt.supportedFileFormats(QMediaFormat.Encode)
+        ext = ".m4a"
+        for ff, e in ((QMediaFormat.Wave, ".wav"), (QMediaFormat.MPEG4, ".m4a"), (QMediaFormat.MP3, ".mp3")):
+            if ff in supported:
+                fmt.setFileFormat(ff); ext = e
+                break
+        self.rec.setMediaFormat(fmt)
+        self.rec.setQuality(QMediaRecorder.HighQuality)
+        self.rec.setOutputLocation(QUrl.fromLocalFile(self._out_path() + ext))
+        self.rec.errorOccurred.connect(self._error)
+        self.rec.recorderStateChanged.connect(self._state)
+        self.start_t = self.win.t
+        self.rec.record()
+        self._t0 = time.monotonic()
+        self.timer.start()
+        self.btn.setText("■  Stop")
+        self.dev.setEnabled(False)
+        if self.play_along.isChecked():
+            self.win.play()
+
+    def stop(self):
+        if self.rec is not None:
+            self.rec.stop()
+        self.timer.stop()
+        self.win.pause()
+
+    def _tick(self):
+        self.time.setText("● REC  " + fmt_time(time.monotonic() - self._t0))
+
+    def _error(self, _err, msg):
+        log(f"recorder error: {msg}")
+        self.timer.stop()
+        QMessageBox.warning(self, APP_NAME, f"Recording failed:\n{msg}")
+        self.rec = None
+        self.btn.setText("●  Record"); self.dev.setEnabled(True)
+
+    def _state(self, st):
+        from PySide6.QtMultimedia import QMediaRecorder
+        if st == QMediaRecorder.StoppedState and self.rec is not None:
+            path = self.rec.actualLocation().toLocalFile()
+            self.rec = None
+            self.btn.setText("●  Record"); self.dev.setEnabled(True)
+            if path and os.path.exists(path) and os.path.getsize(path) > 0:
+                self.recorded.emit(path, self.start_t)
+                self.accept()
+            else:
+                QMessageBox.warning(self, APP_NAME, "Nothing was recorded.")
+
+    def reject(self):
+        if self.rec is not None:
+            self.stop()
+            return            # closes itself once the file is written
+        super().reject()
+
+
+class WelcomeDialog(QDialog):
+    """First-run guide: the four steps of making a video."""
+    STEPS = [
+        ("1", "Bring in your videos, photos and music",
+         "Click <b>Import</b> (or drag files from Explorer onto the window). Phone videos, 4K and HEVC all work — "
+         "heavy footage gets a light preview copy in the background so playback stays smooth."),
+        ("2", "Put them on the timeline and cut",
+         "Drag clips down to the timeline. Press <b>S</b> to split at the red playhead, <b>Delete</b> to remove a piece, "
+         "and drag clip edges to trim. <b>Ctrl+Z</b> undoes anything."),
+        ("3", "Make it yours",
+         "<b>Text</b> adds a title — drag it around right on the preview, pull a corner to resize. "
+         "<b>Captions</b> writes subtitles from the speech automatically. <b>Music</b> adds a soundtrack that "
+         "gets quieter when people talk. Click a clip and use the tabs on the right for looks, colour, speed and sound."),
+        ("4", "Export",
+         "Click <b>Export</b>, pick where it's going (YouTube, TikTok, WhatsApp…) and you're done."),
+    ]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Welcome to {APP_NAME}")
+        self.setFixedWidth(660)
+        lay = QVBoxLayout(self); lay.setContentsMargins(26, 22, 26, 18); lay.setSpacing(14)
+        lay.setSizeConstraint(QVBoxLayout.SetFixedSize)
+        h = QLabel(f"Welcome to {APP_NAME}"); h.setStyleSheet("font-size:22px; font-weight:700;")
+        sub = QLabel("Making a video takes four steps:"); sub.setStyleSheet("color:#a9afbd;")
+        lay.addWidget(h); lay.addWidget(sub)
+        for num, title, body in self.STEPS:
+            row = QHBoxLayout(); row.setSpacing(14)
+            n = QLabel(num); n.setFixedSize(38, 38); n.setAlignment(Qt.AlignCenter)
+            n.setStyleSheet(f"background:{ACCENT}; color:white; border-radius:19px; font-size:18px; font-weight:700;")
+            row.addWidget(n, 0, Qt.AlignTop)
+            col = QVBoxLayout(); col.setSpacing(2)
+            t = QLabel(title); t.setStyleSheet("font-size:16px; font-weight:600;")
+            b = QLabel(body); b.setWordWrap(True); b.setTextFormat(Qt.RichText); b.setStyleSheet("color:#c9ceda;")
+            b.setFixedWidth(660 - 52 - 38 - 14)
+            col.addWidget(t); col.addWidget(b)
+            row.addLayout(col, 1)
+            lay.addLayout(row)
+        foot = QLabel("You can open this guide again from <b>Help → Quick start guide</b>. "
+                      "Press <b>F1</b> for keyboard shortcuts.")
+        foot.setStyleSheet("color:#8d93a1;"); foot.setWordWrap(True); foot.setFixedWidth(660 - 52)
+        lay.addWidget(foot)
+        btns = QHBoxLayout(); btns.addStretch(1)
+        imp = QPushButton("Import media…"); imp.clicked.connect(self._import)
+        go = QPushButton("Start editing")
+        go.setStyleSheet(f"background:{ACCENT}; color:white; font-weight:700; padding:7px 22px;")
+        go.clicked.connect(self.accept); go.setDefault(True)
+        btns.addWidget(imp); btns.addWidget(go)
+        lay.addLayout(btns)
+
+    def _import(self):
+        self.accept()
+        p = self.parent()
+        if p is not None:
+            QTimer.singleShot(0, p.import_dialog)

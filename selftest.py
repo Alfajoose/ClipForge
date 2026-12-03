@@ -6,10 +6,13 @@ Exits the app with 0 = pass, 1 = fail; details go to the log."""
 
 
 def _use_app_names(app_module):
+    import ui_base
     g = globals()
-    for k, v in vars(app_module).items():
-        if not k.startswith("__") and k not in g:
-            g[k] = v
+    # ui_base first: it holds the live values (UI_FONT once the font is loaded, THUMBS, STRIPS, WAVES…)
+    for mod in (ui_base, app_module):
+        for k, v in vars(mod).items():
+            if not k.startswith("__") and k not in g:
+                g[k] = v
     g["C"] = app_module
 
 
@@ -985,6 +988,7 @@ def run_selftest(app, win, app_module) -> None:
             check(cover and len(parts2) == len(segs2) >= 3 and abs(dj2 - dw2) < 0.05 and abs(dw2 - sp2.duration) < 0.1
                   and fd2 < 6, f"smooth playback: {len(segs2)} pieces join into the same video "
                                f"({dj2:.2f}s vs {dw2:.2f}s, frames off by {fd2:.1f})")
+            old_sp = win.settings.value("smooth_playback", "true")
             win.set_smooth_playback(True)
             t_rp = time.time()
             while not win._rp_ready() and time.time() - t_rp < 240:
@@ -1000,6 +1004,7 @@ def run_selftest(app, win, app_module) -> None:
             check(ready_ and using_ and not win._rp_using and pos_ > 0.6,
                   f"smooth playback plays the rendered timeline ({time.time() - t_rp:.0f}s to prepare, at {pos_:.2f}s)")
             win.set_smooth_playback(False)
+            win.settings.setValue("smooth_playback", old_sp)      # leave the user's choice as it was
             # --- colour scopes
             win.show_scopes()
             sc_ok = []

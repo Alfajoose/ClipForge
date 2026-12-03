@@ -57,6 +57,17 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Smooth preview for heavy footage**: 4K, HEVC/H.265, high-frame-rate and very high-bitrate files get a light 540p
   copy in the background (progress in the status bar). The preview plays the copy; export always uses the original.
   Turn it off or delete the copies in the ⚙ menu
+- **Smooth playback of any timeline**: ClipForge renders the timeline in the background, in short pieces, with the
+  same engine as the export. When it is ready (green strip under the time ruler, *Smooth playback ready* in the
+  status bar) playback is smooth however many effects, titles and overlays you stack — and it is exactly what the
+  export will look and sound like. After an edit only the pieces that changed are made again (undo brings the old
+  ones back instantly). Pausing or editing switches back to the live preview. Playback menu → *Smooth playback*
+- **HDR phone video** (iPhone / Android "HDR", HLG and Dolby Vision / HDR10 PQ) is converted to normal colour, so it
+  doesn't look grey and washed out — in the preview, the export and everywhere else
+- **Colour scopes** (Playback → *Colour scopes*, Ctrl+Shift+K): waveform, RGB parade, vectorscope with a skin-tone
+  line, and histogram of what the preview shows, updated while you grade and while it plays
+- **Big projects stay quick**: the timeline is drawn from a cache while playing, so hundreds of clips don't slow
+  playback down
 - **Phone videos** are shown the right way up (portrait iPhone / Android clips), including non-square-pixel files
 - **Auto-ducking**: the ♪↓ button lowers the music while voice-overs play (Light / Medium / Strong).
   Mark an audio track as music with its ↓♪ header button so it ducks too
@@ -146,9 +157,10 @@ Double-click **`build.bat`**. It creates:
 | Ctrl+Shift+D | Detach audio | Shift+F | Freeze frame |
 | Ctrl+Shift+R | Reverse clip | Ctrl+A | Select all clips |
 | Ctrl+Shift+E | Edit by text | Ctrl+Alt+C / V | Copy / paste effects |
+| Ctrl+Shift+K | Colour scopes | | |
 
 ## Files
-- `clipforge.py`: the application (UI, timeline, preview, playback)
+- `clipforge.py` (main window) with `ui_base.py`, `timeline.py`, `preview.py`, `panels.py`, `dialogs.py`: the application
 - `engine.py`: project model, media probing and the FFmpeg render pipeline (no GUI code)
 
 FFmpeg lookup order: `ffmpeg.exe` next to the app → `PATH` → the `imageio-ffmpeg` package.
@@ -160,8 +172,13 @@ and run `ClipForge\ClipForge.exe`. Every push to `main` builds a new release aut
 ## Code layout
 | File | What's in it |
 |---|---|
-| `clipforge.py` | The window: preview, timeline, clip settings, dialogs |
-| `engine.py` | Project model and everything FFmpeg: probing, export filter graph, stills, colour LUTs, proxies |
+| `clipforge.py` | The main window (menus, playback, editing actions, smooth playback) and `main()` |
+| `ui_base.py` | Shared UI pieces: icons, fonts, theme, thumbnail / filmstrip / waveform caches, media and transition panels, logging |
+| `timeline.py` | The timeline widget |
+| `preview.py` | The preview (one media player per layer, live looks, cut-outs, transitions) |
+| `panels.py` | The clip settings panel |
+| `dialogs.py` | Colour scopes, captions, edit by text, silences, export, crop, text to speech, recording, welcome |
+| `engine.py` | Project model and everything FFmpeg: probing, export filter graph, stills, colour LUTs, proxies, HDR, rendered-preview pieces |
 | `speech.py` | Auto captions (offline Whisper), filler words, silence detection, edit by text |
 | `updater.py` | Update check against GitHub releases and installer download |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |
