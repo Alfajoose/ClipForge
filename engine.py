@@ -109,7 +109,7 @@ FILTERS = {
     "Dreamy": "eq=brightness=0.04:saturation=1.2,curves=all='0/0.06 1/1'",
 }
 DUCK_LEVELS = {"Light": 0.55, "Medium": 0.3, "Strong": 0.12}
-KF_PROPS = ("scale", "x", "y", "opacity", "volume")
+KF_PROPS = ("scale", "x", "y", "opacity", "volume", "mask_x", "mask_y")
 
 
 def kf_value(c, prop: str, t: float, default: float) -> float:
@@ -160,10 +160,15 @@ def fade_gain(c, local: float) -> float:
     return max(0.0, min(1.0, g))
 
 
+def has_cutout(c) -> bool:
+    """Background removal is on and its matte has been made."""
+    return bool(c.bg_remove and c.matte and os.path.isfile(c.matte) and c.kind in ("video", "image"))
+
+
 def needs_grade(c) -> bool:
     """Does this clip have colour work the live preview can't show (shown on pause instead)?"""
     return (c.kind in ("video", "image") and
-            (has_mask(c) or c.filter not in ("", "None") or bool(c.lut_path) or c.grayscale or c.chroma_key or
+            (has_mask(c) or has_cutout(c) or c.filter not in ("", "None") or bool(c.lut_path) or c.grayscale or c.chroma_key or
              abs(c.brightness) > 1e-3 or abs(c.contrast - 1) > 1e-3 or abs(c.saturation - 1) > 1e-3))
 
 
@@ -259,6 +264,9 @@ def still_command(c, src_t: float, out: str, max_w: int = 960) -> tuple[list, st
     paused preview. Returns (args, cwd)."""
     wd = tempfile.mkdtemp(prefix="clipforge_still_")
     v = []
+    cut = has_cutout(c)
+    if cut and c.kind == "video":
+        v.append("format=yuva420p[stv];[1:v][stv]scale2ref[stm][stv2];[stm]format=gray[stm2];[stv2][stm2]alphamerge")
     if c.rotation == 90:
         v.append("transpose=1")
     elif c.rotation == 180:
@@ -268,9 +276,11 @@ def still_command(c, src_t: float, out: str, max_w: int = 960) -> tuple[list, st
     if c.flip_h:
         v.append("hflip")
     v.append(f"scale='min({max_w},iw)':-2")
-    v.append("format=yuv420p")
+    if cut and c.bg_color:
+        v.append(_fill_behind(c.bg_color, "s"))
+    v.append("format=yuva420p" if cut and not c.bg_color else "format=yuv420p")
     v += mask_chain(c, "s", full_frame=True)
-    v += _color_chain(c, "s", wd, fmt="yuv420p")
+    v += _color_chain(c, "s", wd, fmt="yuva420p" if cut and not c.bg_color else "yuv420p")
     if c.chroma_key:
         v.append("format=yuva420p")
         v += _key_chain(c)
@@ -279,7 +289,10 @@ def still_command(c, src_t: float, out: str, max_w: int = 960) -> tuple[list, st
     args = [ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
     if c.kind != "image":
         args += ["-ss", f"{max(0.0, src_t):.4f}"]
-    args += ["-i", os.path.abspath(c.path), "-frames:v", "1", "-filter_complex", "[0:v]" + ",".join(v), os.path.abspath(out)]
+    args += ["-i", os.path.abspath(media_path(c))]
+    if cut and c.kind == "video":
+        args += ["-ss", f"{max(0.0, src_t - c.matte_start):.4f}", "-i", os.path.abspath(c.matte)]
+    args += ["-frames:v", "1", "-filter_complex", "[0:v]" + ",".join(v), os.path.abspath(out)]
     return args, wd
 
 
@@ -690,6 +703,11 @@ def mask_chain(c, tag: str, full_frame: bool = False) -> list:
     if not has_mask(c):
         return []
     x0, y0, w, h = mask_rect(c, full_frame)
+    X0, Y0 = f"{x0:.4f}", f"{y0:.4f}"
+    if not full_frame and (has_kf(c, "mask_x") or has_kf(c, "mask_y")):   # moving mask (tracked / keyframed)
+        mw, mh = max(0.02, min(1.0, c.mask_w)), max(0.02, min(1.0, c.mask_h))
+        X0 = f"clip(({kf_expr(c, 'mask_x', c.mask_x)})-{mw / 2:.4f},0,{1 - mw:.4f})"
+        Y0 = f"clip(({kf_expr(c, 'mask_y', c.mask_y)})-{mh / 2:.4f},0,{1 - mh:.4f})"
     F = max(0.01, min(1.0, c.mask_feather))
     if c.mask == "Ellipse":
         A = f"255*clip((1-hypot((X-W/2)/(W/2),(Y-H/2)/(H/2)))/{F:.3f},0,1)"
@@ -697,7 +715,7 @@ def mask_chain(c, tag: str, full_frame: bool = False) -> list:
         A = f"255*clip(min(min(X,W-X)/(W/2),min(Y,H-Y)/(H/2))/{F:.3f},0,1)"
     amt = max(0.05, min(1.0, c.mask_amount))
     crop = (f"crop=w='max(2,trunc(iw*{w:.4f}/2)*2)':h='max(2,trunc(ih*{h:.4f}/2)*2)'"
-            f":x='iw*{x0:.4f}':y='ih*{y0:.4f}'")
+            f":x='iw*{X0}':y='ih*{Y0}'")
     alpha = f"format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='{A}'"
     if c.mask_mode == "Spotlight":
         f_ = 1 - amt
@@ -709,7 +727,7 @@ def mask_chain(c, tag: str, full_frame: bool = False) -> list:
         patch = f"{crop},boxblur=luma_radius='{rad}':luma_power=2:chroma_radius='{crad}':chroma_power=2,{alpha}"
         base = "null"
     return [f"split[mka{tag}][mkb{tag}];[mka{tag}]{patch}[mkp{tag}];[mkb{tag}]{base}[mkq{tag}];"
-            f"[mkq{tag}][mkp{tag}]overlay=x='main_w*{x0:.4f}':y='main_h*{y0:.4f}'"]
+            f"[mkq{tag}][mkp{tag}]overlay=x='main_w*{X0}':y='main_h*{Y0}'"]
 
 
 def detect_beats(path: str, start: float = 0.0, duration: float = 0.0):
@@ -852,6 +870,13 @@ class Clip:
     mask_h: float = 0.35
     mask_amount: float = 0.6      # blur strength / how dark the outside gets
     mask_feather: float = 0.15
+    # background removal (AI cut-out): the matte is computed once by cutout.make_cutout
+    bg_remove: bool = False
+    bg_color: str = ""            # main track: colour behind the person ("" = black)
+    matte: str = ""               # matte video (.mkv), or for photos the cut-out picture (.png)
+    matte_start: float = 0.0      # source time of the matte's first frame
+    matte_end: float = 0.0
+    matte_fps: float = 30.0
 
     @classmethod
     def from_media(cls, info: MediaInfo) -> "Clip":
@@ -894,6 +919,20 @@ class Clip:
                 return a + (local - o) * s
             o += d
         return self.out_point
+
+    def local_at(self, src: float) -> float:
+        """Inverse of src_at: seconds into the clip at which source time `src` is shown."""
+        if self.kind in ("image", "text"):
+            return max(0.0, src - self.in_point)
+        segs = ramp_segments(self)
+        if not segs:
+            return max(0.0, (src - self.in_point) / max(0.01, self.speed))
+        o = 0.0
+        for a, b, s in segs:
+            if src <= b:
+                return o + max(0.0, src - a) / s
+            o += (b - a) / s
+        return o
 
     def speed_at(self, local: float) -> float:
         segs = ramp_segments(self)
@@ -1084,11 +1123,28 @@ def _hex_to_ff(color: str) -> str:
     return "0x" + c if re.fullmatch(r"[0-9a-fA-F]{6}", c) else "white"
 
 
+def media_path(c) -> str:
+    """The picture file to read for c (a photo with its background removed reads the cut-out)."""
+    return c.matte if c.kind == "image" and has_cutout(c) else c.path
+
+
+def _fill_behind(color: str, tag: str) -> str:
+    """Put a solid colour behind a picture with transparency."""
+    if color == "blur":           # portrait mode: the person sharp, their own background blurred
+        under = ("format=yuv420p,scale='max(2,trunc(iw/16))':'max(2,trunc(ih/16))',gblur=sigma=2,"
+                 f"scale=w=iw*16:h=ih*16:flags=bicubic[fbx{tag}];[fbx{tag}][fba{tag}]scale2ref=flags=bicubic[fbc{tag}][fba2{tag}];"
+                 f"[fbc{tag}][fba2{tag}]overlay=format=auto")
+        return f"format=yuva420p,split[fba{tag}][fbb{tag}];[fbb{tag}]" + under
+    col = _hex_to_ff(color or "#000000")
+    return (f"format=yuva420p,split[fba{tag}][fbb{tag}];[fbb{tag}]format=yuv420p,"
+            f"drawbox=x=0:y=0:w=iw:h=ih:color={col}:t=fill[fbc{tag}];[fbc{tag}][fba{tag}]overlay=format=auto")
+
+
 def _add_input(args: list, c: Clip, fps: int, W: int = 1920, H: int = 1080, hwdec: bool = False):
     if c.kind == "text":
         args += ["-f", "lavfi", "-t", f"{c.duration:.4f}", "-i", f"color=c=black@0.0:s={W}x{H}:r={fps},format=rgba"]
     elif c.kind == "image":
-        args += ["-loop", "1", "-framerate", str(fps), "-t", f"{c.duration:.4f}", "-i", os.path.abspath(c.path)]
+        args += ["-loop", "1", "-framerate", str(fps), "-t", f"{c.duration:.4f}", "-i", os.path.abspath(media_path(c))]
     else:
         if hwdec and c.kind == "video":       # decode on the graphics card too (falls back by itself)
             args += ["-hwaccel", "auto"]
@@ -1193,7 +1249,21 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
         return _text_chain(k, c, W, H, FPS, font_name, workdir, overlay)
     sp = 1.0 if c.kind == "image" else max(c.speed, 0.01)
     segs = ramp_segments(c)
-    v = [f"[{k}:v]" + (_ramp_setpts(c, segs) if segs else f"setpts=(PTS-STARTPTS)/{sp:.5f}")]
+    pts = _ramp_setpts(c, segs) if segs else f"setpts=(PTS-STARTPTS)/{sp:.5f}"
+    v = [f"[{k}:v]" + pts]
+    cut = has_cutout(c)
+    if cut and c.kind == "video":
+        # the AI matte becomes the alpha channel (timed like the picture: same trim and speed)
+        mname = f"matte{k}{os.path.splitext(c.matte)[1]}"
+        dst = os.path.join(workdir, mname)
+        if not os.path.isfile(dst):
+            try:
+                os.link(c.matte, dst)
+            except OSError:
+                shutil.copyfile(c.matte, dst)
+        sp_ = max(0.0, c.in_point - c.matte_start)
+        v.append(f"format=yuva420p[mtv{k}];movie={mname}:sp={sp_:.4f},{pts},format=gray[mtm{k}];"
+                 f"[mtm{k}][mtv{k}]scale2ref[mtm2{k}][mtv2{k}];[mtv2{k}][mtm2{k}]alphamerge")
     if c.rotation == 90:
         v.append("transpose=1")
     elif c.rotation == 180:
@@ -1205,6 +1275,8 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
     if c.cropped:
         l, r_, t_, b = (max(0.0, min(0.95, x)) for x in (c.crop_l, c.crop_r, c.crop_t, c.crop_b))
         v.append(f"crop=iw*{max(0.05, 1 - l - r_):.4f}:ih*{max(0.05, 1 - t_ - b):.4f}:iw*{l:.4f}:ih*{t_:.4f}")
+    if cut and not overlay:
+        v.append(_fill_behind(c.bg_color, str(k)))
     if has_mask(c):
         v.append("format=yuv420p" if not overlay else "format=yuva420p")
         v += mask_chain(c, str(k))

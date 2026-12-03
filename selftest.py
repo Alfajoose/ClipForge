@@ -832,6 +832,62 @@ def run_selftest(app, win, app_module) -> None:
             check(nb >= 5, f"Mark the beats adds markers on the timeline ({nb})")
             win.clear_markers()
             win.project.music_path = old_music
+            # --- background removal (AI cut-out), mask tracking, copy / paste effects
+            check(X.runtime_ready() and X.model_ready(), f"background-removal AI is bundled ({X.model_path()})")
+            cv = os.path.join(work, "cut_src.mp4")
+            E.run_quiet([ff, "-y", "-f", "lavfi", "-i", "testsrc2=size=480x270:rate=25", "-f", "lavfi",
+                         "-i", "mandelbrot=size=64x64:rate=25", "-filter_complex",
+                         "[0:v][1:v]overlay=x='40+70*t':y='100+30*sin(t*2)'", "-t", "3", "-pix_fmt", "yuv420p", cv],
+                        timeout=120)
+            cc_ = E.Clip.from_media(E.probe(cv)); cc_.bg_remove = True; cc_.bg_color = "blur"
+            t0_ = time.time()
+            res = X.make_cutout(cc_)
+            for k_, v_ in res.items():
+                setattr(cc_, k_, v_)
+            pv_ = X.preview_matte(cc_.matte)
+            check(E.has_cutout(cc_) and pv_ is not None and pv_[0].shape[0] >= 70,
+                  f"background removal makes a matte ({pv_[0].shape if pv_ else None}, {time.time() - t0_:.1f}s)")
+            sa_, swd_ = E.still_command(cc_, 1.0, os.path.join(work, "cut_still.png"))
+            check(E.run_quiet(sa_, cwd=swd_, timeout=60).returncode == 0, "paused frame with portrait-mode blur")
+            cp_ = E.Project(); cp_.width, cp_.height, cp_.fps = 480, 270, 25
+            cm_ = cc_.copy(); cp_.clips = [win.project.clips[0].copy()]
+            cp_.clips[0].out_point = cp_.clips[0].in_point + 3
+            cm_.start, cm_.pip_scale, cm_.bg_color = 0.0, 0.7, ""
+            cm_.mask, cm_.keyframes = "Ellipse", {"mask_x": [[0.0, 0.2], [2.0, 0.8]]}
+            cp_.tracks = [E.Track(kind="video", name="V", clips=[cm_])]
+            cp_.music_path = ""
+            co_ = os.path.join(work, "cutout.mp4")
+            ca_, cwd_ = E.build_export_command(cp_, co_, "MP4 (H.264)", "Fast")
+            rr_ = E.run_quiet(ca_, cwd=cwd_, timeout=240)
+            check(rr_.returncode == 0 and abs(E.probe(co_).duration - 3.0) < 0.3,
+                  "export: cut-out overlay + moving mask" + ("" if rr_.returncode == 0 else f" ({rr_.stderr[-300:]})"))
+            cmain_ = cc_.copy(); cp_.clips = [cmain_]; cp_.tracks = []
+            ca_, cwd_ = E.build_export_command(cp_, co_, "MP4 (H.264)", "Fast")
+            check(E.run_quiet(ca_, cwd=cwd_, timeout=240).returncode == 0, "export: portrait mode on the main track")
+            ci_ = E.Clip.from_media(E.probe(img)); ci_.bg_remove = True
+            for k_, v_ in X.make_cutout(ci_).items():
+                setattr(ci_, k_, v_)
+            check(E.has_cutout(ci_) and ci_.matte.endswith(".png") and QImage(ci_.matte).hasAlphaChannel(),
+                  "background removal on a photo gives a see-through picture")
+            tc_ = E.Clip.from_media(E.probe(cv))
+            tc_.mask, tc_.mask_w, tc_.mask_h = "Ellipse", 64 / 480, 64 / 270
+            tc_.mask_x, tc_.mask_y = (40 + 32) / 480, (100 + 32) / 270
+            pts_ = X.track_region(tc_, 0.0)
+            import math as _m
+            err_ = max([abs(x_ - (40 + 70 * t_ + 32) / 480) * 480 for t_, x_, y_ in pts_] +
+                       [abs(y_ - (100 + 30 * _m.sin(t_ * 2) + 32) / 270) * 270 for t_, x_, y_ in pts_] or [999])
+            check(len(pts_) >= 2 and err_ < 14, f"mask tracking follows a moving object ({len(pts_)} keys, {err_:.1f}px off)")
+            win.timeline.sel = (-1, 0); win._selection_changed()
+            c0 = win.project.clips[0]
+            c0.voice_fx, c0.filter = "Robot", "Warm"
+            win.copy_effects()
+            c0.voice_fx, c0.filter = "None", "None"
+            if len(win.project.clips) > 1:
+                win.timeline.select_clips(win.project.clips[:2])
+            win.paste_effects()
+            check(c0.voice_fx == "Robot" and c0.filter == "Warm", "copy / paste effects")
+            c0.voice_fx, c0.filter = "None", "None"
+            win.props.set_clip(c0, "main")
             # --- look & feel: bundled icons/font, transition cards, clip-settings sections
             ic = make_icon("split")
             check(not ic.isNull() and os.path.isfile(os.path.join(ASSETS, "icons", "scissors.svg")),

@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 import engine as E
 import speech as S
+import cutout as X
 import updater as U
 
 APP_NAME = "ClipForge"
@@ -63,7 +64,8 @@ _ICON_CACHE: dict = {}
 ICON_FILES = {
     "add": "plus", "select": "mouse-pointer-2", "blade": "slice", "undo": "undo-2", "redo": "redo-2",
     "split": "scissors", "del_left": "arrow-left-to-line", "del_right": "arrow-right-to-line",
-    "delete": "trash-2", "marker": "bookmark", "crop": "crop", "mirror": "flip-horizontal-2", "mic": "mic", "speech": "speech", "beat": "drum",
+    "delete": "trash-2", "marker": "bookmark", "crop": "crop", "mirror": "flip-horizontal-2", "mic": "mic", "speech": "speech", "beat": "drum", "track": "scan-face",
+    "fx_copy": "clipboard-copy", "fx_paste": "clipboard-paste",
     "magnet": "magnet", "snap": "align-center-vertical", "link": "link", "hover": "eye",
     "fit": "unfold-horizontal", "zoom_in": "zoom-in", "zoom_out": "zoom-out", "music": "music",
     "more": "ellipsis", "gear": "settings", "cc": "captions", "silence": "volume-off", "duck": "audio-lines",
@@ -2592,9 +2594,12 @@ def dissolve_mask(p: float):
     return QImage(a.data, 320, 180, 320 * 4, QImage.Format_RGBA8888).copy()
 
 
-def paint_mask(qi, c):
+def paint_mask(qi, c, local: float = 0.0):
     """Live preview of a clip's mask: blur inside the shape, or dim everything outside it."""
     from PySide6.QtGui import QImage
+    if E.has_kf(c, "mask_x") or E.has_kf(c, "mask_y"):
+        c = dataclasses.replace(c, mask_x=E.kf_value(c, "mask_x", local, c.mask_x),
+                                mask_y=E.kf_value(c, "mask_y", local, c.mask_y))
     W, H = qi.width(), qi.height()
     x0, y0, w, h = E.mask_rect(c, full_frame=True)
     r = QRectF(x0 * W, y0 * H, max(2.0, w * W), max(2.0, h * H))
@@ -2622,6 +2627,35 @@ def paint_mask(qi, c):
             p.setClipPath(path)
             p.drawImage(ir.topLeft(), blur)
     p.end()
+    return out
+
+
+# what "Copy effects" carries from one clip to another
+EFFECT_FIELDS = ("brightness", "contrast", "saturation", "grayscale", "filter", "filter_strength", "lut_path",
+                 "chroma_key", "key_color", "key_similarity", "key_blend",
+                 "mask", "mask_mode", "mask_x", "mask_y", "mask_w", "mask_h", "mask_amount", "mask_feather",
+                 "denoise", "voice_enhance", "voice_fx", "reverb", "bass", "treble",
+                 "fade_in", "fade_out", "rotation", "flip_h", "bg_remove", "bg_color")
+
+BG_FILLS = {"Black": "", "Blur (portrait mode)": "blur", "White": "#ffffff", "Green screen": "#00b140",
+            "Blue screen": "#0047bb", "Dark grey": "#202228"}
+
+
+def cutout_rgba(arr, matte, fill: str, blurred=None):
+    """Live preview of background removal on an (h, w, 4) RGBA frame with an (h, w) matte."""
+    import numpy as np
+    a = matte.astype(np.float32)[..., None] / 255.0
+    if not fill:
+        out = arr.copy(); out[..., 3] = matte
+        return out
+    if fill == "blur" and blurred is not None:
+        bg = blurred[..., :3].astype(np.float32)
+    else:
+        q = QColor(fill)
+        bg = np.array([q.red(), q.green(), q.blue()], np.float32)
+    out = np.empty_like(arr)
+    out[..., :3] = (arr[..., :3].astype(np.float32) * a + bg * (1 - a)).astype(np.uint8)
+    out[..., 3] = 255
     return out
 
 
@@ -2775,9 +2809,10 @@ class Deck:
             return
         if clip.kind == "image":
             self.video.setVisible(False)
-            if self._img_path != clip.path:
-                self._src_pm = QPixmap(clip.path)
-                self._img_path = clip.path
+            ip = E.media_path(clip)
+            if self._img_path != ip:
+                self._src_pm = QPixmap(ip)
+                self._img_path = ip
             pm = self._src_pm
             rot = clip.rotation % 360
             boxw, boxh = (H, W) if rot in (90, 270) else (W, H)
@@ -2869,8 +2904,21 @@ class Deck:
             w, h, bpl = img.width(), img.height(), img.bytesPerLine()
             arr = np.frombuffer(img.constBits(), np.uint8, count=bpl * h).reshape(h, bpl // 4, 4)[:, :w]
             out = np.ascontiguousarray(E.apply_lut(arr, self._lut) if self._lut is not True else arr)
-            qi = QImage(out.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
             c = self._clip
+            if E.has_cutout(c) and c.kind == "video":
+                m = self._live_matte(c, frame, w, h)
+                if m is not None:
+                    fill = c.bg_color or ("#000000" if self in self.preview.decks else "")
+                    blurred = None
+                    if fill == "blur":
+                        sm = QImage(out.data, w, h, w * 4, QImage.Format_RGBA8888)
+                        bq = sm.scaled(max(2, w // 24), max(2, h // 24), Qt.IgnoreAspectRatio, Qt.SmoothTransformation) \
+                               .scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation) \
+                               .convertToFormat(QImage.Format_RGBA8888)
+                        blurred = np.frombuffer(bq.constBits(), np.uint8,
+                                                count=bq.bytesPerLine() * h).reshape(h, bq.bytesPerLine() // 4, 4)[:, :w]
+                    out = np.ascontiguousarray(cutout_rgba(out, m, fill, blurred))
+            qi = QImage(out.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
             rot = c.rotation % 360
             if rot or c.flip_h:
                 tf = QTransform().rotate(rot)
@@ -2878,7 +2926,7 @@ class Deck:
                     tf = tf * QTransform().scale(-1, 1)
                 qi = qi.transformed(tf)
             if E.has_mask(c):
-                qi = paint_mask(qi, c)
+                qi = paint_mask(qi, c, getattr(self, "mask_local", 0.0))
             pm = QPixmap.fromImage(qi)
             sc = min(W / pm.width(), H / pm.height())
             self.still.setPixmap(pm)
@@ -2891,6 +2939,26 @@ class Deck:
             self.set_live_grade(None)
         finally:
             self._live_busy = False
+
+    def _live_matte(self, c, frame, w, h):
+        """The background-removal matte for this video frame, scaled to (w, h)."""
+        import numpy as np
+        from PySide6.QtGui import QImage
+        if getattr(self, "_matte_key", None) != c.matte:
+            self._matte_key = c.matte
+            self._matte_pv = X.preview_matte(c.matte)
+        pv = self._matte_pv
+        if pv is None:
+            return None
+        arr, fps, start = pv
+        st = frame.startTime()
+        src = st / 1e6 if st is not None and st >= 0 else self.player.position() / 1000.0
+        i = max(0, min(len(arr) - 1, int(round((src - start) * fps))))
+        m = np.ascontiguousarray(arr[i])
+        mq = QImage(m.data, m.shape[1], m.shape[0], m.shape[1], QImage.Format_Grayscale8) \
+            .scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        bpl = mq.bytesPerLine()
+        return np.frombuffer(mq.constBits(), np.uint8, count=bpl * h).reshape(h, bpl)[:, :w].copy()
 
     def set_still(self, pm: QPixmap | None, key=None):
         """Show a graded frame in place of the live picture (None = back to live video)."""
@@ -3578,14 +3646,37 @@ class PropertiesPanel(QWidget):
         self.mask_mode = QComboBox(); self.mask_mode.addItems(["Blur", "Spotlight"])
         self.mask_mode.setToolTip("Blur: hide what is inside the shape.  Spotlight: darken everything outside it.")
         f.addRow("Effect", self.mask_mode)
-        self.mask_x = dspin(0, 100, 1, 0, " %"); f.addRow("Centre X", slid(self.mask_x))
-        self.mask_y = dspin(0, 100, 1, 0, " %"); f.addRow("Centre Y", slid(self.mask_y))
-        self.mask_w = dspin(2, 100, 1, 0, " %"); f.addRow("Width", slid(self.mask_w))
-        self.mask_h = dspin(2, 100, 1, 0, " %"); f.addRow("Height", slid(self.mask_h))
-        self.mask_amt = dspin(0, 100, 5, 0, " %"); f.addRow("Strength", slid(self.mask_amt))
-        self.mask_feather = dspin(0, 100, 5, 0, " %"); f.addRow("Soft edge", slid(self.mask_feather))
-        self.mask_rows = [self.mask_mode, self.mask_x, self.mask_y, self.mask_w, self.mask_h,
-                          self.mask_amt, self.mask_feather]
+        self.mask_x = dspin(0, 100, 1, 0, " %")
+        self.mask_y = dspin(0, 100, 1, 0, " %")
+        self.mask_w = dspin(2, 100, 1, 0, " %")
+        self.mask_h = dspin(2, 100, 1, 0, " %")
+        self.mask_amt = dspin(0, 100, 5, 0, " %")
+        self.mask_feather = dspin(0, 100, 5, 0, " %")
+        self.track_b = QPushButton(make_icon("track"), "  Follow the object")
+        self.track_b.setToolTip("Put the mask on a face or object at the playhead, then click: ClipForge follows it\n"
+                                "to the end of the clip and keyframes the mask's position")
+        self.track_b.clicked.connect(lambda: self.window().track_mask())
+        self.mask_rows = [self.mask_mode,
+                          f.addRow("Centre X", keyed(slid(self.mask_x), "the mask position", self.mask_x)) or self.mask_x,
+                          f.addRow("Centre Y", keyed(slid(self.mask_y), "the mask position", self.mask_y)) or self.mask_y,
+                          f.addRow("Width", slid(self.mask_w)) or self.mask_w,
+                          f.addRow("Height", slid(self.mask_h)) or self.mask_h,
+                          f.addRow("Strength", slid(self.mask_amt)) or self.mask_amt,
+                          f.addRow("Soft edge", slid(self.mask_feather)) or self.mask_feather,
+                          f.addRow("", self.track_b) or self.track_b]
+        lay.addWidget(g)
+
+        g = Section("Remove background"); f = g.form
+        self.cut_box = g
+        self.cut_on = QCheckBox("Remove background")
+        self.cut_on.setToolTip("AI cut-out of the people in the clip, no green screen needed. Runs on your PC.")
+        g.set_check(self.cut_on)
+        self.cut_fill = QComboBox(); self.cut_fill.addItems(BG_FILLS.keys())
+        self.cut_fill.setToolTip("What shows behind the person. On an overlay track the background is see-through.")
+        f.addRow("Behind", self.cut_fill)
+        self.cut_lbl = QLabel("Works best on people. Made once, then used in the preview and the export.")
+        self.cut_lbl.setWordWrap(True); self.cut_lbl.setStyleSheet("color:#8a93a6;")
+        f.addRow(self.cut_lbl)
         lay.addWidget(g)
 
         g = Section("Adjust colour"); f = g.form
@@ -3630,7 +3721,7 @@ class PropertiesPanel(QWidget):
         placement = {
             "Edit": [self.timing_box, self.fade_box, self.trans_box, self.transform_box],
             "Audio": [self.audio_box, self.fx_box],
-            "Look": [self.look_box, self.color_box, self.mask_box, self.key_box],
+            "Look": [self.look_box, self.color_box, self.cut_box, self.mask_box, self.key_box],
             "Motion": [self.pip_box, self.zoom_box],
             "Text": [self.title_box],
         }
@@ -3645,7 +3736,8 @@ class PropertiesPanel(QWidget):
         S_ = {self.timing_box: (("speed", "ramp", "ramp_in", "ramp_out"), (), ()),
               self.fx_box: (("voice_fx", "reverb", "bass", "treble"), (), ()),
               self.mask_box: (("mask", "mask_mode", "mask_x", "mask_y", "mask_w", "mask_h",
-                               "mask_amount", "mask_feather"), (), ()),
+                               "mask_amount", "mask_feather"), ("mask_x", "mask_y"), (self.mask_x, self.mask_y)),
+              self.cut_box: (("bg_remove", "bg_color"), (), ()),
               self.audio_box: (("volume", "muted", "denoise", "voice_enhance"), ("volume",), (self.vol,)),
               self.fade_box: (("fade_in", "fade_out"), (), ()),
               self.trans_box: (("transition", "transition_duration"), (), ()),
@@ -3678,8 +3770,9 @@ class PropertiesPanel(QWidget):
         for w in (self.reverb, self.bass, self.treble, self.mask_x, self.mask_y, self.mask_w, self.mask_h,
                   self.mask_amt, self.mask_feather):
             w.valueChanged.connect(self._commit)
-        for w in (self.ramp, self.voice_fx, self.mask_shape, self.mask_mode):
+        for w in (self.ramp, self.voice_fx, self.mask_shape, self.mask_mode, self.cut_fill):
             w.currentIndexChanged.connect(self._commit)
+        self.cut_on.toggled.connect(self._commit)
         self.denoise.valueChanged.connect(self._commit)
         self.enhance.toggled.connect(self._commit)
         self.key_on.toggled.connect(self._commit)
@@ -3703,8 +3796,23 @@ class PropertiesPanel(QWidget):
     def _mask_rows_on(self, on):
         f = self.mask_box.form
         for w in self.mask_rows:
-            row = self.sliders.get(w)
-            f.setRowVisible(row.parentWidget() if row is not None else w, on)
+            fw = w
+            while fw.parentWidget() is not None and f.indexOf(fw) < 0:   # climb to the widget the form holds
+                fw = fw.parentWidget()
+            if f.indexOf(fw) >= 0:
+                f.setRowVisible(fw, on)
+
+    def _cut_status(self, c):
+        w = self.window()
+        job = getattr(w, "_cut_job", None) if w is not None else None
+        if job and job.get("path") == c.path and not job.get("done"):
+            self.cut_lbl.setText(job.get("msg", "Working…"))
+        elif c.bg_remove and not E.has_cutout(c):
+            self.cut_lbl.setText("Waiting to analyse this clip…")
+        elif c.bg_remove:
+            self.cut_lbl.setText("Background removed ✓")
+        else:
+            self.cut_lbl.setText("Works best on people. Made once, then used in the preview and the export.")
 
     def _reset_crop(self):
         if self.clip and self.clip.cropped:
@@ -3791,6 +3899,8 @@ class PropertiesPanel(QWidget):
         self.audio_box.setVisible(not is_text)
         self.fx_box.setVisible(not is_text)
         self.mask_box.setVisible(where in ("main", "overlay"))
+        self.cut_box.setVisible(where in ("main", "overlay") and kind in ("video", "image"))
+        self.cut_box.form.setRowVisible(self.cut_fill, where == "main")
         self.title_form.setRowVisible(self.tpos, not is_text)
         for w in self.text_only:
             self.title_form.setRowVisible(w, is_text)
@@ -3828,6 +3938,10 @@ class PropertiesPanel(QWidget):
         self.mask_w.setValue(clip.mask_w * 100); self.mask_h.setValue(clip.mask_h * 100)
         self.mask_amt.setValue(clip.mask_amount * 100); self.mask_feather.setValue(clip.mask_feather * 100)
         self._mask_rows_on(clip.mask != "None")
+        self.track_b.setEnabled(clip.kind == "video")
+        self.cut_on.setChecked(clip.bg_remove)
+        self.cut_fill.setCurrentText(next((k for k, v in BG_FILLS.items() if v == clip.bg_color), "Black"))
+        self._cut_status(clip)
         self.vol.setValue(int(round(clip.volume * 100))); self.vol_lbl.setText(f"{int(clip.volume * 100)}%")
         self.mute.setChecked(clip.muted)
         self.fin.setValue(clip.fade_in); self.fout.setValue(clip.fade_out)
@@ -3884,6 +3998,8 @@ class PropertiesPanel(QWidget):
             m = {self.pip_x: ("x",) + pct, self.pip_y: ("y",) + pct, self.opac: ("opacity",) + pct}
         elif self.where == "main":
             m.update({self.zoom_s: ("scale",) + pct, self.panx: ("x",) + pct, self.pany: ("y",) + pct})
+        if self.where in ("main", "overlay"):
+            m.update({self.mask_x: ("mask_x",) + pct, self.mask_y: ("mask_y",) + pct})
         return m
 
     def _key_at(self, prop):
@@ -3920,6 +4036,8 @@ class PropertiesPanel(QWidget):
 
     def _base_value(self, prop):
         c = self.clip
+        if prop in ("mask_x", "mask_y"):
+            return getattr(c, prop)
         if prop == "volume":
             return c.volume
         if prop == "opacity":
@@ -4148,10 +4266,18 @@ class PropertiesPanel(QWidget):
         if self.where in ("main", "overlay"):
             c.mask = self.mask_shape.currentText()
             c.mask_mode = self.mask_mode.currentText()
-            c.mask_x, c.mask_y = self.mask_x.value() / 100, self.mask_y.value() / 100
+            if self.mask_x not in keyed: c.mask_x = self.mask_x.value() / 100
+            if self.mask_y not in keyed: c.mask_y = self.mask_y.value() / 100
             c.mask_w, c.mask_h = self.mask_w.value() / 100, self.mask_h.value() / 100
             c.mask_amount, c.mask_feather = self.mask_amt.value() / 100, self.mask_feather.value() / 100
             self._mask_rows_on(c.mask != "None")
+            if c.kind in ("video", "image"):
+                was = c.bg_remove
+                c.bg_remove = self.cut_on.isChecked()
+                c.bg_color = BG_FILLS.get(self.cut_fill.currentText(), "") if self.where == "main" else c.bg_color
+                if c.bg_remove and (not was or not E.has_cutout(c)):
+                    QTimer.singleShot(0, lambda c_=c: self.window().ensure_cutout(c_))
+                self._cut_status(c)
         if self.vol not in keyed:
             c.volume = self.vol.value() / 100.0
         self.vol_lbl.setText(f"{self.vol.value()}%")
@@ -5303,6 +5429,7 @@ class MainWindow(QMainWindow):
         self.proxy_btn.setContextMenuPolicy(Qt.CustomContextMenu)
         self.proxy_btn.customContextMenuRequested.connect(
             lambda pos: (lambda m: (m.addAction("Delete the smooth-preview copies", self.clear_proxies),
+                                    m.addAction("Delete unused background-removal files", self.clear_mattes),
                                     m.exec(self.proxy_btn.mapToGlobal(pos))))(QMenu(self)))
         sep()
         tool("zoom_out", "Zoom out", "Zoom the timeline out  (Ctrl+-)", lambda: self.timeline.zoom(1 / 1.5))
@@ -5355,6 +5482,9 @@ class MainWindow(QMainWindow):
         self.timeline.markersChanged.connect(self._refresh_all)
         self.timeline.contextRequested.connect(self.clip_menu)
         self.clipboard = []
+        self._fx_clip = None
+        self._cut_job, self._cut_queue = None, []
+        self._cut_timer = QTimer(self, interval=300, timeout=self._cut_poll)
         self.autosave_timer = QTimer(self, interval=60000, timeout=self.autosave)
         self.autosave_timer.start()
         self._link_cap = []
@@ -5407,6 +5537,8 @@ class MainWindow(QMainWindow):
         act(m, "Cu&t", self.cut_clips, "Ctrl+X")
         act(m, "&Copy", self.copy_clips, "Ctrl+C")
         act(m, "&Paste at playhead", self.paste_clips, "Ctrl+V")
+        act(m, "Copy e&ffects", self.copy_effects, "Ctrl+Alt+C")
+        act(m, "Paste effe&cts", self.paste_effects, "Ctrl+Alt+V")
         act(m, "Select &all clips", lambda: self.timeline.select_all(), "Ctrl+A")
         m.addSeparator()
         act(m, "Add &text", self.add_text, "Ctrl+T")
@@ -6033,6 +6165,24 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Deleted {n} smooth-preview copies ({size / 1e6:.0f} MB). "
                                      "They are made again when needed.", 5000)
 
+    def clear_mattes(self):
+        """Delete background-removal mattes that no clip in this project uses."""
+        used = set()
+        for c in list(self.project.clips) + [x for t in self.project.tracks for x in t.clips]:
+            if c.matte:
+                used.add(os.path.splitext(os.path.basename(c.matte))[0])
+        d = X.data_dir("mattes")
+        n = size = 0
+        for f in os.listdir(d):
+            if os.path.splitext(f)[0] in used or (self._cut_job and not self._cut_job.get("done")):
+                continue
+            fp = os.path.join(d, f)
+            try:
+                size += os.path.getsize(fp); os.remove(fp); n += 1
+            except OSError:
+                pass
+        self.statusBar().showMessage(f"Deleted {n} unused background-removal files ({size / 1e6:.0f} MB)", 5000)
+
     def add_to_timeline(self, paths, index=None):
         infos = self.import_files(paths)
         if not infos:
@@ -6301,6 +6451,10 @@ class MainWindow(QMainWindow):
             m.addAction("Cut", self.cut_clips)
         if self.clipboard:
             m.addAction("Paste at playhead", self.paste_clips)
+        if ref is not None and c.kind != "text":
+            m.addAction(make_icon("fx_copy"), "Copy effects", self.copy_effects)
+        if ref is not None and self._fx_clip is not None:
+            m.addAction(make_icon("fx_paste"), "Paste effects" + (f" to {n} clips" if n > 1 else ""), self.paste_effects)
         if ref is not None:
             m.addAction("Duplicate", self.duplicate)
             m.addAction(make_icon("delete"), "Delete" + (f" {n} clips" if n > 1 else ""), self.delete_clip)
@@ -6996,6 +7150,157 @@ class MainWindow(QMainWindow):
             self.timeline.update()
             self.statusBar().showMessage("All markers removed", 2500)
 
+    # ---- copy / paste effects
+    def copy_effects(self):
+        c = self.timeline.clip_of(self.timeline.sel) if self.timeline.sel else None
+        if c is None or c.kind == "text":
+            self.statusBar().showMessage("Select a clip to copy its effects", 2500)
+            return
+        self._fx_clip = {f: copy.deepcopy(getattr(c, f)) for f in EFFECT_FIELDS}
+        self._fx_clip["_mask_keys"] = {p: copy.deepcopy(c.keyframes[p]) for p in ("mask_x", "mask_y")
+                                       if c.keyframes and c.keyframes.get(p)}
+        self.statusBar().showMessage("Effects copied — select other clips and press Ctrl+Alt+V to paste them", 3500)
+
+    def paste_effects(self):
+        if not self._fx_clip:
+            self.statusBar().showMessage("Copy a clip's effects first (Ctrl+Alt+C)", 2500)
+            return
+        targets = [self.timeline.clip_of(r) for r in self.timeline.selection()]
+        targets = [c for c in targets if c is not None and c.kind != "text"]
+        if not targets:
+            self.statusBar().showMessage("Select the clips to paste the effects onto", 2500)
+            return
+        self.snapshot()
+        for c in targets:
+            for f in EFFECT_FIELDS:
+                if f in ("bg_remove", "bg_color") and c.kind not in ("video", "image"):
+                    continue
+                setattr(c, f, copy.deepcopy(self._fx_clip[f]))
+            c.keyframes = {k: v for k, v in (c.keyframes or {}).items() if k not in ("mask_x", "mask_y")}
+            c.keyframes.update(copy.deepcopy(self._fx_clip["_mask_keys"]))
+            if c.bg_remove and not E.has_cutout(c):
+                QTimer.singleShot(0, lambda c_=c: self.ensure_cutout(c_))
+        self._refresh_all()
+        self.statusBar().showMessage(f"Effects pasted onto {len(targets)} clip(s)", 3000)
+
+    # ---- background removal (AI cut-out), done once per clip in the background
+    def ensure_cutout(self, c):
+        if not c.bg_remove or E.has_cutout(c) and (c.kind == "image" or (
+                c.matte_start <= c.in_point + 0.05 and c.matte_end >= c.out_point - 0.05)):
+            return
+        if self._cut_job and not self._cut_job.get("done"):
+            self._cut_queue.append(c)
+            return
+        if not X.runtime_ready():
+            QMessageBox.warning(self, "Remove background",
+                                "The AI runtime (onnxruntime) is missing from this copy of ClipForge.")
+            c.bg_remove = False; self.props.set_clip(self.props.clip, self.props.where)
+            return
+        if not X.model_ready():
+            if "--selftest" not in sys.argv and QMessageBox.question(
+                    self, "Remove background",
+                    f"Background removal needs a small AI model ({X.MODEL_MB} MB). Download it now? "
+                    "It is downloaded once and then works offline.") != QMessageBox.Yes:
+                c.bg_remove = False; self.props.set_clip(self.props.clip, self.props.where)
+                return
+        import threading
+        job = {"path": c.path, "clip": c, "p": 0.0, "msg": "Starting…", "done": False, "cancel": False}
+        self._cut_job = job
+        cc = c.copy()
+
+        def work():
+            try:
+                if not X.model_ready():
+                    job["msg"] = "Downloading the AI model…"
+                    X.download_model(lambda f: job.__setitem__("p", f * 0.2), lambda: job["cancel"])
+
+                def prog(f):
+                    job["p"] = f
+                    job["msg"] = f"Removing the background… {int(f * 100)}%"
+                job["result"] = X.make_cutout(cc, prog, lambda: job["cancel"])
+            except X.Cancelled:
+                job["error"] = "cancelled"
+            except Exception as ex:
+                job["error"] = str(ex)
+                log(f"cut-out failed: {traceback.format_exc()}")
+            job["done"] = True
+        threading.Thread(target=work, daemon=True).start()
+        self._cut_timer.start()
+
+    def _cut_poll(self):
+        job = self._cut_job
+        if not job:
+            self._cut_timer.stop()
+            return
+        if not job["done"]:
+            self.statusBar().showMessage(f"{job['msg']}  ({os.path.basename(job['path'])})")
+            if self.props.clip is not None:
+                self.props._cut_status(self.props.clip)
+            return
+        self._cut_timer.stop()
+        self._cut_job = None
+        if job.get("error"):
+            if job["error"] != "cancelled":
+                self.statusBar().showMessage("Could not remove the background: " + job["error"][:120], 6000)
+        else:
+            r = job["result"]
+            src = job["clip"]
+            for c in list(self.project.clips) + [x for t in self.project.tracks for x in t.clips]:
+                if c.path == src.path and c.bg_remove and not E.has_cutout(c) and (
+                        c.kind == "image" or (r["matte_start"] <= c.in_point + 0.05 and r["matte_end"] >= c.out_point - 0.05)):
+                    for k, v in r.items():
+                        setattr(c, k, v)
+            for k, v in r.items():
+                setattr(src, k, v)
+            self.statusBar().showMessage("Background removed ✓", 3000)
+            self.dirty = True
+            self.reload_preview()
+            self.timeline.update()
+        if self.props.clip is not None:
+            self.props._cut_status(self.props.clip)
+        while self._cut_queue:
+            nxt = self._cut_queue.pop(0)
+            if nxt.bg_remove and not E.has_cutout(nxt):
+                self.ensure_cutout(nxt)
+                break
+
+    # ---- mask tracking
+    def track_mask(self):
+        c = self.props.clip
+        if c is None or c.kind != "video" or c.mask == "None":
+            self.statusBar().showMessage("Choose a mask shape on a video clip first", 2500)
+            return
+        self.pause()
+        local0 = max(0.0, min(self.props.local_t, c.duration - 0.05))
+        dlg = QProgressDialog("Following the object…", "Cancel", 0, 100, self)
+        dlg.setWindowTitle("Follow the object"); dlg.setMinimumDuration(400); dlg.setWindowModality(Qt.WindowModal)
+        stop = [False]
+
+        def prog(f):
+            dlg.setValue(int(f * 100)); QApplication.processEvents()
+            stop[0] = stop[0] or dlg.wasCanceled()
+        try:
+            pts = X.track_region(c, local0, prog, lambda: stop[0])
+        except X.Cancelled:
+            pts = []
+        except Exception as ex:
+            log(f"tracking failed: {traceback.format_exc()}"); pts = []
+        dlg.close()
+        if len(pts) < 2:
+            if not stop[0]:
+                self.statusBar().showMessage("Could not follow that — try a bigger mask over something with detail", 4000)
+            return
+        self.snapshot()
+        if c.keyframes is None:
+            c.keyframes = {}
+        for i, prop in ((1, "mask_x"), (2, "mask_y")):
+            keep = [k for k in c.keyframes.get(prop, []) if k[0] < local0 - 0.02]
+            c.keyframes[prop] = keep + [[round(float(p[0]), 3), round(float(p[i]), 4)] for p in pts]
+        self._refresh_all()
+        self.props.set_time(self.props.local_t)
+        self.statusBar().showMessage(f"Mask follows the object to the end of the clip ({len(pts)} keyframes). "
+                                     "Fix a spot by moving the mask there.", 5000)
+
     def place_recording(self, path, t):
         """Put a recorded voice-over on a free audio track at time t."""
         info = self.import_files([path])
@@ -7354,6 +7659,7 @@ class MainWindow(QMainWindow):
             used.add(id(deck))
             c = proj.clips[idx]
             deck.load(idx, c)
+            deck.mask_local = t - start
             deck.update_blur(c, c.src_at(t - start), proj.bg_fill == "blur")
             if not c.still:
                 pos = int((c.src_at(t - start)) * 1000)
@@ -7657,6 +7963,7 @@ class MainWindow(QMainWindow):
                 continue
             tr = proj.tracks[ti]
             deck.load((ti, ci), c)
+            deck.mask_local = t - c.start
             live = c.start <= t < c.start + c.duration
             if not c.still:
                 local = max(0.0, t - c.start) if live else 0.0
@@ -7736,7 +8043,7 @@ class MainWindow(QMainWindow):
 
     def _apply_live(self, deck, c):
         if c.kind == "video" and E.needs_grade(c):
-            only_mask = not E.needs_grade(dataclasses.replace(c, mask="None"))
+            only_mask = not E.needs_grade(dataclasses.replace(c, mask="None", bg_remove=False))
             lut = True if only_mask else self._lut_for(c)
             if lut is not None:
                 deck.set_live_grade(lut)
@@ -7763,6 +8070,12 @@ class MainWindow(QMainWindow):
             if not E.needs_grade(c):
                 deck.set_still(None)
                 continue
+            if E.has_kf(c, "mask_x") or E.has_kf(c, "mask_y"):
+                lt = c.local_at(src_t)
+                c = dataclasses.replace(c, mask_x=E.kf_value(c, "mask_x", lt, c.mask_x),
+                                        mask_y=E.kf_value(c, "mask_y", lt, c.mask_y), keyframes={})
+            if E.has_cutout(c) and not c.bg_color and deck in self.preview.decks:
+                c = dataclasses.replace(c, bg_color="#000000")
             key = (repr(sorted(c.__dict__.items())), round(src_t, 2) if c.kind != "image" else 0)
             if deck.still_key == key:
                 continue
@@ -8242,6 +8555,7 @@ Ctrl+Shift+R — Reverse clip
 T — Add a crossfade at the cut nearest the playhead
 Delete — Delete selected clip
 Ctrl+D — Duplicate clip
+Ctrl+Alt+C / Ctrl+Alt+V — Copy / paste effects
 Ctrl+← / Ctrl+→ — Move clip earlier / later
 Ctrl+Z / Ctrl+Y — Undo / redo
 Ctrl+I — Import media

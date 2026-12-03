@@ -87,6 +87,13 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   marker on every beat, so cuts and clips snap to the rhythm
 - **Masks** (Look tab → Mask): a rectangle or ellipse that blurs a face or a number plate, or spotlights one part of
   the picture by dimming the rest; position, size, strength and soft edge. Shown live in the preview
+- **Remove background** (Look tab): AI cut-out of the people in a video or photo, no green screen needed. On the main
+  track put a colour behind them or use **Portrait mode** (their own background blurred); on an overlay track the
+  background becomes see-through. Made once per clip in the background (runs on your PC), then shown live while playing
+- **Masks that follow**: put a mask on a face or number plate and click *Follow the object* — ClipForge tracks it to
+  the end of the clip and keyframes the mask. The mask position can also be keyframed by hand with ◆
+- **Copy / paste effects** (Ctrl+Alt+C / Ctrl+Alt+V, or right-click): copy a clip's look, colour, mask, cut-out,
+  audio effects and fades onto any number of other clips
 - **Audio clean-up** per clip: noise reduction (hum, hiss, fans, wind) and Enhance voice, with *Listen* to hear the result
 - **Volume line**: select a clip and drag its yellow volume line; double-click to add points, right-click a point to remove it
 - **Loudness** on export: −14 LUFS for YouTube / TikTok / Instagram, −16 for podcasts, −23 for TV
@@ -148,4 +155,5 @@ and run `ClipForge\ClipForge.exe`. Every push to `main` builds a new release aut
 | `updater.py` | Update check against GitHub releases and installer download |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |
 | `installer.iss` | Inno Setup script for the installer |
-| `assets/` | Icons ([Lucide](https://lucide.dev), ISC licence) and the [Inter](https://rsms.me/inter/) font (SIL OFL) |
+| `assets/` | Icons ([Lucide](https://lucide.dev), ISC licence) and the [Inter](https://rsms.me/inter/) font (SIL OFL); the build adds the [MODNet](https://github.com/ZHKKKe/MODNet) portrait-matting model (Apache 2.0) |
+| `cutout.py` | Background removal (MODNet via onnxruntime) and mask tracking |

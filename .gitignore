@@ -7,3 +7,4 @@ dist/
 *.zip
 _version.py
 Output/
+assets/models/
