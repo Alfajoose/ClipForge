@@ -285,11 +285,11 @@ class Timeline(QWidget):
             return
         if c.kind == "audio":
             top, bot = r.top() + 19, r.bottom() - 3
-            col = QColor(170, 235, 200, 190)
+            col = QColor(196, 236, 204, 190)
         else:
             top, bot = r.bottom() - 17, r.bottom() - 2
-            p.fillRect(QRectF(x0, top, x1 - x0, bot - top), QColor(10, 14, 22, 150))
-            col = QColor(150, 220, 255, 200)
+            p.fillRect(QRectF(x0, top, x1 - x0, bot - top), QColor(18, 12, 8, 160))
+            col = QColor(255, 214, 178, 200)
         mid = (top + bot) / 2 if c.kind == "audio" else bot
         amp = (bot - top) / 2 if c.kind == "audio" else (bot - top)
         if pk is None:          # still being read: a faint line
@@ -544,7 +544,7 @@ class Timeline(QWidget):
         if r.right() < self.HEADER or r.left() > W:
             return
         path = QPainterPath()
-        path.addRoundedRect(r.adjusted(1, 0, -1, 0), 6, 6)
+        path.addRoundedRect(r.adjusted(1, 0, -1, 0), 2, 2)
         base = CLIP_COLORS.get(c.kind, CLIP_COLORS["video"])
         p.save()
         if ghost:
@@ -581,7 +581,7 @@ class Timeline(QWidget):
             self._paint_wave(p, c, r, W)
         if c.kind == "text":
             f = QFont(c.font, 11); f.setBold(c.bold)
-            p.setFont(f); p.setPen(QColor(255, 236, 214))
+            p.setFont(f); p.setPen(QColor(238, 235, 228))
             body = QRectF(max(r.left(), self.HEADER) + 8, r.top() + 18, r.width() - 12, r.height() - 18)
             p.drawText(body, Qt.AlignVCenter | Qt.AlignLeft,
                        QFontMetrics(f).elidedText(" ".join(c.text.split()) or "Text", Qt.ElideRight, int(max(0, body.width()))))
@@ -649,7 +649,7 @@ class Timeline(QWidget):
         super().update(*args)
 
     def playhead_changed(self):
-        """Only the playhead moved (playback): reuse the cached tracks, just draw the red line."""
+        """Only the playhead moved (playback): reuse the cached tracks, just draw the playhead."""
         QWidget.update(self)
 
     def paintEvent(self, _e):
@@ -673,16 +673,18 @@ class Timeline(QWidget):
         x = self.x_of(self.playhead)
         p.save()
         p.setClipRect(QRectF(self.HEADER, self.RULER_H, W - self.HEADER, HB - self.RULER_H))
-        p.setPen(QPen(QColor("#ff5050"), 2))
+        p.setPen(QPen(QColor(0, 0, 0, 120), 3))
+        p.drawLine(QPointF(x + 1, self.RULER_H), QPointF(x + 1, HB))
+        p.setPen(QPen(QColor(ACCENT_HOT), 1.5))
         p.drawLine(QPointF(x, self.RULER_H), QPointF(x, HB))
         p.restore()
         p.save()
         p.setClipRect(QRectF(self.HEADER, 0, W - self.HEADER, self.RULER_H))
         tri = QPainterPath()
-        tri.moveTo(x - 7, 0); tri.lineTo(x + 7, 0); tri.lineTo(x + 7, 10); tri.lineTo(x, 17); tri.lineTo(x - 7, 10)
+        tri.moveTo(x - 6, 0); tri.lineTo(x + 6, 0); tri.lineTo(x + 6, 11); tri.lineTo(x, 17); tri.lineTo(x - 6, 11)
         tri.closeSubpath()
-        p.fillPath(tri, QColor("#ff5050"))
-        p.setPen(QPen(QColor("#ff5050"), 2))
+        p.fillPath(tri, QColor(ACCENT))
+        p.setPen(QPen(QColor(ACCENT_HOT), 1.5))
         p.drawLine(QPointF(x, 10), QPointF(x, self.RULER_H))
         p.restore()
 
@@ -690,35 +692,35 @@ class Timeline(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         W, H = self.view_w(), self.height()
         HB = self.rows_bottom()
-        p.fillRect(self.rect(), QColor(24, 25, 29))
+        p.fillRect(self.rect(), QColor(27, 24, 22))
         rows = self.rows()
 
         # ---- track area (clipped below the ruler and right of the headers)
         p.save()
         p.setClipRect(QRectF(self.HEADER, self.RULER_H, W - self.HEADER, HB - self.RULER_H))
         for r in rows:
-            shade = {"main": QColor(32, 34, 40), "video": QColor(29, 31, 38),
-                     "audio": QColor(27, 32, 30), "music": QColor(27, 30, 29)}[r["kind"]]
+            shade = {"main": QColor(36, 33, 30), "video": QColor(34, 30, 27),
+                     "audio": QColor(31, 28, 25), "music": QColor(30, 27, 24)}[r["kind"]]
             p.fillRect(QRectF(self.HEADER, r["y"], W, r["h"]), shade)
         for ref, rect, c in self.items():
             self._paint_clip(p, c, rect, ref == self.sel or ref in self.multi, W)
             tr = self.project.tracks[ref[0]] if ref[0] >= 0 else None
             if tr is not None and (tr.hidden or tr.muted and tr.kind == "audio"):
-                p.fillRect(rect, QColor(20, 20, 24, 150))
+                p.fillRect(rect, QColor(23, 20, 18, 150))
 
         # transition markers on the main track
         fm = QFontMetrics(QFont(B.UI_FONT, 9, QFont.Bold))
         for i, r in self.cut_rects():
             c = self.project.clips[i]
             has = self.project.transition_length(i) > 0
-            path = QPainterPath(); path.addRoundedRect(r, 6, 6)
+            path = QPainterPath(); path.addRoundedRect(r, 2, 2)
             hl = self._hover_cut == i
-            p.fillPath(path, QColor("#ffb020") if has else QColor(20, 22, 26, 200 if hl else 140))
-            p.setPen(QPen(QColor("#ffd27a") if (has or hl) else QColor(120, 125, 135), 1.5))
+            p.fillPath(path, QColor("#ffb020") if has else QColor(24, 21, 19, 200 if hl else 140))
+            p.setPen(QPen(QColor("#ffd27a") if (has or hl) else QColor(125, 118, 106), 1.5))
             p.drawPath(path)
-            p.setPen(QColor(20, 20, 20) if has else QColor(200, 205, 215))
+            p.setPen(QColor(21, 19, 17) if has else QColor(210, 207, 200))
             p.setFont(QFont(B.UI_FONT, 9, QFont.Bold))
-            ic = make_icon("transition", "#1b1c21" if has else ("#ffffff" if hl else "#c8cdd8")).pixmap(16, 16)
+            ic = make_icon("transition", "#1e1b19" if has else ("#ffffff" if hl else "#d2cfc8")).pixmap(16, 16)
             if has and r.width() > 70:
                 label = fm.elidedText(E.TRANSITION_LABEL.get(c.transition, c.transition), Qt.ElideRight,
                                       int(r.width() - 30))
@@ -730,13 +732,13 @@ class Timeline(QWidget):
 
         main = self.row_for(-1)
         if not self.project.clips:
-            p.setPen(QColor(120, 125, 135))
+            p.setPen(QColor(125, 118, 106))
             p.setFont(QFont(B.UI_FONT, 10))
             p.drawText(QRectF(self.HEADER, main["y"], W - self.HEADER, main["h"]), Qt.AlignCenter,
                        "Drag clips here from the Media panel or Windows Explorer")
         for r in rows:
             if r["kind"] in ("video", "audio") and not self.project.tracks[r["ti"]].clips:
-                p.setPen(QColor(95, 100, 112))
+                p.setPen(QColor(101, 95, 86))
                 p.setFont(QFont(B.UI_FONT, 9))
                 p.drawText(QRectF(self.x_of(0) + 6, r["y"], 600, r["h"]), Qt.AlignVCenter,
                            "Drop media or drag a clip here")
@@ -745,13 +747,13 @@ class Timeline(QWidget):
         mrow = rows[-1]
         if self.project.music_path:
             mr = QRectF(self.x_of(0), mrow["y"] + 3, max(2.0, self.project.duration * self.pps), mrow["h"] - 6)
-            path = QPainterPath(); path.addRoundedRect(mr, 5, 5)
+            path = QPainterPath(); path.addRoundedRect(mr, 2, 2)
             p.fillPath(path, CLIP_COLORS["audio"].darker(130))
             p.setPen(Qt.white)
             p.drawText(mr.adjusted(8, 0, 0, 0), Qt.AlignVCenter,
                        f"♪ {os.path.basename(self.project.music_path)}  ({int(self.project.music_volume * 100)}%)")
         else:
-            p.setPen(QColor(90, 95, 105))
+            p.setPen(QColor(96, 90, 81))
             p.drawText(QRectF(self.x_of(0), mrow["y"], 800, mrow["h"]), Qt.AlignVCenter,
                        "♪ Background music — drop an audio file here")
 
@@ -770,7 +772,7 @@ class Timeline(QWidget):
             elif tgt["kind"] == "new":
                 gx = self.x_of(tgt["time"])
                 p.setPen(QPen(QColor("#ffd84f"), 2, Qt.DashLine)); p.setBrush(Qt.NoBrush)
-                p.drawRoundedRect(QRectF(self.HEADER + 4, tgt["y"], W - self.HEADER - 8, 40), 6, 6)
+                p.drawRoundedRect(QRectF(self.HEADER + 4, tgt["y"], W - self.HEADER - 8, 40), 2, 2)
                 p.drawText(QRectF(self.HEADER + 12, tgt["y"], 400, 40), Qt.AlignVCenter, "＋ New track")
             else:
                 gx = self.x_of(tgt["time"])
@@ -786,7 +788,7 @@ class Timeline(QWidget):
                 if rr is not None:
                     self._paint_clip(p, self.clip_of(r), rr.translated(dtp, 0), True, W, ghost=True)
         if d and d["mode"] == "box":
-            p.setPen(QPen(QColor(ACCENT), 1.5, Qt.DashLine)); p.setBrush(QColor(79, 140, 255, 40))
+            p.setPen(QPen(QColor(ACCENT), 1.5, Qt.DashLine)); p.setBrush(QColor(255, 120, 53, 40))
             p.drawRect(d["rect"])
         if self._snap_x is not None and d and d["mode"] in ("move", "trim", "group"):
             p.setPen(QPen(QColor("#7fe3ff"), 1.5, Qt.DashLine))
@@ -795,7 +797,7 @@ class Timeline(QWidget):
             for i, r in self.cut_rects():
                 if i == self._drop_cut:
                     p.setPen(QPen(QColor("#ffd84f"), 3)); p.setBrush(Qt.NoBrush)
-                    p.drawRoundedRect(r.adjusted(-3, -3, 3, 3), 7, 7)
+                    p.drawRoundedRect(r.adjusted(-3, -3, 2, 2), 7, 7)
         if self._drop is not None:
             tr, val = self._drop
             if tr == -1:
@@ -805,7 +807,7 @@ class Timeline(QWidget):
                 x = self.x_of(val)
                 ry = {"y": rows[-1]["y"] + rows[-1]["h"] + 4, "h": 40}
                 p.setPen(QPen(QColor("#ffd84f"), 2, Qt.DashLine)); p.setBrush(Qt.NoBrush)
-                p.drawRoundedRect(QRectF(self.HEADER + 4, ry["y"], W - self.HEADER - 8, 40), 6, 6)
+                p.drawRoundedRect(QRectF(self.HEADER + 4, ry["y"], W - self.HEADER - 8, 40), 2, 2)
                 p.drawText(QRectF(self.HEADER + 12, ry["y"], 400, 40), Qt.AlignVCenter, "＋ New track")
             elif tr == -2:
                 x = self.x_of(0); ry = rows[-1]
@@ -824,30 +826,30 @@ class Timeline(QWidget):
             if self.tool == "blade":
                 p.setPen(QPen(QColor("#ff9d2e"), 2))
             else:
-                p.setPen(QPen(QColor(220, 220, 230, 140), 1.5))
+                p.setPen(QPen(QColor(226, 223, 216, 140), 1.5))
             p.drawLine(QPointF(self._hover_x, self.RULER_H), QPointF(self._hover_x, HB))
         p.restore()
 
         # ---- ruler
-        p.fillRect(QRectF(0, 0, self.width(), self.RULER_H), QColor(34, 36, 42))
+        p.fillRect(QRectF(0, 0, self.width(), self.RULER_H), QColor(22, 20, 18))
         p.save()
         p.setClipRect(QRectF(self.HEADER, 0, W - self.HEADER, self.RULER_H))
         step = next(s for s in (0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600) if s * self.pps >= 70)
         sub = step / 5
         k = int(self.t_of(self.HEADER) / sub)
-        p.setFont(QFont(B.UI_FONT, 9))
+        p.setFont(mono_font(10.5))
         while self.x_of(k * sub) < W:
             t = round(k * sub, 3)
             xx = self.x_of(t)
             major = k % 5 == 0
-            p.setPen(QColor(150, 155, 165) if major else QColor(80, 84, 94))
+            p.setPen(QColor(160, 157, 150) if major else QColor(85, 80, 72))
             p.drawLine(QPointF(xx, self.RULER_H - (12 if major else 5)), QPointF(xx, self.RULER_H))
             if major:
                 p.drawText(QPointF(xx + 3, 12), fmt_time(t + 1e-6, step < 1))
             k += 1
         for a, b, st in self.render_state:     # smooth playback: green = ready to play smoothly
             col = {"ready": QColor(70, 190, 110), "busy": QColor(230, 180, 60), "fail": QColor(200, 70, 70)}.get(
-                st, QColor(70, 74, 84))
+                st, QColor(76, 71, 64))
             xa, xb = self.x_of(a), self.x_of(b)
             if xb > self.HEADER and xa < W:
                 p.fillRect(QRectF(xa, self.RULER_H - 3, max(1.0, xb - xa - 1), 3), col)
@@ -862,14 +864,14 @@ class Timeline(QWidget):
         # ---- track headers
         p.save()
         p.setClipRect(QRectF(0, self.RULER_H, self.HEADER, HB - self.RULER_H))
-        p.fillRect(QRectF(0, self.RULER_H, self.HEADER, H), QColor(30, 32, 37))
+        p.fillRect(QRectF(0, self.RULER_H, self.HEADER, H), QColor(34, 31, 28))
         for r in rows:
             hr = QRectF(2, r["y"], self.HEADER - 6, r["h"])
             sel_track = self.sel is not None and self.sel[0] == r["ti"]
-            p.fillRect(hr, QColor(40, 43, 50) if sel_track else QColor(35, 37, 43))
-            accent = {"main": QColor(ACCENT), "video": QColor(150, 90, 190), "audio": QColor(60, 160, 110),
-                      "music": QColor(60, 160, 110)}[r["kind"]]
-            p.fillRect(QRectF(2, r["y"], 4, r["h"]), accent)
+            p.fillRect(hr, QColor(45, 41, 37) if sel_track else QColor(39, 36, 32))
+            accent = {"main": QColor(ACCENT), "video": CLIP_COLORS["image"].lighter(130),
+                      "audio": CLIP_COLORS["audio"].lighter(130), "music": CLIP_COLORS["audio"].lighter(130)}[r["kind"]]
+            p.fillRect(QRectF(2, r["y"], 2, r["h"]), accent)
             if r["kind"] == "main":
                 name, sub = "Video 1", "main track"
             elif r["kind"] == "music":
@@ -877,29 +879,29 @@ class Timeline(QWidget):
             else:
                 tr = self.project.tracks[r["ti"]]
                 name, sub = tr.name or ("Video" if tr.kind == "video" else "Audio"), ""
-            p.setPen(QColor(225, 228, 235))
-            p.setFont(QFont(B.UI_FONT, 10, QFont.Bold))
+            p.setPen(QColor(232, 229, 222))
+            p.setFont(label_font(12.5))
             p.drawText(QRectF(12, r["y"] + 3, self.HEADER - 18, 20), Qt.AlignLeft | Qt.AlignVCenter,
                        QFontMetrics(p.font()).elidedText(name, Qt.ElideRight, self.HEADER - 20))
             if sub:
-                p.setPen(QColor(120, 126, 138)); p.setFont(QFont(B.UI_FONT, 8))
+                p.setPen(QColor(126, 119, 108)); p.setFont(QFont(B.UI_FONT, 8))
                 p.drawText(QRectF(12, r["y"] + 22, self.HEADER - 18, 16), Qt.AlignLeft | Qt.AlignVCenter, sub)
             for action, br, label, active in self.header_buttons(r):
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor(55, 59, 68) if active else QColor(90, 40, 40))
+                p.setBrush(QColor(61, 56, 51) if active else QColor(90, 40, 40))
                 p.drawRoundedRect(br, 4, 4)
-                p.setPen(QColor(230, 232, 238))
+                p.setPen(QColor(236, 233, 226))
                 p.setFont(QFont("Segoe UI Emoji" if action == "mute" else B.UI_FONT, 9))
                 p.drawText(br, Qt.AlignCenter, label)
         p.restore()
 
         # corner "add track" button
         ar = self.add_track_rect()
-        p.setPen(Qt.NoPen); p.setBrush(QColor(ACCENT))
-        p.drawRoundedRect(ar, 5, 5)
-        p.setPen(Qt.white); p.setFont(QFont(B.UI_FONT, 9, QFont.Bold))
+        p.setPen(QPen(QColor(ACCENT), 1)); p.setBrush(QColor(42, 28, 20))
+        p.drawRoundedRect(ar.adjusted(0.5, 0.5, -0.5, -0.5), 2, 2)
+        p.setPen(QColor(ACCENT_HOT)); p.setFont(label_font(11.5))
         p.drawText(ar, Qt.AlignCenter, "＋ Add track")
-        p.setPen(QColor(18, 19, 22))
+        p.setPen(QColor(21, 18, 17))
         p.drawLine(QPointF(self.HEADER - 1, 0), QPointF(self.HEADER - 1, H))
 
     # ---------- mouse

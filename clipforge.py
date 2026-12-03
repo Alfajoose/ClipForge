@@ -71,7 +71,7 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout(central); root.setContentsMargins(6, 6, 6, 6); root.setSpacing(6)
         # "a new version is available" bar (hidden until the update check finds one)
         self.update_bar = QFrame()
-        self.update_bar.setStyleSheet(f"QFrame {{ background:#1f3a66; border:1px solid {ACCENT}; border-radius:6px; }}"
+        self.update_bar.setStyleSheet(f"QFrame {{ background:#663014; border:1px solid {ACCENT}; border-radius:3px; }}"
                                       "QLabel { border:none; background:transparent; font-size:14px; }")
         ub = QHBoxLayout(self.update_bar); ub.setContentsMargins(12, 6, 8, 6)
         self.update_lbl = QLabel(); ub.addWidget(self.update_lbl, 1)
@@ -109,7 +109,7 @@ class MainWindow(QMainWindow):
         self.transitions.applyRequested.connect(self.apply_transition_here)
         th = QLabel("Drag onto the join between two clips, or double-click to add at the playhead. "
                     "Hover a card to preview it.")
-        th.setWordWrap(True); th.setStyleSheet("color:#8d93a1; font-size:12px; padding:2px 6px 6px 6px;")
+        th.setWordWrap(True); th.setStyleSheet("color:#938b7e; font-size:12px; padding:2px 6px 6px 6px;")
         tl_.addWidget(th)
         tl_.addWidget(self.transitions, 1)
         top.addWidget(self._build_side_panel(left, trw))
@@ -126,11 +126,11 @@ class MainWindow(QMainWindow):
         self.music_out = QAudioOutput(self)
         self.music_out.setVolume(0)
         self.music_player.setAudioOutput(self.music_out)
-        ph = QFrame(); ph.setStyleSheet("QFrame { background:#202228; border-top-left-radius:6px;"
-                                        " border-top-right-radius:6px; } QLabel { background:transparent; }")
+        ph = QFrame(); ph.setStyleSheet("QFrame { background:#24211e; border-top-left-radius:3px;"
+                                        " border-top-right-radius:3px; } QLabel { background:transparent; }")
         phl = QHBoxLayout(ph); phl.setContentsMargins(12, 6, 12, 6)
-        pl = QLabel("Player"); pl.setStyleSheet("color:#c9ceda; font-weight:600;")
-        self.project_lbl = QLabel("Untitled"); self.project_lbl.setStyleSheet("color:#8d93a1;")
+        pl = QLabel("Player"); pl.setStyleSheet("color:#a39d93;"); pl.setFont(label_font(12))
+        self.project_lbl = QLabel("Untitled"); self.project_lbl.setStyleSheet("color:#938b7e;")
         self.project_lbl.setAlignment(Qt.AlignCenter)
         phl.addWidget(pl); phl.addWidget(self.project_lbl, 1); phl.addSpacing(pl.sizeHint().width())
         ml.addWidget(ph)
@@ -141,10 +141,10 @@ class MainWindow(QMainWindow):
         self.scrub.valueChanged.connect(lambda v: self.seek(v / 1000.0))
         self.scrub.sliderPressed.connect(self.pause)
         self.scrub.setStyleSheet("QSlider { min-height: 26px; }"
-                                 "QSlider::groove:horizontal { height: 8px; background:#3a3e48; border-radius:4px; }"
-                                 "QSlider::sub-page:horizontal { background:#4f8cff; border-radius:4px; }"
-                                 "QSlider::handle:horizontal { width: 20px; margin: -7px 0; border-radius: 10px;"
-                                 " background: white; }")
+                                 "QSlider::groove:horizontal { height: 4px; background:#2e2a26; border-radius:0px; }"
+                                 "QSlider::sub-page:horizontal { background:#ff6b2c; border-radius:0px; }"
+                                 "QSlider::handle:horizontal { width: 4px; margin: -9px 0; border-radius: 1px;"
+                                 " background: #ffb27a; }")
         ml.addWidget(self.scrub)
         tr = QHBoxLayout()
 
@@ -157,12 +157,15 @@ class MainWindow(QMainWindow):
         tb("prev", "Previous frame (←)", lambda: self.step(-1))
         self.play_btn = tb("play", "Play / Pause (Space)", self.toggle_play)
         self.play_btn.setIconSize(QSizeF(34, 34).toSize()); self.play_btn.setMinimumSize(56, 46)
-        self.play_btn.setStyleSheet(f"QToolButton {{ background:{ACCENT}; border-radius:23px; }}"
-                                    "QToolButton:hover { background:#6a9dff; }")
+        self.play_btn.setMinimumSize(64, 42)
+        self.play_btn.setStyleSheet(f"QToolButton {{ background:{ACCENT}; border-radius:3px; }}"
+                                    "QToolButton:hover { background:#ff8547; }")
         tb("next", "Next frame (→)", lambda: self.step(1))
         tb("end", "Go to end (End)", lambda: self.seek(self.project.duration))
         self.time_lbl = QLabel("00:00.00 / 00:00.00")
-        self.time_lbl.setStyleSheet("font-family:Consolas,monospace; font-size:17px; padding-left:6px;")
+        self.time_lbl.setFont(mono_font(16, QFont.Medium))
+        self.time_lbl.setStyleSheet("color:#ffb27a; background:#12100e; border:1px solid #2e2a26; border-radius:2px;"
+                                    " padding:5px 10px;")
         self.canvas_combo = QComboBox(); self.canvas_combo.addItems(RESOLUTIONS.keys())
         self.canvas_combo.currentTextChanged.connect(self._canvas_changed)
         self.canvas_combo.setToolTip("Canvas size / aspect ratio of the video")
@@ -173,8 +176,8 @@ class MainWindow(QMainWindow):
         self.canvas_btn = QToolButton()
         self.canvas_btn.setToolTip("Video shape (16:9, vertical 9:16, square…) and what fills empty bars")
         self.canvas_btn.setPopupMode(QToolButton.InstantPopup)
-        self.canvas_btn.setStyleSheet("QToolButton { padding:6px 12px; border:1px solid #3a3e48; border-radius:6px; }"
-                                      "QToolButton:hover { background:#353944; } QToolButton::menu-indicator { image: none; width: 0; }")
+        self.canvas_btn.setStyleSheet("QToolButton { padding:6px 12px; border:1px solid #403c36; border-radius:3px; }"
+                                      "QToolButton:hover { background:#3c3732; } QToolButton::menu-indicator { image: none; width: 0; }")
         cm = QMenu(self.canvas_btn)
         cm.addSection("Video shape")
         from PySide6.QtGui import QActionGroup
@@ -240,7 +243,7 @@ class MainWindow(QMainWindow):
             return b
 
         def sep():
-            line = QFrame(); line.setFrameShape(QFrame.VLine); line.setStyleSheet("color:#3a3e48;")
+            line = QFrame(); line.setFrameShape(QFrame.VLine); line.setStyleSheet("color:#403c36;")
             line.setFixedHeight(24); bar.addSpacing(6); bar.addWidget(line); bar.addSpacing(6)
 
         def check_action(menu, text, slot, checked):
@@ -326,8 +329,8 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, v=lvl: self.set_duck(level=v))
             self.duck_level_actions[lvl] = a
         music.setMenu(self.music_menu); music.setPopupMode(QToolButton.InstantPopup)
-        music.setStyleSheet("QToolButton { padding:6px 14px; border-radius:8px; background:#2c2f38; font-size:14px; }"
-                            "QToolButton:hover { background:#363a45; }")
+        music.setStyleSheet("QToolButton { padding:6px 14px; border-radius:3px; background:#322e29; font-size:14px; }"
+                            "QToolButton:hover { background:#3d3833; }")
         music.setIconSize(QSize(20, 20)); music.setMinimumHeight(40)
         music.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         music.setText("Music volume && auto-ducking ▾")
@@ -363,29 +366,30 @@ class MainWindow(QMainWindow):
 
         # Export + auto-save time in the top-right corner of the window
         self.export_btn = QPushButton(make_icon("export", "#ffffff"), " Export")
+        self.export_btn.setFont(label_font(14))
         self.export_btn.setIconSize(QSize(18, 18))
-        self.export_btn.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; font-weight:600; font-size:14px;"
-                                      " padding:5px 22px; border-radius:7px; border:none; }"
-                                      "QPushButton:hover { background:#6a9dff; } QPushButton:pressed { background:#3f74d6; }")
+        self.export_btn.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white;"
+                                      " padding:5px 22px; border-radius:3px; border:none; }"
+                                      "QPushButton:hover { background:#ff8547; } QPushButton:pressed { background:#d4531c; }")
         self.export_btn.clicked.connect(self.export)
         self.export_btn.setMinimumWidth(120)
         self.export_btn.setToolTip("Export the video (Ctrl+E)")
         corner = self._export_corner = QWidget(self); cl = QHBoxLayout(corner); cl.setContentsMargins(0, 3, 8, 3)
         cl.setSpacing(14)
         self.saved_lbl = QLabel("")
-        self.saved_lbl.setStyleSheet("color:#8d93a1;")
+        self.saved_lbl.setStyleSheet("color:#938b7e;")
         self.saved_lbl.setFixedWidth(150); self.saved_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         cl.addWidget(self.saved_lbl)
         cl.addWidget(self.export_btn)
         self.menuBar().setCornerWidget(corner, Qt.TopRightCorner)
         for b in self.toolbar_buttons.values():
-            b.setStyleSheet("QToolButton { border-radius:6px; } QToolButton:hover { background:#353944; }"
-                            "QToolButton:checked { background:#2b3f63; }"
+            b.setStyleSheet("QToolButton { border-radius:3px; } QToolButton:hover { background:#3c3732; }"
+                            "QToolButton:checked { background:#3a2519; border-bottom:2px solid #ff6b2c; }"
                             "QToolButton::menu-indicator { subcontrol-position: bottom right; width:8px; }")
         bar.setContentsMargins(4, 2, 4, 2)
         tbar = QFrame(); tbar.setLayout(bar)
         tbar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        tbar.setStyleSheet("QFrame { background:#202228; border-radius:6px; }")
+        tbar.setStyleSheet("QFrame { background:#24211e; border-radius:3px; }")
         tll.addWidget(tbar)
 
         self.timeline = Timeline(self.project)
@@ -557,22 +561,22 @@ class MainWindow(QMainWindow):
     def _build_side_panel(self, media_page, transitions_page):
         """Category tabs across the top (Media, Audio, Text, Captions, Transitions, Filters), one page each."""
         side = QWidget(); sl = QVBoxLayout(side); sl.setContentsMargins(0, 0, 0, 0); sl.setSpacing(6)
-        cats = QFrame(); cats.setStyleSheet("QFrame { background:#202228; border-radius:6px; }")
+        cats = QFrame(); cats.setStyleSheet("QFrame { background:#24211e; border-radius:3px; }")
         chl = QHBoxLayout(cats); chl.setContentsMargins(4, 4, 4, 4); chl.setSpacing(0)
         self.side_stack = QStackedWidget()
         self.side_btns = {}
         group = QButtonGroup(self); group.setExclusive(True)
 
         def big_button(text, icon, slot, primary=False):
-            b = QPushButton(make_icon(icon, "#ffffff" if primary else "#dfe3ea"), "  " + text)
+            b = QPushButton(make_icon(icon, "#ffffff" if primary else "#e7e4dd"), "  " + text)
             b.setIconSize(QSize(20, 20)); b.setMinimumHeight(40); b.clicked.connect(slot)
-            b.setStyleSheet(f"QPushButton {{ text-align:left; padding:6px 14px; border-radius:8px; font-size:14px;"
-                            f" background:{ACCENT if primary else '#2c2f38'}; color:white; }}"
-                            f"QPushButton:hover {{ background:{'#6a9dff' if primary else '#363a45'}; }}")
+            b.setStyleSheet(f"QPushButton {{ text-align:left; padding:6px 14px; border-radius:3px; font-size:14px;"
+                            f" background:{ACCENT if primary else '#322e29'}; color:white; }}"
+                            f"QPushButton:hover {{ background:{'#ff8547' if primary else '#3d3833'}; }}")
             return b
 
         def hint(text):
-            h = QLabel(text); h.setWordWrap(True); h.setStyleSheet("color:#8d93a1; font-size:13px;")
+            h = QLabel(text); h.setWordWrap(True); h.setStyleSheet("color:#938b7e; font-size:13px;")
             return h
 
         def page_box():
@@ -617,8 +621,8 @@ class MainWindow(QMainWindow):
         seg_group = QButtonGroup(self)
         for k, lbl in enumerate(("Styles", "Templates")):
             sb = QPushButton(lbl); sb.setCheckable(True); sb.setChecked(k == 0)
-            sb.setStyleSheet("QPushButton { min-height:24px; padding:3px 14px; border-radius:13px; background:#2a2d35;"
-                             " border:none; color:#c9ceda; }"
+            sb.setStyleSheet("QPushButton { min-height:24px; padding:3px 14px; border-radius:3px; background:#2f2b27;"
+                             " border:none; color:#d3d0c9; }"
                              f"QPushButton:checked {{ background:{ACCENT}; color:white; }}")
             sb.clicked.connect(lambda _=False, k=k: text_stack.setCurrentIndex(k))
             seg_group.addButton(sb); sgl.addWidget(sb)
@@ -652,7 +656,7 @@ class MainWindow(QMainWindow):
         filt, fl = page_box()
         fl.addWidget(hint("Click a look to apply it to the selected clip. Fine-tune it in the Look tab on the right."))
         self.filter_list = side_card_list(96, 56, 112, 86)
-        blank = QPixmap(96, 56); blank.fill(QColor("#2c2f38"))
+        blank = QPixmap(96, 56); blank.fill(QColor("#322e29"))
         for name in E.FILTERS:
             it = QListWidgetItem(QIcon(blank), name); it.setData(Qt.UserRole, name)
             it.setSizeHint(QSize(112, 86)); it.setToolTip(f"Apply the “{name}” look to the selected clip")
@@ -668,9 +672,11 @@ class MainWindow(QMainWindow):
             b = QToolButton(); b.setText(label); b.setIcon(make_icon(icon)); b.setIconSize(QSize(22, 22))
             b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon); b.setCheckable(True); b.setAutoRaise(True)
             b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed); b.setMinimumHeight(52)
-            b.setStyleSheet("QToolButton { border-radius:6px; color:#c9ceda; font-size:12px; padding:2px 0px; }"
-                            "QToolButton:hover { background:#2c2f38; }"
-                            f"QToolButton:checked {{ color:{ACCENT}; background:#263247; }}")
+            b.setFont(label_font(10.5, spacing=100))
+            b.setStyleSheet("QToolButton { border-radius:0px; color:#a39d93; padding:2px 0px;"
+                            " border-bottom:2px solid transparent; }"
+                            "QToolButton:hover { background:#2c2824; color:#e9e5dd; }"
+                            f"QToolButton:checked {{ color:{ACCENT}; background:#2a201a; border-bottom:2px solid {ACCENT}; }}")
             b.clicked.connect(lambda _=False, k=label: self.show_side(k))
             group.addButton(b); chl.addWidget(b)
             self.side_btns[label] = (b, i)

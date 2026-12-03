@@ -40,9 +40,10 @@ APP_NAME = "ClipForge"
 THUMB_DIR = os.path.join(tempfile.gettempdir(), "clipforge_thumbs")
 os.makedirs(THUMB_DIR, exist_ok=True)
 
-ACCENT = "#4f8cff"
-CLIP_COLORS = {"video": QColor(58, 110, 200), "image": QColor(150, 90, 190), "audio": QColor(60, 160, 110),
-               "text": QColor(214, 128, 40)}
+ACCENT = "#ff6b2c"
+ACCENT_HOT = "#ffb27a"          # white-hot: the playhead line, hovers on the accent
+CLIP_COLORS = {"video": QColor(150, 84, 52), "image": QColor(122, 88, 132), "audio": QColor(74, 122, 88),
+               "text": QColor(176, 132, 58)}
 
 
 def fmt_time(t: float, frames: bool = True) -> str:
@@ -57,7 +58,9 @@ def fmt_time(t: float, frames: bool = True) -> str:
 # =========================================================================== icons & fonts
 # Icons are the Lucide set (ISC licence, assets/icons); a QPainter drawing is the fallback.
 ASSETS = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets")
-UI_FONT = "Segoe UI"          # becomes "Inter" once the bundled font is loaded
+UI_FONT = "Segoe UI"          # becomes "IBM Plex Sans" once the bundled fonts are loaded
+MONO_FONT = "Consolas"        # IBM Plex Mono: timecode and numbers
+COND_FONT = "Segoe UI"        # IBM Plex Sans Condensed: small-caps headings and tabs
 _ICON_CACHE: dict = {}
 ICON_FILES = {
     "add": "plus", "select": "mouse-pointer-2", "blade": "slice", "undo": "undo-2", "redo": "redo-2",
@@ -77,23 +80,40 @@ ICON_FILES = {
     "p_custom": "sliders-horizontal", "sticker": "sticker",
 }
 _FILLED_ICONS = {"play", "pause", "start", "end"}
-ICON_DISABLED = "#5d6370"
+ICON_DISABLED = "#645e55"
 
 
 def load_fonts() -> str:
-    """Load the bundled Inter font; returns the UI font family to use."""
-    global UI_FONT
+    """Load the bundled IBM Plex fonts; returns the UI font family to use."""
+    global UI_FONT, MONO_FONT, COND_FONT
     from PySide6.QtGui import QFontDatabase
-    fam = None
     d = os.path.join(ASSETS, "fonts")
-    for f in ("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf"):
-        fid = QFontDatabase.addApplicationFont(os.path.join(d, f))
-        if fid >= 0 and fam is None:
-            fams = QFontDatabase.applicationFontFamilies(fid)
-            fam = fams[0] if fams else None
-    if fam:
-        UI_FONT = fam
+
+    def load(*files):
+        fam = None
+        for f in files:
+            fid = QFontDatabase.addApplicationFont(os.path.join(d, f))
+            if fid >= 0 and fam is None:
+                fams = QFontDatabase.applicationFontFamilies(fid)
+                fam = fams[0] if fams else None
+        return fam
+    UI_FONT = load("IBMPlexSans-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-SemiBold.ttf",
+                   "IBMPlexSans-Bold.ttf") or UI_FONT
+    MONO_FONT = load("IBMPlexMono-Regular.ttf", "IBMPlexMono-Medium.ttf") or MONO_FONT
+    COND_FONT = load("IBMPlexSansCondensed-Medium.ttf", "IBMPlexSansCondensed-SemiBold.ttf") or UI_FONT
     return UI_FONT
+
+
+def label_font(px: float = 11.5, weight=QFont.DemiBold, spacing: float = 108) -> QFont:
+    """The small-caps heading style: condensed, upper case, a little letter-spaced."""
+    f = QFont(COND_FONT); f.setPixelSize(round(px)); f.setWeight(weight)
+    f.setCapitalization(QFont.AllUppercase); f.setLetterSpacing(QFont.PercentageSpacing, spacing)
+    return f
+
+
+def mono_font(px: float = 13, weight=QFont.Normal) -> QFont:
+    f = QFont(MONO_FONT); f.setPixelSize(round(px)); f.setWeight(weight)
+    return f
 
 
 def _svg_pixmap(name: str, color: str, size: int):
@@ -116,7 +136,7 @@ def _svg_pixmap(name: str, color: str, size: int):
     return pm
 
 
-def make_icon(name: str, color: str = "#dfe3ea") -> QIcon:
+def make_icon(name: str, color: str = "#e7e4dd") -> QIcon:
     key = (name, color)
     if key in _ICON_CACHE:
         return _ICON_CACHE[key]
@@ -126,7 +146,7 @@ def make_icon(name: str, color: str = "#dfe3ea") -> QIcon:
         for size in (16, 20, 22, 24, 32, 40, 48):
             for mode, state, col in ((QIcon.Normal, QIcon.Off, color), (QIcon.Active, QIcon.Off, "#ffffff"),
                                      (QIcon.Selected, QIcon.Off, "#ffffff"), (QIcon.Normal, QIcon.On, ACCENT),
-                                     (QIcon.Active, QIcon.On, "#8fb5ff"), (QIcon.Selected, QIcon.On, ACCENT),
+                                     (QIcon.Active, QIcon.On, "#ffa97e"), (QIcon.Selected, QIcon.On, ACCENT),
                                      (QIcon.Disabled, QIcon.Off, ICON_DISABLED), (QIcon.Disabled, QIcon.On, ICON_DISABLED)):
                 pm = _svg_pixmap(name, col, size)
                 if pm is None:
@@ -212,7 +232,7 @@ def make_icon(name: str, color: str = "#dfe3ea") -> QIcon:
         path = QPainterPath(); path.moveTo(14, 10); path.lineTo(14, 32)
         path.cubicTo(14, 58, 50, 58, 50, 32); path.lineTo(50, 10)
         p.setPen(QPen(col, 9, Qt.SolidLine, Qt.FlatCap)); p.drawPath(path)
-        p.setPen(QPen(QColor("#ff6b6b") if color != "#7b8190" else col, 9, Qt.SolidLine, Qt.FlatCap))
+        p.setPen(QPen(QColor("#ff6b6b") if color != "#827b6f" else col, 9, Qt.SolidLine, Qt.FlatCap))
         p.drawLine(14, 8, 14, 18); p.drawLine(50, 8, 50, 18)
     elif name == "snap":         # two clips meeting at a guide line
         p.setPen(QPen(col, 3, Qt.DashLine)); p.drawLine(32, 4, 32, 60)
@@ -572,8 +592,8 @@ def template_icon(name: str, w: int = 112, h: int = 64) -> QIcon:
     """A small card showing the template's titles where they appear on screen."""
     pm = QPixmap(w * 2, h * 2); pm.fill(Qt.transparent)     # drawn at 2× so it stays sharp when cards grow
     p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.scale(2, 2)
-    bg = QPainterPath(); bg.addRoundedRect(QRectF(0, 0, w, h), 8, 8)
-    g = QLinearGradient(0, 0, w, h); g.setColorAt(0, QColor("#3b4660")); g.setColorAt(1, QColor("#2a2f3b"))
+    bg = QPainterPath(); bg.addRoundedRect(QRectF(0, 0, w, h), 3, 3)
+    g = QLinearGradient(0, 0, w, h); g.setColorAt(0, QColor("#604435")); g.setColorAt(1, QColor("#322e29"))
     p.fillPath(bg, g)
     items = TEXT_TEMPLATES[name]
     if name == "Countdown":
@@ -711,8 +731,8 @@ def text_preset_icon(name: str, w: int = 112, h: int = 64) -> QIcon:
     st = TEXT_PRESETS[name]
     pm = QPixmap(w * 2, h * 2); pm.fill(Qt.transparent)     # drawn at 2× so it stays sharp when cards grow
     p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.scale(2, 2)
-    bg = QPainterPath(); bg.addRoundedRect(QRectF(0, 0, w, h), 8, 8)
-    p.fillPath(bg, QColor("#3a3f4b"))
+    bg = QPainterPath(); bg.addRoundedRect(QRectF(0, 0, w, h), 3, 3)
+    p.fillPath(bg, QColor("#413d37"))
     f = QFont(st.get("font", "Arial")); f.setBold(st.get("bold", True)); f.setPixelSize(22 if name != "Big title" else 26)
     word = "Aa" if name not in ("Lower third", "Big title") else ("Name" if name == "Lower third" else "TITLE")
     path = QPainterPath()
@@ -765,9 +785,9 @@ def side_card_list(icon_w=112, icon_h=64, grid_w=128, grid_h=94) -> QListWidget:
     lw.setViewMode(QListView.IconMode); lw.setMovement(QListView.Static); lw.setResizeMode(QListView.Adjust)
     lw.setIconSize(QSize(icon_w, icon_h)); lw.setGridSize(QSize(grid_w, grid_h)); lw.setWrapping(True)
     lw.setSpacing(2); lw.setUniformItemSizes(True); lw.setWordWrap(True)
-    lw.setStyleSheet("QListWidget { background:#1b1c21; border:none; } QListWidget::item { color:#c9ceda; }"
-                     "QListWidget::item:hover { background:#2a2d35; border-radius:6px; }"
-                     "QListWidget::item:selected { background:#2b3f63; border-radius:6px; }")
+    lw.setStyleSheet("QListWidget { background:#1e1b19; border:none; } QListWidget::item { color:#d3d0c9; }"
+                     "QListWidget::item:hover { background:#2f2b27; border-radius:3px; }"
+                     "QListWidget::item:selected { background:#633823; border-radius:3px; }")
     lw.setCursor(Qt.PointingHandCursor)
     return lw
 
@@ -796,14 +816,16 @@ class _CardDelegate(QStyledItemDelegate):
             self.bin.paint_import_zone(p, r, hov, compact=True)
             p.restore()
             return
-        card = QPainterPath(); card.addRoundedRect(r, 8, 8)
-        p.fillPath(card, QColor(44, 47, 56) if (sel or hov) else QColor(36, 38, 45))
+        card = QPainterPath(); card.addRoundedRect(r, 3, 3)
+        p.fillPath(card, QColor(46, 41, 36) if (sel or hov) else QColor(34, 31, 27))
+        if sel:
+            p.setPen(QPen(QColor(ACCENT), 1.5)); p.drawPath(card); p.setPen(Qt.NoPen)
         if self.bin.list_mode:
             th = QRectF(r.left() + 6, r.top() + 6, (r.height() - 12) * 16 / 9, r.height() - 12)
         else:
             th = QRectF(r.left() + 6, r.top() + 6, r.width() - 12, (r.width() - 12) * 9 / 16)
-        tpath = QPainterPath(); tpath.addRoundedRect(th, 6, 6)
-        p.fillPath(tpath, QColor(14, 15, 18))
+        tpath = QPainterPath(); tpath.addRoundedRect(th, 3, 3)
+        p.fillPath(tpath, QColor(17, 15, 13))
         p.setClipPath(tpath)
         kind = info.kind if info else E.kind_for(path)
         if kind == "audio":
@@ -811,7 +833,7 @@ class _CardDelegate(QStyledItemDelegate):
             g.setColorAt(0, QColor(40, 120, 90)); g.setColorAt(1, QColor(25, 70, 60))
             p.fillPath(tpath, g)
             # a simple waveform look
-            p.setPen(QPen(QColor(190, 240, 215, 170), 2))
+            p.setPen(QPen(QColor(218, 215, 208, 170), 2))
             n = 26
             for k in range(n):
                 x = th.left() + th.width() * (k + 0.5) / n
@@ -824,22 +846,24 @@ class _CardDelegate(QStyledItemDelegate):
                 w, h = pm.width() * sc, pm.height() * sc
                 p.drawPixmap(QRectF(th.center().x() - w / 2, th.center().y() - h / 2, w, h), pm, QRectF(pm.rect()))
             else:
-                p.setPen(QColor(90, 95, 105)); p.drawText(th, Qt.AlignCenter, "…")
+                p.setPen(QColor(96, 90, 81)); p.drawText(th, Qt.AlignCenter, "…")
         p.setClipping(False)
         # badges
-        p.setFont(QFont(UI_FONT, 8, QFont.Bold))
-        fm = QFontMetrics(p.font())
         if info and kind != "image":
+            p.setFont(mono_font(11, QFont.Medium))
+            fm = QFontMetrics(p.font())
             txt = fmt_time(info.duration, False)
             bw = fm.horizontalAdvance(txt) + 10
             br = QRectF(th.right() - bw - 4, th.bottom() - 20, bw, 16)
-            bp = QPainterPath(); bp.addRoundedRect(br, 4, 4)
+            bp = QPainterPath(); bp.addRoundedRect(br, 2, 2)
             p.fillPath(bp, QColor(0, 0, 0, 170))
             p.setPen(Qt.white); p.drawText(br, Qt.AlignCenter, txt)
+        p.setFont(label_font(10.5))
+        fm = QFontMetrics(p.font())
         tag = {"video": "VIDEO", "image": "PHOTO", "audio": "AUDIO"}.get(kind, "")
         tw = fm.horizontalAdvance(tag) + 10
         tr = QRectF(th.left() + 4, th.top() + 4, tw, 16)
-        tp = QPainterPath(); tp.addRoundedRect(tr, 4, 4)
+        tp = QPainterPath(); tp.addRoundedRect(tr, 2, 2)
         p.fillPath(tp, QColor(CLIP_COLORS.get(kind, CLIP_COLORS["video"])).darker(110))
         p.setPen(Qt.white); p.drawText(tr, Qt.AlignCenter, tag)
         if path in self.bin.used:
@@ -852,13 +876,13 @@ class _CardDelegate(QStyledItemDelegate):
         name = os.path.basename(path)
         p.setFont(QFont(UI_FONT, 9))
         fm = QFontMetrics(p.font())
-        p.setPen(QColor(225, 228, 235))
+        p.setPen(QColor(232, 229, 222))
         if self.bin.list_mode:
             tx = QRectF(th.right() + 10, r.top() + 6, r.right() - th.right() - 16, 20)
             p.drawText(tx, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(name, Qt.ElideMiddle, int(tx.width())))
             if info:
                 det = f"{kind} · {fmt_time(info.duration, False)}" + (f" · {info.width}×{info.height}" if info.width else "")
-                p.setPen(QColor(130, 136, 150))
+                p.setPen(QColor(137, 129, 116))
                 p.drawText(tx.translated(0, 20), Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(det, Qt.ElideRight, int(tx.width())))
         else:
             tx = QRectF(r.left() + 8, th.bottom() + 4, r.width() - 16, r.bottom() - th.bottom() - 6)
@@ -898,7 +922,7 @@ class MediaBin(QListWidget):
         # Windows delivers files dragged from Explorer — switch them back on
         self.viewport().setAcceptDrops(True)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.setStyleSheet("QListWidget { background:#1b1c21; border:none; }")
+        self.setStyleSheet("QListWidget { background:#1e1b19; border:none; }")
         self.itemDoubleClicked.connect(self._double)
         self.itemClicked.connect(lambda it: it.data(Qt.UserRole) == self.IMPORT_KEY and self.importRequested.emit())
         THUMBS.updated.connect(self._thumb_ready)
@@ -916,12 +940,12 @@ class MediaBin(QListWidget):
         return len(self.paths)
 
     def paint_import_zone(self, p, r, hover, compact=False):
-        zone = QPainterPath(); zone.addRoundedRect(r, 10, 10)
-        p.fillPath(zone, QColor(66, 70, 80) if hover or self._drag_over else QColor(52, 55, 63))
-        p.setPen(QPen(QColor(ACCENT) if self._drag_over else QColor(90, 95, 108), 1.5,
-                      Qt.DashLine if self._drag_over else Qt.SolidLine))
+        zone = QPainterPath(); zone.addRoundedRect(r, 3, 3)
+        p.fillPath(zone, QColor(36, 32, 28) if hover or self._drag_over else QColor(25, 22, 19))
+        pen = QPen(QColor(ACCENT) if (self._drag_over or hover) else QColor(88, 80, 70), 1.2, Qt.CustomDashLine)
+        pen.setDashPattern([4, 3]); p.setPen(pen)
         p.drawPath(zone)
-        big = QFont(UI_FONT, 11 if compact else 13, QFont.Bold)
+        big = label_font(14 if compact else 16)
         fm = QFontMetrics(big)
         rad = 10 if compact else 12
         label = "Import"
@@ -929,15 +953,15 @@ class MediaBin(QListWidget):
         total = rad * 2 + 8 + tw
         cy = r.center().y() - (0 if compact else 10)
         cx0 = r.center().x() - total / 2
-        p.setPen(Qt.NoPen); p.setBrush(QColor("#19c3d6"))
-        p.drawEllipse(QPointF(cx0 + rad, cy), rad, rad)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(ACCENT))
+        p.drawRoundedRect(QRectF(cx0, cy - rad, rad * 2, rad * 2), 2, 2)
         p.setPen(QPen(Qt.white, 2.2))
         p.drawLine(QPointF(cx0 + rad, cy - rad * 0.5), QPointF(cx0 + rad, cy + rad * 0.5))
         p.drawLine(QPointF(cx0 + rad * 0.5, cy), QPointF(cx0 + rad * 1.5, cy))
-        p.setFont(big); p.setPen(QColor(235, 238, 243))
+        p.setFont(big); p.setPen(QColor(242, 239, 232))
         p.drawText(QRectF(cx0 + rad * 2 + 8, cy - 14, tw + 4, 28), Qt.AlignLeft | Qt.AlignVCenter, label)
         if not compact:
-            p.setFont(QFont(UI_FONT, 9)); p.setPen(QColor(150, 156, 170))
+            p.setFont(QFont(UI_FONT, 9)); p.setPen(QColor(162, 159, 152))
             p.drawText(QRectF(r.left() + 10, cy + 16, r.width() - 20, 40), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap,
                        "Drag and drop videos, photos, and audio files here")
 
@@ -1002,7 +1026,7 @@ class MediaBin(QListWidget):
         if not self.paths:
             p = QPainter(self.viewport())
             p.setRenderHint(QPainter.Antialiasing)
-            p.fillRect(self.viewport().rect(), QColor("#1b1c21"))
+            p.fillRect(self.viewport().rect(), QColor("#1e1b19"))
             self.paint_import_zone(p, QRectF(self.viewport().rect()).adjusted(8, 8, -8, -8), self._zone_hover)
             p.end()
             return
@@ -1159,7 +1183,7 @@ def transition_frame(kind: str, t: float, w: int = 112, h: int = 64) -> QPixmap:
     # rounded corners
     r = QPixmap(w, h); r.fill(Qt.transparent)
     q = QPainter(r); q.setRenderHint(QPainter.Antialiasing)
-    path = QPainterPath(); path.addRoundedRect(QRectF(0, 0, w, h), 6, 6); q.setClipPath(path); q.drawPixmap(0, 0, out); q.end()
+    path = QPainterPath(); path.addRoundedRect(QRectF(0, 0, w, h), 3, 3); q.setClipPath(path); q.drawPixmap(0, 0, out); q.end()
     return r
 
 
@@ -1173,9 +1197,9 @@ class TransitionList(QListWidget):
         self.setViewMode(QListView.IconMode); self.setMovement(QListView.Static); self.setResizeMode(QListView.Adjust)
         self.setIconSize(QSize(112, 64)); self.setGridSize(QSize(128, 94)); self.setWrapping(True)
         self.setSpacing(2); self.setUniformItemSizes(True); self.setWordWrap(True)
-        self.setStyleSheet("QListWidget { background:#1b1c21; border:none; } QListWidget::item { color:#c9ceda; }"
-                           "QListWidget::item:hover { background:#2a2d35; border-radius:6px; }"
-                           "QListWidget::item:selected { background:#2b3f63; border-radius:6px; }")
+        self.setStyleSheet("QListWidget { background:#1e1b19; border:none; } QListWidget::item { color:#d3d0c9; }"
+                           "QListWidget::item:hover { background:#2f2b27; border-radius:3px; }"
+                           "QListWidget::item:selected { background:#633823; border-radius:3px; }")
         self.setCursor(Qt.PointingHandCursor)
         self.setDragEnabled(True); self.setDragDropMode(QListView.DragOnly)
         self.setMouseTracking(True)
@@ -1387,61 +1411,64 @@ RESOLUTIONS = {
 def apply_dark_theme(app: QApplication):
     app.setStyle("Fusion")
     pal = QPalette()
-    bg, base, text = QColor(32, 34, 39), QColor(24, 25, 29), QColor(226, 229, 235)
+    bg, base, text = QColor(36, 33, 29), QColor(27, 24, 22), QColor(233, 230, 223)
     pal.setColor(QPalette.Window, bg)
     pal.setColor(QPalette.WindowText, text)
     pal.setColor(QPalette.Base, base)
     pal.setColor(QPalette.AlternateBase, bg)
-    pal.setColor(QPalette.ToolTipBase, QColor(45, 48, 55))
+    pal.setColor(QPalette.ToolTipBase, QColor(50, 46, 41))
     pal.setColor(QPalette.ToolTipText, text)
     pal.setColor(QPalette.Text, text)
-    pal.setColor(QPalette.Button, QColor(44, 47, 54))
+    pal.setColor(QPalette.Button, QColor(49, 45, 41))
     pal.setColor(QPalette.ButtonText, text)
     pal.setColor(QPalette.Highlight, QColor(ACCENT))
     pal.setColor(QPalette.HighlightedText, Qt.white)
-    pal.setColor(QPalette.Disabled, QPalette.Text, QColor(110, 114, 124))
-    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(110, 114, 124))
-    pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(110, 114, 124))
+    pal.setColor(QPalette.Disabled, QPalette.Text, QColor(115, 108, 97))
+    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(115, 108, 97))
+    pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(115, 108, 97))
     app.setPalette(pal)
     load_fonts()
-    f = QFont(UI_FONT); f.setPointSizeF(10.5 if UI_FONT == "Inter" else 11)
-    if UI_FONT == "Inter":
-        f.setHintingPreference(QFont.PreferNoHinting)
+    f = QFont(UI_FONT); f.setPointSizeF(10.5 if UI_FONT == "IBM Plex Sans" else 11)
     app.setFont(f)
     app.setStyleSheet("""
-        QToolTip { background: #2c2f38; color: #eef0f4; border: 1px solid #3d424e; border-radius: 6px; padding: 6px 9px; }
-        QMenu { background: #24262d; border: 1px solid #353943; border-radius: 8px; padding: 5px; }
-        QMenu::item { border-radius: 5px; }
-        QMenu::item:selected { background: #2f4a78; }
-        QMenu::separator { height: 1px; background: #353943; margin: 5px 8px; }
-        QMenuBar { background: #1b1c21; }
-        QMenuBar::item { border-radius: 5px; }
-        QMenuBar::item:selected { background: #2c2f38; }
+        QToolTip { background: #322e29; color: #f4f1ea; border: 1px solid #444039; border-radius:3px; padding: 6px 9px; }
+        QMenu { background: #282521; border: 1px solid #3b3732; border-radius:3px; padding: 5px; }
+        QMenu::item { border-radius:3px; }
+        QMenu::item:selected { background: #47291b; color: #ffffff; }
+        QMenu::separator { height: 1px; background: #3b3732; margin: 5px 8px; }
+        QMenuBar { background: #1e1b19; }
+        QMenuBar::item { border-radius:3px; }
+        QMenuBar::item:selected { background: #322e29; }
         QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-        QScrollBar::handle:vertical { background: #3a3e48; border-radius: 3px; min-height: 30px; }
-        QScrollBar::handle:vertical:hover { background: #4a4f5c; }
+        QScrollBar::handle:vertical { background: #403c36; border-radius: 3px; min-height: 30px; }
+        QScrollBar::handle:vertical:hover { background: #514c45; }
         QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-        QScrollBar::handle:horizontal { background: #3a3e48; border-radius: 3px; min-width: 30px; }
-        QScrollBar::handle:horizontal:hover { background: #4a4f5c; }
+        QScrollBar::handle:horizontal { background: #403c36; border-radius: 3px; min-width: 30px; }
+        QScrollBar::handle:horizontal:hover { background: #514c45; }
         QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
         QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-        QPushButton:disabled { color: #6e7280; background: #25272d; border-color: #2e3138; }
-        QPushButton { padding: 7px 14px; min-height: 24px; border: 1px solid #3a3e48; border-radius: 6px; background: #2c2f36; }
+        QPushButton:disabled { color: #746d63; background: #292622; border-color: #332f2a; }
+        QPushButton { padding: 7px 14px; min-height: 24px; border: 1px solid #403c36; border-radius:3px; background: #312d29; }
         QAbstractSpinBox, QComboBox, QLineEdit { min-height: 28px; padding: 0 6px; }
         QCheckBox { min-height: 26px; }
         QCheckBox::indicator { width: 18px; height: 18px; }
-        QSlider::groove:horizontal { height: 6px; background: #3a3e48; border-radius: 3px; }
-        QSlider::handle:horizontal { width: 18px; margin: -7px 0; border-radius: 9px; background: #4f8cff; }
+        QSlider::groove:horizontal { height: 3px; background: #403c36; border-radius:1px; }
+        QSlider::sub-page:horizontal { background: #ff6b2c; border-radius:1px; }
+        QSlider::handle:horizontal { width: 10px; margin: -8px 0; border-radius: 2px; background: #e9e5dd; border: 1px solid #14110f; }
+        QSlider::handle:horizontal:hover { background: #ffb27a; }
         QMenuBar::item { padding: 6px 12px; }
         QMenu::item { padding: 7px 28px 7px 20px; }
         QStatusBar { min-height: 26px; }
-        QPushButton:hover { background: #363a43; }
-        QPushButton:pressed { background: #23262c; }
-        QGroupBox { border: 1px solid #353943; border-radius: 6px; margin-top: 14px; padding-top: 6px; }
-        QGroupBox::title { subcontrol-origin: margin; left: 8px; color: #8a93a6; }
-        QListWidget { border: 1px solid #2f323a; border-radius: 6px; }
-        QSplitter::handle { background: #1c1d21; }
+        QPushButton:hover { background: #3c3732; }
+        QPushButton:pressed { background: #282421; }
+        QGroupBox { border: 1px solid #3b3732; border-radius:3px; margin-top: 14px; padding-top: 6px; }
+        QGroupBox::title { subcontrol-origin: margin; left: 8px; color: #99968f; }
+        QListWidget { border: 1px solid #34302b; border-radius:3px; }
+        QSplitter::handle { background: #12100e; }
         QScrollArea { border: none; }
+        QAbstractSpinBox:focus, QComboBox:focus, QLineEdit:focus { border: 1px solid #ff6b2c; }
+        QStatusBar { background: #171512; color: #99968f; }
+        QStatusBar QLabel { color: #99968f; }
     """)
 
 

@@ -1024,7 +1024,7 @@ def run_selftest(app, win, app_module) -> None:
             ic = make_icon("split")
             check(not ic.isNull() and os.path.isfile(os.path.join(ASSETS, "icons", "scissors.svg")),
                   "icon set is bundled and loads")
-            check(UI_FONT == "Inter", f"bundled Inter font is the UI font (got {UI_FONT})")
+            check(B.UI_FONT == "IBM Plex Sans" and B.MONO_FONT == "IBM Plex Mono" and B.COND_FONT == "IBM Plex Sans Condensed", f"bundled IBM Plex fonts are loaded (got {B.UI_FONT} / {B.MONO_FONT} / {B.COND_FONT})")
             tl_ = win.transitions
             check(tl_.count() == len(E.TRANSITIONS) - 1 and not transition_frame("wipeleft", 0.5).isNull(),
                   "transitions panel shows a preview card for every transition")

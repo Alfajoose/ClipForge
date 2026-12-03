@@ -20,7 +20,7 @@ class ScopeView(QWidget):
     def paintEvent(self, _e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor(10, 11, 13))
+        p.fillRect(self.rect(), QColor(13, 11, 10))
         W, H = self.width(), self.height()
         m = 34
         r = QRectF(m, 10, W - m - 10, H - 30)
@@ -30,7 +30,7 @@ class ScopeView(QWidget):
             r = QRectF(r.center().x() - side / 2, r.center().y() - side / 2, side, side)
             if self.img is not None:
                 p.drawImage(r, self.img)
-            p.setPen(QPen(QColor(90, 95, 105), 1))
+            p.setPen(QPen(QColor(96, 90, 81), 1))
             p.drawEllipse(r)
             p.drawEllipse(r.adjusted(side * .25, side * .25, -side * .25, -side * .25))
             p.drawLine(QPointF(r.left(), r.center().y()), QPointF(r.right(), r.center().y()))
@@ -43,10 +43,10 @@ class ScopeView(QWidget):
             for name, (cb, cr) in SCOPE_TARGETS.items():
                 x = r.center().x() + cb * side
                 y = r.center().y() - cr * side
-                p.setPen(QPen(QColor(200, 205, 215), 1)); p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(QColor(210, 207, 200), 1)); p.setBrush(Qt.NoBrush)
                 p.drawRect(QRectF(x - 5, y - 5, 10, 10))
                 p.drawText(QPointF(x + 7, y + 4), name)
-            p.setPen(QColor(150, 155, 165))
+            p.setPen(QColor(160, 157, 150))
             p.drawText(QRectF(0, H - 18, W, 16), Qt.AlignCenter, "Colour: the further out, the more saturated. "
                                                                     "Skin should sit on the dashed line.")
             return
@@ -65,7 +65,7 @@ class ScopeView(QWidget):
                     fill = QColor(col); fill.setAlpha(45 if name != "Y" else 60)
                     p.fillPath(path, fill)
                     p.setPen(QPen(col, 1.3)); p.drawPath(path)
-            p.setPen(QColor(150, 155, 165))
+            p.setPen(QColor(160, 157, 150))
             p.drawText(QPointF(r.left(), H - 6), "dark")
             p.drawText(QRectF(r.left(), H - 18, r.width(), 16), Qt.AlignRight, "bright")
             return
@@ -74,16 +74,16 @@ class ScopeView(QWidget):
         # 0..100 % scale (studio range)
         for pct in (0, 25, 50, 75, 100):
             y = r.bottom() - pct / 100 * r.height()
-            p.setPen(QPen(QColor(80, 85, 95, 160), 1, Qt.DashLine if pct not in (0, 100) else Qt.SolidLine))
+            p.setPen(QPen(QColor(86, 81, 73, 160), 1, Qt.DashLine if pct not in (0, 100) else Qt.SolidLine))
             p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
-            p.setPen(QColor(150, 155, 165))
+            p.setPen(QColor(160, 157, 150))
             p.drawText(QRectF(0, y - 8, m - 4, 16), Qt.AlignRight | Qt.AlignVCenter, f"{pct}")
         if self.mode == "RGB parade":
-            p.setPen(QPen(QColor(60, 64, 72), 1))
+            p.setPen(QPen(QColor(65, 61, 55), 1))
             for k in (1, 2):
                 x = r.left() + r.width() * k / 3
                 p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
-        p.setPen(QColor(150, 155, 165))
+        p.setPen(QColor(160, 157, 150))
         p.drawText(QRectF(0, H - 18, W, 16), Qt.AlignCenter,
                    "Brightness across the picture (left to right). Above 100 = blown out, at 0 = crushed black."
                    if self.mode == "Waveform" else "Red, green and blue levels. Even heights = neutral colour.")
@@ -207,7 +207,7 @@ class CaptionsDialog(QDialog):
         f.addRow("Style", self.style)
         self.lang = QComboBox(); self.lang.addItems(S.LANGUAGES.keys()); f.addRow("Language", self.lang)
         self.model = QComboBox(); self.model.addItems(S.MODELS.keys()); f.addRow("Speed", self.model)
-        self.note = QLabel(); self.note.setWordWrap(True); self.note.setStyleSheet("color:#8a93a6;")
+        self.note = QLabel(); self.note.setWordWrap(True); self.note.setStyleSheet("color:#99968f;")
         f.addRow(self.note)
         self.model.currentTextChanged.connect(self._note)
         self._note()
@@ -250,7 +250,7 @@ class TextEditDialog(QDialog):
         lay.addLayout(top)
         self.hint = QLabel("Select words and press Delete — they are crossed out. Click <b>Cut the video</b> and the "
                            "video, captions and other tracks are cut to match. Click a word to jump there.")
-        self.hint.setWordWrap(True); self.hint.setStyleSheet("color:#8a93a6;")
+        self.hint.setWordWrap(True); self.hint.setStyleSheet("color:#99968f;")
         lay.addWidget(self.hint)
         self.view = QTextEdit()
         self.view.setReadOnly(True)
@@ -264,10 +264,10 @@ class TextEditDialog(QDialog):
         self.del_b = QPushButton(make_icon("delete"), "  Delete selected words"); self.del_b.clicked.connect(self.delete_selection)
         self.fill_b = QPushButton("Mark all um / uh"); self.fill_b.clicked.connect(self.mark_fillers)
         self.keep_b = QPushButton("Keep selected"); self.keep_b.clicked.connect(self.restore_selection)
-        self.info = QLabel(""); self.info.setWordWrap(True); self.info.setStyleSheet("color:#8a93a6;")
+        self.info = QLabel(""); self.info.setWordWrap(True); self.info.setStyleSheet("color:#99968f;")
         self.apply_b = QPushButton("  Cut the video"); self.apply_b.setIcon(make_icon("split", "#ffffff"))
-        self.apply_b.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; padding:6px 16px; border-radius:6px; }}"
-                                   "QPushButton:disabled { background:#3a3e48; color:#8a93a6; }")
+        self.apply_b.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; padding:6px 16px; border-radius:3px; }}"
+                                   "QPushButton:disabled { background:#403c36; color:#99968f; }")
         self.apply_b.clicked.connect(self.apply)
         for b in (self.del_b, self.keep_b, self.fill_b):
             bot.addWidget(b)
@@ -490,7 +490,7 @@ class ExportDialog(QDialog):
         self.project = project
         self._applying = False
         outer = QVBoxLayout(self); outer.setSpacing(12)
-        hd = QLabel("Where is the video going?"); hd.setStyleSheet("font-size:15px; font-weight:700; color:#eef0f4;")
+        hd = QLabel("Where is the video going?"); hd.setStyleSheet("font-size:15px; font-weight:700; color:#f4f1ea;")
         outer.addWidget(hd)
         grid_w = QWidget(); from PySide6.QtWidgets import QGridLayout
         grid = QGridLayout(grid_w); grid.setContentsMargins(0, 0, 0, 0); grid.setSpacing(8)
@@ -501,17 +501,17 @@ class ExportDialog(QDialog):
             b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon); b.setCheckable(True)
             b.setMinimumSize(96, 76); b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             b.setCursor(Qt.PointingHandCursor); b.setToolTip(name)
-            b.setStyleSheet("QToolButton { background:#24272e; border:1px solid #353943; border-radius:10px;"
-                            " color:#dfe3ea; font-size:12px; padding:4px; }"
-                            "QToolButton:hover { background:#2c3039; border-color:#4a505d; }"
-                            f"QToolButton:checked {{ background:#22324f; border:2px solid {ACCENT}; color:white; }}")
+            b.setStyleSheet("QToolButton { background:#292622; border:1px solid #3b3732; border-radius:3px;"
+                            " color:#e7e4dd; font-size:12px; padding:4px; }"
+                            "QToolButton:hover { background:#322e2a; border-color:#524d45; }"
+                            f"QToolButton:checked {{ background:#4f2d1b; border:2px solid {ACCENT}; color:white; }}")
             b.clicked.connect(lambda _=False, n=name: self.preset.setCurrentText(n))
             self._card_group.addButton(b)
             grid.addWidget(b, i // 5, i % 5)
             self.cards[name] = b
         outer.addWidget(grid_w)
 
-        box = QFrame(); box.setStyleSheet("QFrame#exbox { background:#1d1f25; border-radius:10px; }")
+        box = QFrame(); box.setStyleSheet("QFrame#exbox { background:#211e1b; border-radius:3px; }")
         box.setObjectName("exbox")
         f = QFormLayout(box); f.setContentsMargins(14, 12, 14, 12); f.setVerticalSpacing(8)
         self.preset = QComboBox(); self.preset.addItems(EXPORT_PRESETS.keys()); self.preset.setVisible(False)
@@ -558,12 +558,12 @@ class ExportDialog(QDialog):
         f.addRow("Encoder", self.enc)
         self.gpu_note = QLabel("No graphics-card encoder found — using the CPU." if not gpus else
                                f"Graphics card found: {', '.join(gpus)}")
-        self.gpu_note.setStyleSheet("color:#8a93a6;")
+        self.gpu_note.setStyleSheet("color:#99968f;")
         f.addRow("", self.gpu_note)
         self.blur = QCheckBox("Fill the empty bars with a blurred copy of the video")
         f.addRow("", self.blur)
         outer.addWidget(box)
-        self.info = QLabel(); self.info.setWordWrap(True); self.info.setStyleSheet("color:#aab1bf;")
+        self.info = QLabel(); self.info.setWordWrap(True); self.info.setStyleSheet("color:#b6b3ac;")
         outer.addWidget(self.info)
         self.bg = QCheckBox("Keep editing while it exports")
         self.bg.setChecked(True)
@@ -572,7 +572,7 @@ class ExportDialog(QDialog):
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         ok = bb.button(QDialogButtonBox.Ok); ok.setText("Export…"); ok.setIcon(make_icon("export", "#ffffff"))
         ok.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; border:none; font-weight:600; padding:7px 22px; }}"
-                         "QPushButton:hover { background:#6a9dff; }")
+                         "QPushButton:hover { background:#ff8547; }")
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         outer.addWidget(bb)
         self.gpus = gpus
@@ -677,11 +677,11 @@ class ExportProgress(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         h = QHBoxLayout(self); h.setContentsMargins(0, 0, 4, 0); h.setSpacing(8)
-        self.lbl = QLabel("Exporting…"); self.lbl.setStyleSheet("color:#c9ceda;")
+        self.lbl = QLabel("Exporting…"); self.lbl.setStyleSheet("color:#d3d0c9;")
         self.bar = QProgressBar(); self.bar.setRange(0, 1000); self.bar.setFixedWidth(180); self.bar.setTextVisible(False)
         self.bar.setFixedHeight(8)
-        self.bar.setStyleSheet(f"QProgressBar {{ background:#2c2f38; border:none; border-radius:4px; }}"
-                               f"QProgressBar::chunk {{ background:{ACCENT}; border-radius:4px; }}")
+        self.bar.setStyleSheet(f"QProgressBar {{ background:#322e29; border:none; border-radius:3px; }}"
+                               f"QProgressBar::chunk {{ background:{ACCENT}; border-radius:3px; }}")
         self.btn = QToolButton(); self.btn.setIcon(make_icon("close")); self.btn.setAutoRaise(True)
         self.btn.setToolTip("Cancel the export"); self.btn.clicked.connect(self.canceled.emit)
         h.addWidget(self.lbl); h.addWidget(self.bar); h.addWidget(self.btn)
@@ -739,7 +739,7 @@ class CropCanvas(QWidget):
 
     def paintEvent(self, _e):
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.fillRect(self.rect(), QColor(16, 17, 20))
+        p.fillRect(self.rect(), QColor(19, 16, 15))
         ir = self.img_rect()
         p.drawPixmap(ir, self.pm, QRectF(self.pm.rect()))
         cr = self.crop_rect()
@@ -851,7 +851,7 @@ class CropDialog(QDialog):
         reset = QPushButton("Reset"); reset.clicked.connect(lambda: (self.ratio.setCurrentText("Free"),
                                                                     self.canvas.set_ratio(None)))
         row.addWidget(reset)
-        self.info = QLabel(); self.info.setStyleSheet("color:#9aa3b5;")
+        self.info = QLabel(); self.info.setStyleSheet("color:#a9a69f;")
         row.addStretch(1); row.addWidget(self.info)
         lay.addLayout(row)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -911,7 +911,7 @@ class TTSDialog(QDialog):
         cancel = QPushButton("Close"); cancel.clicked.connect(self.reject)
         bb.addWidget(self.preview_b); bb.addStretch(1); bb.addWidget(cancel); bb.addWidget(self.add_b)
         lay.addLayout(bb)
-        self.status = QLabel(""); self.status.setStyleSheet("color:#8a93a6;")
+        self.status = QLabel(""); self.status.setStyleSheet("color:#99968f;")
         lay.addWidget(self.status)
         self._player = None
         self.made = ""
@@ -993,12 +993,12 @@ class RecordDialog(QDialog):
         self.btn = QPushButton("●  Record")
         self.btn.setMinimumHeight(48)
         self.btn.setStyleSheet("QPushButton { background:#e5484d; color:white; font-size:16px; font-weight:700;"
-                               " border-radius:8px; } QPushButton:disabled { background:#5a3a3c; }")
+                               " border-radius:3px; } QPushButton:disabled { background:#5a3a3c; }")
         self.btn.clicked.connect(self.toggle)
         lay.addWidget(self.btn)
         self.note = QLabel("The recording is saved in Documents\\ClipForge\\Recordings and placed on an "
                            "audio track at the playhead.")
-        self.note.setWordWrap(True); self.note.setStyleSheet("color:#8a93a6;")
+        self.note.setWordWrap(True); self.note.setStyleSheet("color:#99968f;")
         lay.addWidget(self.note)
         if not self.devices:
             self.btn.setEnabled(False)
@@ -1088,7 +1088,7 @@ class WelcomeDialog(QDialog):
          "Click <b>Import</b> (or drag files from Explorer onto the window). Phone videos, 4K and HEVC all work — "
          "heavy footage gets a light preview copy in the background so playback stays smooth."),
         ("2", "Put them on the timeline and cut",
-         "Drag clips down to the timeline. Press <b>S</b> to split at the red playhead, <b>Delete</b> to remove a piece, "
+         "Drag clips down to the timeline. Press <b>S</b> to split at the orange playhead, <b>Delete</b> to remove a piece, "
          "and drag clip edges to trim. <b>Ctrl+Z</b> undoes anything."),
         ("3", "Make it yours",
          "<b>Text</b> adds a title — drag it around right on the preview, pull a corner to resize. "
@@ -1105,7 +1105,7 @@ class WelcomeDialog(QDialog):
         lay = QVBoxLayout(self); lay.setContentsMargins(26, 22, 26, 18); lay.setSpacing(14)
         lay.setSizeConstraint(QVBoxLayout.SetFixedSize)
         h = QLabel(f"Welcome to {APP_NAME}"); h.setStyleSheet("font-size:22px; font-weight:700;")
-        sub = QLabel("Making a video takes four steps:"); sub.setStyleSheet("color:#a9afbd;")
+        sub = QLabel("Making a video takes four steps:"); sub.setStyleSheet("color:#b5b2ab;")
         lay.addWidget(h); lay.addWidget(sub)
         for num, title, body in self.STEPS:
             row = QHBoxLayout(); row.setSpacing(14)
@@ -1114,14 +1114,14 @@ class WelcomeDialog(QDialog):
             row.addWidget(n, 0, Qt.AlignTop)
             col = QVBoxLayout(); col.setSpacing(2)
             t = QLabel(title); t.setStyleSheet("font-size:16px; font-weight:600;")
-            b = QLabel(body); b.setWordWrap(True); b.setTextFormat(Qt.RichText); b.setStyleSheet("color:#c9ceda;")
+            b = QLabel(body); b.setWordWrap(True); b.setTextFormat(Qt.RichText); b.setStyleSheet("color:#d3d0c9;")
             b.setFixedWidth(660 - 52 - 38 - 14)
             col.addWidget(t); col.addWidget(b)
             row.addLayout(col, 1)
             lay.addLayout(row)
         foot = QLabel("You can open this guide again from <b>Help → Quick start guide</b>. "
                       "Press <b>F1</b> for keyboard shortcuts.")
-        foot.setStyleSheet("color:#8d93a1;"); foot.setWordWrap(True); foot.setFixedWidth(660 - 52)
+        foot.setStyleSheet("color:#938b7e;"); foot.setWordWrap(True); foot.setFixedWidth(660 - 52)
         lay.addWidget(foot)
         btns = QHBoxLayout(); btns.addStretch(1)
         imp = QPushButton("Import media…"); imp.clicked.connect(self._import)

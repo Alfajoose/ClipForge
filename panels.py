@@ -7,22 +7,23 @@ import ui_base as B
 
 
 PROPS_STYLE = """
-QTabBar::tab { padding:8px 10px; min-width:0; color:#a9afbd; font-weight:600; background:transparent;
+QTabBar::tab { padding:8px 10px; min-width:0; color:#a39d93; background:transparent;
+               font-family:"IBM Plex Sans Condensed"; font-size:12px; font-weight:600;
                border:none; border-bottom:2px solid transparent; }
 QTabBar::tab:selected { color:{ACCENT}; border-bottom:2px solid {ACCENT}; }
 QTabBar::tab:hover { color:#ffffff; }
-QFormLayout QLabel, QLabel { color:#c9ceda; }
-QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit { min-height:28px; background:#24272e; border:1px solid #353943;
-               border-radius:6px; padding:0 6px; color:#eef0f4; }
+QFormLayout QLabel, QLabel { color:#d3d0c9; }
+QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit { min-height:28px; background:#292622; border:1px solid #3b3732;
+               border-radius:3px; padding:0 6px; color:#f4f1ea; }
 QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus, QLineEdit:focus { border-color:{ACCENT}; }
-QPlainTextEdit { background:#24272e; border:1px solid #353943; border-radius:6px; color:#eef0f4; }
-QSlider::groove:horizontal { height:4px; background:#3a3e48; border-radius:2px; }
-QSlider::sub-page:horizontal { background:#cfd5e1; border-radius:2px; }
-QSlider::handle:horizontal { width:14px; height:14px; margin:-6px 0; border-radius:7px; background:#ffffff; }
-QSlider::handle:horizontal:hover { background:{ACCENT}; }
-QPushButton { min-height:28px; background:#2c2f38; border:1px solid #383c47; border-radius:6px; padding:0 12px; color:#eef0f4; }
-QPushButton:hover { background:#363a45; }
-QCheckBox { color:#dfe3ea; spacing:8px; }
+QPlainTextEdit { background:#292622; border:1px solid #3b3732; border-radius:3px; color:#f4f1ea; }
+QSlider::groove:horizontal { height:3px; background:#403c36; border-radius:1px; }
+QSlider::sub-page:horizontal { background:{ACCENT}; border-radius:1px; }
+QSlider::handle:horizontal { width:9px; height:16px; margin:-7px 0; border-radius:2px; background:#e9e5dd; border:1px solid #14110f; }
+QSlider::handle:horizontal:hover { background:#ffb27a; }
+QPushButton { min-height:28px; background:#322e29; border:1px solid #3e3a34; border-radius:3px; padding:0 12px; color:#f4f1ea; }
+QPushButton:hover { background:#3d3833; }
+QCheckBox { color:#e7e4dd; spacing:8px; }
 """.replace("{ACCENT}", ACCENT)
 
 
@@ -33,23 +34,23 @@ class Section(QFrame):
     def __init__(self, title=""):
         super().__init__()
         self.setObjectName("section")
-        self.setStyleSheet("QFrame#section { border:none; border-bottom:1px solid #2c2f38; }")
+        self.setStyleSheet("QFrame#section { border:none; border-bottom:1px solid #322e29; }")
         v = QVBoxLayout(self); v.setContentsMargins(2, 6, 2, 12); v.setSpacing(8)
         hw = QWidget(); h = QHBoxLayout(hw); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(4)
         self._h = h
-        self.lbl = QLabel(); self.lbl.setStyleSheet("font-weight:700; font-size:14px; color:#eef0f4;")
+        self.lbl = QLabel(); self.lbl.setStyleSheet("color:#c9c2b6;"); self.lbl.setFont(label_font(12.5))
         h.addWidget(self.lbl); h.addStretch(1)
 
         def hbtn(text, tip):
             b = QToolButton(); b.setText(text); b.setToolTip(tip); b.setAutoRaise(True); b.setFixedSize(26, 26)
-            b.setStyleSheet("QToolButton { color:#8d93a1; font-size:15px; border-radius:5px; }"
-                            "QToolButton:hover { background:#2c2f38; color:white; }"
+            b.setStyleSheet("QToolButton { color:#938b7e; font-size:15px; border-radius:3px; }"
+                            "QToolButton:hover { background:#322e29; color:white; }"
                             "QToolButton:checked { color:#ffc24a; }")
             b.setVisible(False)
             h.addWidget(b)
             return b
         self.reset_b = hbtn("", "Reset this section to its defaults")
-        self.reset_b.setIcon(make_icon("reset", "#8d93a1")); self.reset_b.setIconSize(QSize(15, 15))
+        self.reset_b.setIcon(make_icon("reset", "#938b7e")); self.reset_b.setIconSize(QSize(15, 15))
         self.key_b = hbtn("◇", "Keyframe everything in this section at the playhead")
         self.key_b.setCheckable(True)
         v.addWidget(hw)
@@ -77,7 +78,7 @@ class Section(QFrame):
         """Put an on/off tick in the header (it replaces the title label)."""
         self.check = cb
         cb.setText(self._title)
-        cb.setStyleSheet("QCheckBox { font-weight:700; font-size:14px; color:#eef0f4; }")
+        cb.setStyleSheet("QCheckBox { color:#c9c2b6; }"); cb.setFont(label_font(12.5))
         self._h.insertWidget(0, cb)
         self.lbl.setVisible(False)
         cb.toggled.connect(self.body.setEnabled)
@@ -102,7 +103,7 @@ class PropertiesPanel(QWidget):
         outer.addWidget(self.title)
         self.hint = QLabel("Click a clip on the timeline to edit it.")
         self.hint.setWordWrap(True)
-        self.hint.setStyleSheet("color:#8a93a6; padding:0 6px;")
+        self.hint.setStyleSheet("color:#99968f; padding:0 6px;")
         outer.addWidget(self.hint)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -115,7 +116,7 @@ class PropertiesPanel(QWidget):
             sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             w = QWidget(); vl = QVBoxLayout(w); vl.setContentsMargins(6, 8, 6, 8); vl.setSpacing(10)
             sa.setWidget(w)
-            self.tabs.addTab(sa, name)
+            self.tabs.addTab(sa, name.upper())
             self.pages[name] = vl
         self._want_tab = "Edit"
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -162,7 +163,7 @@ class PropertiesPanel(QWidget):
             b.setFixedWidth(24)
             b.setToolTip(f"Keyframe {tip_name} here.\nSet keyframes at different times and "
                          f"{tip_name} animates between them. Click again to remove.")
-            b.setStyleSheet("QToolButton{color:#8a93a6;font-size:15px;} QToolButton:checked{color:#ffc24a;}")
+            b.setStyleSheet("QToolButton{color:#99968f;font-size:15px;} QToolButton:checked{color:#ffc24a;}")
             target = target or widget
             b.clicked.connect(lambda _=False, wd=target: self._toggle_key(wd))
             h.addWidget(b)
@@ -183,7 +184,7 @@ class PropertiesPanel(QWidget):
         self.len_lbl = QLabel("-"); f.addRow("Duration", self.len_lbl)
         self.exact_b = QToolButton(); self.exact_b.setText("▸  Exact in / out points")
         self.exact_b.setCheckable(True); self.exact_b.setAutoRaise(True)
-        self.exact_b.setStyleSheet("color:#8a93a6;")
+        self.exact_b.setStyleSheet("color:#99968f;")
         self.exact_b.toggled.connect(self._show_exact)
         f.addRow(self.exact_b)
         lay.addWidget(g)
@@ -320,7 +321,7 @@ class PropertiesPanel(QWidget):
         self.lut_clear.clicked.connect(self._clear_lut)
         lh.addWidget(self.lut_b, 1); lh.addWidget(self.lut_clear)
         f.addRow("LUT", lr)
-        self.lut_lbl = QLabel(""); self.lut_lbl.setStyleSheet("color:#8a93a6;"); self.lut_lbl.setWordWrap(True)
+        self.lut_lbl = QLabel(""); self.lut_lbl.setStyleSheet("color:#99968f;"); self.lut_lbl.setWordWrap(True)
         f.addRow("", self.lut_lbl)
         lay.addWidget(g)
         self._look_thumbs = {}          # (path, src_t, filter) -> QIcon
@@ -384,7 +385,7 @@ class PropertiesPanel(QWidget):
         self.cut_fill.setToolTip("What shows behind the person. On an overlay track the background is see-through.")
         f.addRow("Behind", self.cut_fill)
         self.cut_lbl = QLabel("Works best on people. Made once, then used in the preview and the export.")
-        self.cut_lbl.setWordWrap(True); self.cut_lbl.setStyleSheet("color:#8a93a6;")
+        self.cut_lbl.setWordWrap(True); self.cut_lbl.setStyleSheet("color:#99968f;")
         f.addRow(self.cut_lbl)
         lay.addWidget(g)
 
@@ -593,7 +594,7 @@ class PropertiesPanel(QWidget):
         self._loading = True
         for i, name in enumerate(self.TABS):
             self.tabs.setTabVisible(i, visible[name])
-        self.tabs.setTabText(self.TABS.index("Text"), "Text" if is_text else "Caption")
+        self.tabs.setTabText(self.TABS.index("Text"), "TEXT" if is_text else "CAPTION")
         want = "Text" if is_text and prev_where != "text" else self._want_tab
         if not visible.get(want):
             want = "Text" if is_text else "Edit"
