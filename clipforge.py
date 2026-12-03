@@ -960,25 +960,67 @@ class MainWindow(QMainWindow):
             self.settings.setValue("last_dir", os.path.dirname(paths[0]))
             self.import_files(paths)
 
+    @staticmethod
+    def _read_media(path):
+        """Background thread: read the file's details, and its keyframe spacing (cached) for the proxy decision."""
+        info = E.probe(path)
+        E.needs_proxy(info)
+        return info
+
     def import_files(self, paths) -> list[E.MediaInfo]:
+        """Add files to the media bin. Files are read on background threads (several at once) while the window
+        keeps responding; a progress bar with Cancel appears when it takes more than a moment."""
+        from concurrent.futures import ThreadPoolExecutor
+        if getattr(self, "_importing", False):     # a second drop while one import is running: do it right after
+            QTimer.singleShot(300, lambda: self.import_files(paths))
+            return []
+        todo, seen = [], set()
+        for p in paths:
+            p = os.path.abspath(p)
+            if not os.path.isdir(p) and p not in seen:
+                seen.add(p); todo.append(p)
         out, errors = [], []
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        new = [p for p in todo if p not in self.media]
+        self._importing = True
+        dlg = None
+        pool = ThreadPoolExecutor(max_workers=min(4, max(1, len(new))))
         try:
-            for p in paths:
-                p = os.path.abspath(p)
-                if os.path.isdir(p):
-                    continue
+            futs = {p: pool.submit(self._read_media, p) for p in new}
+            t0 = time.time()
+            done = 0
+            while done < len(futs):
+                done = sum(f.done() for f in futs.values())
+                if dlg is None and time.time() - t0 > 0.5 and len(futs) > 1:
+                    dlg = QProgressDialog("Importing…", "Cancel", 0, len(futs), self)
+                    dlg.setWindowTitle("Import"); dlg.setMinimumDuration(0); dlg.setWindowModality(Qt.WindowModal)
+                    dlg.show()
+                if dlg is not None:
+                    dlg.setValue(done); dlg.setLabelText(f"Reading {done + 1 if done < len(futs) else done} of {len(futs)} files…")
+                    if dlg.wasCanceled():
+                        for f in futs.values():
+                            f.cancel()
+                        break
+                if done < len(futs):
+                    QApplication.processEvents(QEventLoop.AllEvents, 50)
+                    time.sleep(0.01)
+            for p in todo:
                 if p in self.media:
                     out.append(self.media[p]); continue
+                f = futs.get(p)
+                if f is None or f.cancelled() or not f.done():
+                    continue
                 try:
-                    info = E.probe(p)
+                    info = f.result()
                     self.media[p] = info
                     self.bin.add_media(info)
                     out.append(info)
                 except Exception as ex:
                     errors.append(f"{os.path.basename(p)}: {ex}")
         finally:
-            QApplication.restoreOverrideCursor()
+            pool.shutdown(wait=False, cancel_futures=True)
+            self._importing = False
+            if dlg is not None:
+                dlg.canceled.disconnect(); dlg.close()
         if errors:
             QMessageBox.warning(self, "Some files could not be imported", "\n\n".join(errors))
         if out:

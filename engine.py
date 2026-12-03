@@ -626,10 +626,11 @@ LONG_GOP = 3.0            # seconds between keyframes above which scrubbing gets
 _GOP_CACHE: dict = {}
 
 
-def keyframe_gap(path: str, scan: float = 60.0) -> float:
+def keyframe_gap(path: str, scan: float = 20.0) -> float:
     """Longest stretch (seconds) of the first `scan` seconds with no keyframe. The preview can only jump to a
     keyframe and decode forward from it, so screen recordings / OBS / some cameras (one keyframe every
-    5-10 s) scrub slowly. Reads packet flags only (no decoding): ~0.1 s for a minute of video."""
+    5-10 s) scrub slowly. Reads packet flags only (no decoding), so it is quick, but it still reads the file:
+    call it off the UI thread (import_files does) - the answer is cached."""
     try:
         st = os.stat(path)
         key = (os.path.abspath(path), st.st_size, int(st.st_mtime))

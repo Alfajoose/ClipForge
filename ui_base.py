@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import (Qt, QTimer, QUrl, QRectF, QSizeF, QPointF, QObject, Signal,
+from PySide6.QtCore import (Qt, QTimer, QEventLoop, QUrl, QRectF, QSizeF, QPointF, QObject, Signal,
                             QRunnable, QThreadPool, QProcess, QMimeData, QSettings, QSize)
 from PySide6.QtGui import (QAction, QColor, QFont, QPainter, QPen, QPixmap, QIcon,
                            QKeySequence, QPalette, QPainterPath, QLinearGradient, QFontMetrics, QTransform)
@@ -1111,8 +1111,8 @@ class MediaBin(QListWidget):
         e.setDropAction(Qt.CopyAction); e.accept()
         win = self.window()
         paths = dropped_paths(e.mimeData(), win)
-        if paths:
-            win.import_files(paths)
+        if paths:      # after the drop returns, so File Explorer isn't held up while the files are read
+            QTimer.singleShot(0, lambda: win.import_files(paths))
 
 
 # =========================================================================== transitions list

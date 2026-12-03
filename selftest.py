@@ -732,6 +732,21 @@ def run_selftest(app, win, app_module) -> None:
             n_bin = win.bin.media_count()
             ok = fake_drop(win.bin.viewport(), rot)
             check(ok and win.bin.media_count() == n_bin + 1, f"drop a file on the media panel ({n_bin} -> {win.bin.media_count()})")
+            # many files at once: read on background threads, the window keeps responding
+            many = []
+            for k_ in range(6):
+                f_ = os.path.join(work, f"many_{k_}.mp4"); shutil.copy(vid, f_); many.append(f_)
+            real_probe, ticks = E.probe, [0]
+            E.probe = lambda p_, *a_, **k_: (time.sleep(0.4), real_probe(p_, *a_, **k_))[1]
+            hb_ = QTimer(); hb_.timeout.connect(lambda: ticks.__setitem__(0, ticks[0] + 1)); hb_.start(20)
+            t_ = time.time()
+            try:
+                got_ = win.import_files(many)
+            finally:
+                E.probe = real_probe; hb_.stop()
+            el_ = time.time() - t_
+            check(len(got_) == 6 and el_ < 2.0 and ticks[0] >= el_ / 0.02 * 0.4,
+                  f"importing many files keeps the window responsive ({el_:.1f}s for 6 slow files, {ticks[0]} UI ticks)")
             n_clips = len(win.project.clips)
             ok = fake_drop(win, flat)
             check(ok and len(win.project.clips) == n_clips + 1, "drop a file on the preview / window adds it to the timeline")
