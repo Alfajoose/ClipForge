@@ -296,6 +296,9 @@ def still_command(c, src_t: float, out: str, max_w: int = 960) -> tuple[list, st
     paused preview. Returns (args, cwd)."""
     wd = tempfile.mkdtemp(prefix="clipforge_still_")
     v = []
+    tm = hdr_to_sdr(hdr_kind(c.path)) if c.kind == "video" else ""
+    if tm:
+        v.append(tm)
     cut = has_cutout(c)
     if cut and c.kind == "video":
         v.append("format=yuva420p[stv];[1:v][stv]scale2ref[stm][stv2];[stm]format=gray[stm2];[stv2][stm2]alphamerge")
@@ -512,6 +515,7 @@ class MediaInfo:
     has_video: bool = False
     vcodec: str = ""      # e.g. "h264", "hevc"
     bitrate: int = 0      # overall kb/s
+    hdr: str = ""         # "" (normal video) | "hlg" | "pq": HDR from phones / cameras
 
 
 def kind_for(path: str) -> str:
@@ -562,6 +566,8 @@ def probe(path: str) -> MediaInfo:
             mf = re.search(r"(\d+(?:\.\d+)?)\s*fps", line)
             if mf:
                 info.fps = float(mf.group(1))
+            if first:
+                info.hdr = "hlg" if "arib-std-b67" in line else ("pq" if "smpte2084" in line else "")
         elif "Audio:" in line:
             info.has_audio = True
     if "Invalid data found" in out or (not info.has_video and not info.has_audio):
@@ -571,7 +577,44 @@ def probe(path: str) -> MediaInfo:
         info.has_audio = False
     elif kind == "video" and not info.has_video:
         info.kind = "audio"
+    _HDR[os.path.abspath(path)] = info.hdr if kind == "video" else ""
     return info
+
+
+# ---- HDR (iPhone / Android "HDR video", HLG or PQ): tone-mapped to normal colour everywhere it is decoded
+_HDR: dict = {}
+
+
+def hdr_kind(path: str) -> str:
+    """"hlg" / "pq" for HDR video files, "" otherwise (cached; probes the file the first time)."""
+    if not path or kind_for(path) != "video":
+        return ""
+    key = os.path.abspath(path)
+    if key not in _HDR:
+        try:
+            probe(path)
+        except Exception:
+            _HDR[key] = ""
+    return _HDR.get(key, "")
+
+
+def hdr_to_sdr(kind: str) -> str:
+    """Filter that turns HDR into normal (BT.709) video so it doesn't look grey and washed out.
+    Empty for normal video, or when this ffmpeg has no zscale."""
+    if not kind or not has_filter("zscale"):
+        return ""
+    if kind == "hlg":     # HLG is made to look right on normal screens: a straight conversion keeps it natural
+        return ("zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=bt709:m=bt709:p=bt709:r=tv,"
+                "format=yuv420p")
+    # PQ (Dolby Vision / HDR10): bring the bright highlights down with a soft knee
+    return ("zscale=tin=smpte2084:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,"
+            "zscale=p=bt709,tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
+def sdr_vf(path: str, vf: str = "") -> str:
+    """`vf` with the HDR tone-mapping put in front when `path` is HDR."""
+    tm = hdr_to_sdr(hdr_kind(path))
+    return ",".join(x for x in (tm, vf) if x)
 
 
 # ---- proxies: light copies of heavy footage, used only by the preview (export always uses the original)
@@ -584,7 +627,7 @@ def needs_proxy(info: MediaInfo) -> bool:
     if info.kind != "video" or not info.has_video or info.duration < 1.0:
         return False
     pixels = info.width * info.height
-    return (pixels > 1920 * 1088 or info.vcodec in HEAVY_CODECS or info.bitrate > 40000
+    return (pixels > 1920 * 1088 or info.vcodec in HEAVY_CODECS or info.bitrate > 40000 or bool(info.hdr)
             or (info.fps > 50 and pixels > 1280 * 720))
 
 
@@ -604,7 +647,7 @@ def proxy_command(src: str, out: str, height: int = PROXY_HEIGHT) -> list:
     """Upright 540p H.264 copy with a keyframe every half second (fast scrubbing). Writes to out + '.part'."""
     return [find_ffmpeg(), "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1",
             "-i", os.path.abspath(src), "-map", "0:v:0", "-map", "0:a:0?",
-            "-vf", f"scale=-2:'min({height},ih)':flags=bilinear,setsar=1,format=yuv420p",
+            "-vf", sdr_vf(src, f"scale=-2:'min({height},ih)':flags=bilinear,setsar=1,format=yuv420p"),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-g", "15", "-bf", "0",
             "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart",
             "-f", "mp4", out + ".part"]
@@ -615,7 +658,7 @@ def make_thumbnail(path: str, out_png: str, at: float = 0.5, width: int = 240) -
     args = [ff, "-hide_banner", "-loglevel", "error", "-y"]
     if kind_for(path) != "image":
         args += ["-ss", f"{at:.3f}"]
-    args += ["-i", path, "-frames:v", "1", "-vf", f"scale={width}:-2", out_png]
+    args += ["-i", path, "-frames:v", "1", "-vf", sdr_vf(path, f"scale={width}:-2"), out_png]
     r = run_quiet(args)
     if (r.returncode != 0 or not os.path.exists(out_png)) and at > 0:
         return make_thumbnail(path, out_png, 0, width)
@@ -633,7 +676,7 @@ def make_filmstrip(path: str, duration: float, out_dir: str, count: int, height:
         if not os.path.exists(out):
             # -ss before -i seeks fast (keyframe-based), which is plenty for a timeline strip
             run_quiet([ff, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i", path,
-                       "-frames:v", "1", "-vf", f"scale=-2:{height}", "-q:v", "4", out])
+                       "-frames:v", "1", "-vf", sdr_vf(path, f"scale=-2:{height}"), "-q:v", "4", out])
         if os.path.exists(out):
             frames.append((t, out))
     return frames
@@ -1302,7 +1345,7 @@ def reverse_command(c: Clip, dest: str) -> list:
     """ffmpeg command that writes the clip's in..out range played backwards."""
     ff = find_ffmpeg()
     args = [ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-ss", f"{c.in_point:.4f}",
-            "-t", f"{c.out_point - c.in_point:.4f}", "-i", os.path.abspath(c.path), "-vf", "reverse"]
+            "-t", f"{c.out_point - c.in_point:.4f}", "-i", os.path.abspath(c.path), "-vf", sdr_vf(c.path, "reverse")]
     if c.has_audio:
         args += ["-af", "areverse", "-c:a", "aac", "-b:a", "192k"]
     else:
@@ -1355,11 +1398,12 @@ def stabilize_commands(c: Clip, dest: str, level: str = "Medium") -> list:
     sm = STAB_LEVELS.get(level, 25)
     if has_filter("vidstabdetect"):
         shaky = {"Light": 4, "Medium": 6, "Strong": 9}.get(level, 6)
-        return [base + src + ["-an", "-vf", f"vidstabdetect=shakiness={shaky}:accuracy=12:result=motion.trf", "-f", "null", "-"],
-                base + src + ["-vf", f"vidstabtransform=input=motion.trf:smoothing={sm}:optzoom=1:zoomspeed=0.25"
-                              ":interpol=bicubic,unsharp=5:5:0.5:3:3:0.3"] + enc + [os.path.abspath(dest)]]
+        return [base + src + ["-an", "-vf", sdr_vf(c.path, f"vidstabdetect=shakiness={shaky}:accuracy=12:result=motion.trf"),
+                                     "-f", "null", "-"],
+                base + src + ["-vf", sdr_vf(c.path, f"vidstabtransform=input=motion.trf:smoothing={sm}:optzoom=1:zoomspeed=0.25"
+                                                ":interpol=bicubic,unsharp=5:5:0.5:3:3:0.3")] + enc + [os.path.abspath(dest)]]
     rx = {"Light": 16, "Medium": 32, "Strong": 64}.get(level, 32)
-    return [base + src + ["-vf", f"deshake=rx={rx}:ry={rx}:edge=mirror"] + enc + [os.path.abspath(dest)]]
+    return [base + src + ["-vf", sdr_vf(c.path, f"deshake=rx={rx}:ry={rx}:edge=mirror")] + enc + [os.path.abspath(dest)]]
 
 
 def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: str, overlay: bool,
@@ -1373,6 +1417,10 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
     segs = ramp_segments(c)
     pts = _ramp_setpts(c, segs) if segs else f"setpts=(PTS-STARTPTS)/{sp:.5f}"
     v = [f"[{k}:v]" + pts]
+    if c.kind == "video":
+        tm = hdr_to_sdr(hdr_kind(c.path))
+        if tm:
+            v.append(tm)
     cut = has_cutout(c)
     if cut and c.kind == "video":
         # the AI matte becomes the alpha channel (timed like the picture: same trim and speed)
@@ -1542,13 +1590,14 @@ def listen_command(c, src_t: float, out: str, seconds: float = 8.0) -> list:
 
 def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)",
                          quality: str = "Balanced", workdir: str | None = None,
-                         encoder: str = "", hevc: bool = False, target_mb: float = 0.0) -> tuple[list[str], str]:
+                         encoder: str = "", hevc: bool = False, target_mb: float = 0.0,
+                         preview: int = 0) -> tuple[list[str], str]:
     """Build the ffmpeg argument list. Returns (args, workdir).
 
     Font and caption text files are copied into `workdir` and ffmpeg runs there,
     so the filter graph never contains Windows drive-letter paths that need escaping.
     """
-    if not project.clips and not any(t.clips for t in project.tracks):
+    if not project.clips and not any(t.clips for t in project.tracks) and not getattr(project, "_length", None):
         raise ValueError("The timeline is empty.")
     workdir = workdir or tempfile.mkdtemp(prefix="clipforge_")
     ff = find_ffmpeg()
@@ -1557,7 +1606,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     spec = FORMATS[fmt]
     audio_only = spec["v"] is None
     is_gif = fmt == "GIF"
-    total = project.duration
+    total = getattr(project, "_length", None) or project.duration
 
     all_clips = list(project.clips) + [c for t in project.tracks for c in t.clips]
     font_name = None
@@ -1667,14 +1716,24 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
 
     if project.music_path and os.path.isfile(project.music_path):
         args += ["-stream_loop", "-1", "-i", os.path.abspath(project.music_path)]
+        mfrom = getattr(project, "_music_from", 0.0)
+        mtotal = getattr(project, "_music_total", total)
         m = [f"[{k}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
-             f"volume={project.music_volume:.3f}", f"atrim=duration={total:.4f}"]
+             f"volume={project.music_volume:.3f}"]
+        if mfrom > 1e-4:                   # a piece of the timeline: the music carries on from there
+            m.append(f"atrim=start={mfrom:.4f},asetpts=PTS-STARTPTS")
+        m.append(f"atrim=duration={total:.4f}")
         dk = duck_expr(project)
         if dk:
             m.append(f"volume='{dk}':eval=frame")
         if project.music_fade_out > 0:
-            fo = min(project.music_fade_out, total)
-            m.append(f"afade=t=out:st={max(0.0, total - fo):.3f}:d={fo:.3f}")
+            fo = min(project.music_fade_out, mtotal)
+            if mfrom > 1e-4 or abs(mtotal - total) > 1e-4:
+                fs = mtotal - fo - mfrom
+                if fs < total:
+                    m.append(f"volume='min(1,max(0,({fs + fo:.4f}-t)/{fo:.4f}))':eval=frame")
+            else:
+                m.append(f"afade=t=out:st={max(0.0, total - fo):.3f}:d={fo:.3f}")
         filters.append(",".join(m) + "[music]")
         mix.append("[music]")
         k += 1
@@ -1683,7 +1742,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     if len(mix) > 1:
         filters.append("".join(mix) + f"amix=inputs={len(mix)}:duration=first:normalize=0[amix]")
         final_a = "[amix]"
-    if project.loudness < -1 and spec["a"] is not None:
+    if project.loudness < -1 and spec["a"] is not None and not preview:
         filters.append(f"{final_a}loudnorm=I={project.loudness:.1f}:TP=-1.5:LRA=11,"
                        f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[anorm]")
         final_a = "[anorm]"
@@ -1697,6 +1756,13 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
                        f"[g1]palettegen=stats_mode=diff[pal];[g2][pal]paletteuse=dither=sierra2_4a[gif]")
         final_v = "[gif]"
 
+    if preview:
+        filters.append(f"{final_v}scale=-2:{min(int(preview), H)}:flags=bilinear,setsar=1,format=yuv420p[vprev]")
+        args += ["-filter_complex", ";".join(filters), "-map", "[vprev]", "-map", final_a,
+                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-g", str(max(1, FPS // 2)), "-bf", "0",
+                 "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                 "-t", f"{total:.4f}", "-progress", "pipe:1", "-nostats", "-f", "matroska", os.path.abspath(output)]
+        return args, workdir
     # Streams the chosen format doesn't use must still be terminated in the graph.
     if audio_only:
         filters.append(f"{final_v}nullsink")
@@ -1739,6 +1805,159 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     args += spec["extra"]
     args += ["-t", f"{total:.4f}", "-progress", "pipe:1", "-nostats", os.path.abspath(output)]
     return args, workdir
+
+
+# ---- rendered preview: the timeline is rendered in short pieces (with the export engine, at preview size)
+# so playback is always smooth. A piece is named by what is in it, so after an edit only the pieces that
+# changed are rendered again (and undo finds the old ones).
+PREVIEW_H = 540
+SEG_TARGET = 6.0
+
+
+def _splittable(c) -> bool:
+    """Can a piece boundary fall inside this clip? (Not for speed ramps or animated titles.)"""
+    return c.kind in ("video", "audio", "image") and not ramp_segments(c)
+
+
+def _cut_ok(project, t: float, starts: list) -> bool:
+    eps = 1e-4
+    for i in range(len(project.clips) - 1):
+        d = project.transition_length(i)
+        if d > 0 and starts[i + 1] - eps <= t <= starts[i + 1] + d + eps:
+            return False                  # never inside a transition
+    for i, c in enumerate(project.clips):
+        if starts[i] + eps < t < starts[i] + c.duration - eps and not _splittable(c):
+            return False
+    for tr in project.tracks:
+        for c in tr.clips:
+            if c.start + eps < t < c.start + c.duration - eps and not _splittable(c):
+                return False
+    return True
+
+
+def preview_segments(project, target: float = SEG_TARGET) -> list:
+    """[(a, b)] pieces covering the timeline, on whole frames, cut preferably where clips meet."""
+    total = project.duration
+    if total <= 0:
+        return []
+    fps = max(1, int(project.fps))
+    snap = lambda x: round(x * fps) / fps
+    st = project.starts()
+    edges = set()
+    for i, c in enumerate(project.clips):
+        edges.add(snap(st[i])); edges.add(snap(st[i] + c.duration))
+    for tr in project.tracks:
+        for c in tr.clips:
+            edges.add(snap(c.start)); edges.add(snap(c.start + c.duration))
+    edges = sorted(e for e in edges if 0 < e < total - 0.5)
+    grid = [snap(k * 0.5) for k in range(1, int(total / 0.5) + 1)]
+    cuts = [0.0]
+    end = snap(total)
+    while True:
+        last = cuts[-1]
+        if end - last < target * 1.5:
+            break
+        nxt = None
+        for e in edges:                  # a clip boundary a little after the target length…
+            if last + target <= e <= last + target * 1.8 and _cut_ok(project, e, st):
+                nxt = e; break
+        if nxt is None:                  # …or a point inside a clip
+            for g in grid:
+                if g >= last + target and g < end - 1.0 and _cut_ok(project, g, st):
+                    nxt = g; break
+        if nxt is None:
+            break
+        cuts.append(nxt)
+    cuts.append(max(end, cuts[-1] + 1.0 / fps))
+    return list(zip(cuts, cuts[1:]))
+
+
+def _trim_copy(c, la: float, lb: float):
+    """Copy of clip c showing only its local time la..lb (same picture and sound as the full clip there)."""
+    cc = c.copy()
+    eps = 1e-4
+    if la > eps:
+        cc.in_point = c.src_at(la)
+        shift_keyframes(cc, -la)
+        cc.fade_in = 0.0
+    if lb < c.duration - eps:
+        cc.out_point = c.src_at(lb)
+        cc.fade_out = 0.0
+        cc.transition = "none"
+    return cc
+
+
+def segment_project(project, a: float, b: float):
+    """A project holding just timeline time a..b of `project`, starting at 0 (for rendering one piece)."""
+    eps = 1e-4
+    sub = Project(width=project.width, height=project.height, fps=project.fps, music_path=project.music_path,
+                  music_volume=project.music_volume, music_fade_out=project.music_fade_out,
+                  bg_fill=project.bg_fill, duck=project.duck, duck_level=project.duck_level, loudness=0.0)
+    st = project.starts()
+    prev = None
+    for i, c in enumerate(project.clips):
+        s0, e0 = st[i], st[i] + c.duration
+        if e0 <= a + eps or s0 >= b - eps:
+            continue
+        cc = _trim_copy(c, max(a, s0) - s0, min(b, e0) - s0)
+        if prev is None:
+            cc.gap_before = max(0.0, s0 - a)
+        elif prev != i - 1:
+            cc.gap_before = max(0.0, s0 - a - sum(x.duration for x in sub.clips))
+        if i + 1 < len(project.clips) and st[i + 1] >= b - eps:
+            cc.transition = "none"
+        sub.clips.append(cc)
+        prev = i
+    for tr in project.tracks:
+        nt = Track(kind=tr.kind, name=tr.name, clips=[], muted=tr.muted, hidden=tr.hidden, duck=tr.duck)
+        for c in tr.clips:
+            s0, e0 = c.start, c.start + c.duration
+            if e0 <= a + eps or s0 >= b - eps:
+                continue
+            cc = _trim_copy(c, max(a, s0) - s0, min(b, e0) - s0)
+            cc.start = max(a, s0) - a
+            nt.clips.append(cc)
+        sub.tracks.append(nt)
+    sub._length = b - a
+    sub._music_from = a
+    sub._music_total = project.duration
+    return sub
+
+
+def _file_sig(path: str) -> str:
+    try:
+        st = os.stat(path)
+        return f"{st.st_size}:{int(st.st_mtime)}"
+    except OSError:
+        return "missing"
+
+
+def segment_key(sub, height: int = PREVIEW_H) -> str:
+    """Name of a rendered piece: changes whenever anything that shows or sounds in it changes."""
+    import hashlib
+    d = sub.to_dict()
+    files = sorted({c.path for c in list(sub.clips) + [x for t in sub.tracks for x in t.clips] if c.path}
+                   | {getattr(c, "matte", "") for c in list(sub.clips) + [x for t in sub.tracks for x in t.clips]
+                      if getattr(c, "matte", "")} | ({sub.music_path} if sub.music_path else set()))
+    extra = [height, round(sub._length, 4), [(f, _file_sig(f)) for f in files], "v1"]
+    if sub.music_path:
+        extra += [round(sub._music_from, 4), round(sub._music_total, 4)]
+    blob = json.dumps([d, extra], sort_keys=True, default=str)
+    return hashlib.sha1(blob.encode("utf-8", "replace")).hexdigest()[:20]
+
+
+def preview_render_command(sub, out: str, height: int = PREVIEW_H):
+    """(args, workdir) rendering one piece to a small Matroska file (H.264 + plain PCM sound,
+    so the pieces join without gaps or clicks)."""
+    return build_export_command(sub, out, "MP4 (H.264)", "Balanced", preview=height)
+
+
+def concat_command(parts: list, out: str, listfile: str) -> list:
+    with open(listfile, "w", encoding="utf-8") as f:
+        for p in parts:
+            f.write("file '" + os.path.abspath(p).replace("\\", "/").replace("'", "'\\''") + "'\n")
+    return [find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
+            "-i", listfile, "-c", "copy", "-f", "matroska", os.path.abspath(out)]
 
 
 def export_frame(clip: Clip, source_time: float, output: str, project: Project | None = None) -> bool:

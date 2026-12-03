@@ -926,6 +926,88 @@ def run_selftest(app, win, app_module) -> None:
             check(rr2_.returncode == 0 and x0_ < 0.05 and x1_ > 0.6 and abs(w0_ - (270 / 480) / (480 / 270)) < 1e-3,
                   "reframe: 16:9 clip fills a 9:16 frame and the crop moves" +
                   ("" if rr2_.returncode == 0 else f" ({rr2_.stderr[-300:]})"))
+            # --- HDR phone video is tone-mapped (not grey and washed out)
+            if E.has_filter("zscale"):
+                hv = os.path.join(work, "hlg.mov")
+                E.run_quiet([ff, "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-t", "1", "-vf",
+                             "format=yuv420p,zscale=tin=bt709:min=bt709:pin=bt709:rin=tv:t=arib-std-b67:p=bt2020"
+                             ":m=bt2020nc:r=tv,format=yuv420p10le", "-c:v", "libx265", "-x265-params",
+                             "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:log-level=error",
+                             "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc",
+                             hv], timeout=120)
+                hp_ = E.Project(); hp_.width, hp_.height = 640, 360
+                hp_.clips = [E.Clip.from_media(E.probe(hv))]
+                ho_ = os.path.join(work, "hlg_out.mp4")
+                ha_, hwd_ = E.build_export_command(hp_, ho_, "MP4 (H.264)", "Fast")
+                E.run_quiet(ha_, cwd=hwd_, timeout=120)
+                import numpy as _np
+                def _frame(args_):
+                    r_ = E.run_quiet([ff, "-loglevel", "error"] + args_ + ["-frames:v", "1", "-f", "rawvideo",
+                                                                        "-pix_fmt", "rgb24", "-s", "160x90", "-"], timeout=60)
+                    return _np.frombuffer(r_.stdout, _np.uint8).astype(float)
+                ref_ = _frame(["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25"])
+                got_ = _frame(["-i", ho_]); raw_ = _frame(["-i", hv])
+                e1_, e0_ = abs(got_ - ref_).mean(), abs(raw_ - ref_).mean()
+                check(E.probe(hv).hdr == "hlg" and e1_ < 20 and e1_ < e0_ / 2,
+                      f"HDR (HLG) video is converted to normal colour (off by {e1_:.1f}, untouched {e0_:.1f})")
+            else:
+                log("HDR: this ffmpeg has no zscale (skipped)")
+            # --- smooth playback: the timeline rendered in pieces equals the whole render
+            sp2 = E.Project(); sp2.width, sp2.height, sp2.fps = 480, 270, 25
+            ca2, cb2 = E.Clip.from_media(E.probe(cv)), E.Clip.from_media(E.probe(cv))
+            ca2.transition, ca2.transition_duration = "fade", 0.5
+            cb2.keyframes = {"scale": [[0.0, 1.0, "smooth"], [3.0, 1.3]]}
+            cc2 = E.Clip.from_media(E.probe(cv)); cc2.out_point = 3.0; cc2.fade_out = 1.0
+            sp2.clips = [ca2, cb2, cc2, E.Clip.from_media(E.probe(cv))]
+            tt2 = E.Clip.text_clip("Smooth", 2.0); tt2.start = 2.0; tt2.text_anim = "pop"
+            sp2.tracks = [E.Track(kind="video", name="T", clips=[tt2])]
+            segs2 = E.preview_segments(sp2, target=3.0)
+            cover = abs(segs2[0][0]) < 1e-6 and all(abs(a2 - b1) < 1e-6 for (_a1, b1), (a2, _b2) in zip(segs2, segs2[1:]))
+            parts2 = []
+            for i2, (a2, b2) in enumerate(segs2):
+                pa2, pwd2 = E.preview_render_command(E.segment_project(sp2, a2, b2), os.path.join(work, f"piece{i2}.mkv"), 270)
+                if E.run_quiet(pa2, cwd=pwd2, timeout=120).returncode == 0:
+                    parts2.append(os.path.join(work, f"piece{i2}.mkv"))
+            jo2 = os.path.join(work, "pieces.mkv")
+            E.run_quiet(E.concat_command(parts2, jo2, os.path.join(work, "pieces.txt")), timeout=120)
+            fa2, fwd2 = E.build_export_command(sp2, os.path.join(work, "whole.mkv"), "MP4 (H.264)", "Fast", preview=270)
+            E.run_quiet(fa2, cwd=fwd2, timeout=240)
+            dj2 = E.probe(jo2).duration if os.path.isfile(jo2) else 0
+            dw2 = E.probe(os.path.join(work, "whole.mkv")).duration
+            fr_ = lambda f_, t_: _frame_at(ff, f_, t_)
+            def _frame_at(ff_, f_, t_):
+                import numpy as _np2
+                r_ = E.run_quiet([ff_, "-loglevel", "error", "-ss", f"{t_:.3f}", "-i", f_, "-frames:v", "1", "-f",
+                                  "rawvideo", "-pix_fmt", "gray", "-s", "96x54", "-"], timeout=60)
+                return _np2.frombuffer(r_.stdout, _np2.uint8).astype(float)
+            fd2 = max(abs(fr_(jo2, t2) - fr_(os.path.join(work, "whole.mkv"), t2)).mean()
+                      for t2 in (0.5, 2.6, sp2.duration / 2, sp2.duration - 0.5)) if dj2 else 99
+            check(cover and len(parts2) == len(segs2) >= 3 and abs(dj2 - dw2) < 0.05 and abs(dw2 - sp2.duration) < 0.1
+                  and fd2 < 6, f"smooth playback: {len(segs2)} pieces join into the same video "
+                               f"({dj2:.2f}s vs {dw2:.2f}s, frames off by {fd2:.1f})")
+            win.set_smooth_playback(True)
+            t_rp = time.time()
+            while not win._rp_ready() and time.time() - t_rp < 240:
+                app.processEvents(); time.sleep(0.05)
+            ready_ = win._rp_ready()
+            win.seek(0.5); win.play()
+            t_pl = time.time()
+            while time.time() - t_pl < 1.5:
+                app.processEvents(); time.sleep(0.02)
+            using_ = win._rp_using
+            pos_ = win._rp_deck.player.position() / 1000 if win._rp_deck is not None else -1
+            win.pause()
+            check(ready_ and using_ and not win._rp_using and pos_ > 0.6,
+                  f"smooth playback plays the rendered timeline ({time.time() - t_rp:.0f}s to prepare, at {pos_:.2f}s)")
+            win.set_smooth_playback(False)
+            # --- colour scopes
+            win.show_scopes()
+            sc_ok = []
+            for m_ in win._scopes.MODES:
+                win._scopes.mode.setCurrentText(m_); win._scopes.refresh()
+                sc_ok.append(win._scopes.view.img is not None or win._scopes.view.hist is not None)
+            win._scopes.hide()
+            check(all(sc_ok), f"colour scopes ({', '.join(win._scopes.MODES)})")
             # --- look & feel: bundled icons/font, transition cards, clip-settings sections
             ic = make_icon("split")
             check(not ic.isNull() and os.path.isfile(os.path.join(ASSETS, "icons", "scissors.svg")),

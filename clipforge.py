@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import shutil
 import traceback
+import json
 import os
 import re
 import sys
@@ -1325,6 +1326,7 @@ class Timeline(QWidget):
         self.offset = 0.0        # horizontal scroll in pixels
         self.voffset = 0.0       # vertical scroll in pixels
         self.playhead = 0.0
+        self.render_state = []   # [(a, b, "ready" | "todo" | "busy" | "fail")]: smooth-playback strip
         self.multi = []          # all selected refs (Ctrl/Shift-click or box select)
         self._sel = None         # (track, index) or None — the "current" clip
         self._drag = None
@@ -1923,11 +1925,50 @@ class Timeline(QWidget):
             p.fillRect(QRectF(r.right() - 5, r.top() + 18, 4, r.height() - 18), QColor(ACCENT))
         p.restore()
 
+    def update(self, *args):
+        """Anything but the playhead changed: the cached picture of the tracks is drawn again."""
+        self._static_dirty = True
+        super().update(*args)
+
+    def playhead_changed(self):
+        """Only the playhead moved (playback): reuse the cached tracks, just draw the red line."""
+        QWidget.update(self)
+
     def paintEvent(self, _e):
         if self.offset > self.max_offset() or self.voffset > self.max_voffset():
             self._clamp()
             self._sync_bar()
+        dpr = self.devicePixelRatioF()
+        key = (self.width(), self.height(), dpr, self.offset, self.voffset, self.pps)
+        cache = getattr(self, "_static_pm", None)
+        if cache is None or getattr(self, "_static_dirty", True) or getattr(self, "_static_key", None) != key:
+            cache = QPixmap(max(1, int(self.width() * dpr)), max(1, int(self.height() * dpr)))
+            cache.setDevicePixelRatio(dpr)
+            cp = QPainter(cache)
+            self._paint_static(cp)
+            cp.end()
+            self._static_pm, self._static_key, self._static_dirty = cache, key, False
         p = QPainter(self)
+        p.drawPixmap(0, 0, cache)
+        p.setRenderHint(QPainter.Antialiasing)
+        W, HB = self.view_w(), self.rows_bottom()
+        x = self.x_of(self.playhead)
+        p.save()
+        p.setClipRect(QRectF(self.HEADER, self.RULER_H, W - self.HEADER, HB - self.RULER_H))
+        p.setPen(QPen(QColor("#ff5050"), 2))
+        p.drawLine(QPointF(x, self.RULER_H), QPointF(x, HB))
+        p.restore()
+        p.save()
+        p.setClipRect(QRectF(self.HEADER, 0, W - self.HEADER, self.RULER_H))
+        tri = QPainterPath()
+        tri.moveTo(x - 7, 0); tri.lineTo(x + 7, 0); tri.lineTo(x + 7, 10); tri.lineTo(x, 17); tri.lineTo(x - 7, 10)
+        tri.closeSubpath()
+        p.fillPath(tri, QColor("#ff5050"))
+        p.setPen(QPen(QColor("#ff5050"), 2))
+        p.drawLine(QPointF(x, 10), QPointF(x, self.RULER_H))
+        p.restore()
+
+    def _paint_static(self, p):
         p.setRenderHint(QPainter.Antialiasing)
         W, H = self.view_w(), self.height()
         HB = self.rows_bottom()
@@ -2067,10 +2108,6 @@ class Timeline(QWidget):
             else:
                 p.setPen(QPen(QColor(220, 220, 230, 140), 1.5))
             p.drawLine(QPointF(self._hover_x, self.RULER_H), QPointF(self._hover_x, HB))
-        # playhead
-        x = self.x_of(self.playhead)
-        p.setPen(QPen(QColor("#ff5050"), 2))
-        p.drawLine(QPointF(x, self.RULER_H), QPointF(x, HB))
         p.restore()
 
         # ---- ruler
@@ -2090,18 +2127,18 @@ class Timeline(QWidget):
             if major:
                 p.drawText(QPointF(xx + 3, 12), fmt_time(t + 1e-6, step < 1))
             k += 1
+        for a, b, st in self.render_state:     # smooth playback: green = ready to play smoothly
+            col = {"ready": QColor(70, 190, 110), "busy": QColor(230, 180, 60), "fail": QColor(200, 70, 70)}.get(
+                st, QColor(70, 74, 84))
+            xa, xb = self.x_of(a), self.x_of(b)
+            if xb > self.HEADER and xa < W:
+                p.fillRect(QRectF(xa, self.RULER_H - 3, max(1.0, xb - xa - 1), 3), col)
         for m in self.project.markers:
             mx = self.x_of(m)
             flag = QPainterPath()
             flag.moveTo(mx - 6, 15); flag.lineTo(mx + 6, 15); flag.lineTo(mx + 6, 23); flag.lineTo(mx, 29)
             flag.lineTo(mx - 6, 23); flag.closeSubpath()
             p.fillPath(flag, QColor("#ffc400"))
-        tri = QPainterPath()
-        tri.moveTo(x - 7, 0); tri.lineTo(x + 7, 0); tri.lineTo(x + 7, 10); tri.lineTo(x, 17); tri.lineTo(x - 7, 10)
-        tri.closeSubpath()
-        p.fillPath(tri, QColor("#ff5050"))
-        p.setPen(QPen(QColor("#ff5050"), 2))
-        p.drawLine(QPointF(x, 10), QPointF(x, self.RULER_H))
         p.restore()
 
         # ---- track headers
@@ -4516,6 +4553,189 @@ RESOLUTIONS = {
 }
 
 
+class ScopeView(QWidget):
+    """Draws one colour scope (image + its scale)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.mode = "Waveform"
+        self.img = None
+        self.hist = None
+        self.setMinimumSize(360, 220)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(10, 11, 13))
+        W, H = self.width(), self.height()
+        m = 34
+        r = QRectF(m, 10, W - m - 10, H - 30)
+        p.setFont(QFont(UI_FONT, 8))
+        if self.mode == "Vectorscope":
+            side = min(r.width(), r.height())
+            r = QRectF(r.center().x() - side / 2, r.center().y() - side / 2, side, side)
+            if self.img is not None:
+                p.drawImage(r, self.img)
+            p.setPen(QPen(QColor(90, 95, 105), 1))
+            p.drawEllipse(r)
+            p.drawEllipse(r.adjusted(side * .25, side * .25, -side * .25, -side * .25))
+            p.drawLine(QPointF(r.left(), r.center().y()), QPointF(r.right(), r.center().y()))
+            p.drawLine(QPointF(r.center().x(), r.top()), QPointF(r.center().x(), r.bottom()))
+            # skin-tone line: faces sit along it whatever the skin colour
+            import math
+            a = math.radians(123)
+            p.setPen(QPen(QColor(230, 170, 120, 170), 1, Qt.DashLine))
+            p.drawLine(r.center(), QPointF(r.center().x() + math.cos(a) * side / 2, r.center().y() - math.sin(a) * side / 2))
+            for name, (cb, cr) in SCOPE_TARGETS.items():
+                x = r.center().x() + cb * side
+                y = r.center().y() - cr * side
+                p.setPen(QPen(QColor(200, 205, 215), 1)); p.setBrush(Qt.NoBrush)
+                p.drawRect(QRectF(x - 5, y - 5, 10, 10))
+                p.drawText(QPointF(x + 7, y + 4), name)
+            p.setPen(QColor(150, 155, 165))
+            p.drawText(QRectF(0, H - 18, W, 16), Qt.AlignCenter, "Colour: the further out, the more saturated. "
+                                                                    "Skin should sit on the dashed line.")
+            return
+        if self.mode == "Histogram":
+            if self.hist is not None:
+                import numpy as np
+                sq = {k: np.sqrt(v) for k, v in self.hist.items()}      # square-root scale: big flat areas
+                mx = max(1.0, float(max(np.percentile(v, 99) for v in sq.values())) * 1.15)   # don't flatten the rest
+                for name, col in (("Y", QColor(220, 220, 220, 120)), ("R", QColor(255, 70, 70, 170)),
+                                  ("G", QColor(70, 230, 90, 170)), ("B", QColor(80, 140, 255, 190))):
+                    h = sq[name]
+                    path = QPainterPath(QPointF(r.left(), r.bottom()))
+                    for i, v in enumerate(h):
+                        path.lineTo(r.left() + i / 255 * r.width(), r.bottom() - min(1.0, v / mx) * r.height())
+                    path.lineTo(r.right(), r.bottom())
+                    fill = QColor(col); fill.setAlpha(45 if name != "Y" else 60)
+                    p.fillPath(path, fill)
+                    p.setPen(QPen(col, 1.3)); p.drawPath(path)
+            p.setPen(QColor(150, 155, 165))
+            p.drawText(QPointF(r.left(), H - 6), "dark")
+            p.drawText(QRectF(r.left(), H - 18, r.width(), 16), Qt.AlignRight, "bright")
+            return
+        if self.img is not None:
+            p.drawImage(r, self.img)
+        # 0..100 % scale (studio range)
+        for pct in (0, 25, 50, 75, 100):
+            y = r.bottom() - pct / 100 * r.height()
+            p.setPen(QPen(QColor(80, 85, 95, 160), 1, Qt.DashLine if pct not in (0, 100) else Qt.SolidLine))
+            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            p.setPen(QColor(150, 155, 165))
+            p.drawText(QRectF(0, y - 8, m - 4, 16), Qt.AlignRight | Qt.AlignVCenter, f"{pct}")
+        if self.mode == "RGB parade":
+            p.setPen(QPen(QColor(60, 64, 72), 1))
+            for k in (1, 2):
+                x = r.left() + r.width() * k / 3
+                p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+        p.setPen(QColor(150, 155, 165))
+        p.drawText(QRectF(0, H - 18, W, 16), Qt.AlignCenter,
+                   "Brightness across the picture (left to right). Above 100 = blown out, at 0 = crushed black."
+                   if self.mode == "Waveform" else "Red, green and blue levels. Even heights = neutral colour.")
+
+
+# where pure 75 % colours land on the vectorscope (Cb, Cr)
+SCOPE_TARGETS = {}
+for _n, (_r, _g, _b) in {"R": (.75, 0, 0), "Mg": (.75, 0, .75), "B": (0, 0, .75), "Cy": (0, .75, .75),
+                         "G": (0, .75, 0), "Yl": (.75, .75, 0)}.items():
+    SCOPE_TARGETS[_n] = (-0.1146 * _r - 0.3854 * _g + 0.5 * _b, 0.5 * _r - 0.4542 * _g - 0.0458 * _b)
+
+
+def scope_data(rgb, mode: str):
+    """(QImage or None, histograms or None) for an RGB uint8 picture (h, w, 3)."""
+    import numpy as np
+    from PySide6.QtGui import QImage
+    rgb = rgb.astype(np.float32)
+    h, w = rgb.shape[:2]
+    R, G, B = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    Y = 0.2126 * R + 0.7152 * G + 0.0722 * B
+    if mode == "Histogram":
+        return None, {k: np.bincount(np.clip(v, 0, 255).astype(np.int32).ravel(), minlength=256)[:256].astype(np.float32)
+                      for k, v in (("R", R), ("G", G), ("B", B), ("Y", Y))}
+    if mode == "Vectorscope":
+        N = 256
+        cb = -0.1146 * R - 0.3854 * G + 0.5 * B
+        cr = 0.5 * R - 0.4542 * G - 0.0458 * B
+        x = np.clip((cb / 255 + 0.5) * (N - 1), 0, N - 1).astype(np.int32).ravel()
+        y = np.clip((0.5 - cr / 255) * (N - 1), 0, N - 1).astype(np.int32).ravel()
+        idx = y * N + x
+        cnt = np.bincount(idx, minlength=N * N).astype(np.float32)
+        col = np.stack([np.bincount(idx, weights=c.ravel(), minlength=N * N) for c in (R, G, B)], -1)
+        col = col / np.maximum(cnt, 1)[:, None]
+        mx = col.max(axis=1, keepdims=True)
+        col = np.where(mx > 0, col / np.maximum(mx, 1) * 255, 0)       # the colour, at full brightness
+        a = np.clip(np.log1p(cnt) / max(1e-6, np.log1p(cnt.max())) * 1.6, 0, 1)
+        out = (np.clip(col * a[:, None] + 40 * a[:, None], 0, 255)).astype(np.uint8).reshape(N, N, 3)
+        out = np.ascontiguousarray(out)
+        return QImage(out.data, N, N, N * 3, QImage.Format_RGB888).copy(), None
+    BINS = 200
+    def trace(v, cols):
+        xs = np.repeat(np.arange(v.shape[1])[None, :] * cols // v.shape[1], v.shape[0], 0).ravel()
+        ys = (BINS - 1 - np.clip(v * (BINS - 1) / 255, 0, BINS - 1)).astype(np.int32).ravel()
+        c = np.bincount(ys * cols + xs, minlength=BINS * cols).astype(np.float32).reshape(BINS, cols)
+        return np.clip(np.log1p(c) / max(1e-6, np.log1p(np.percentile(c[c > 0], 99) if (c > 0).any() else 1)), 0, 1)
+    if mode == "RGB parade":
+        cols = max(60, min(240, w // 3))
+        parts = []
+        for v, tint in ((R, (255, 80, 80)), (G, (80, 235, 100)), (B, (90, 150, 255))):
+            t = trace(v, cols)
+            parts.append(np.stack([t * tint[0], t * tint[1], t * tint[2]], -1))
+        img = np.concatenate(parts, axis=1)
+    else:
+        cols = max(120, min(480, w))
+        t = trace(Y, cols)
+        img = np.stack([t * 150, t * 255, t * 160], -1)
+    img = np.ascontiguousarray(np.clip(img, 0, 255).astype(np.uint8))
+    return QImage(img.data, img.shape[1], img.shape[0], img.shape[1] * 3, QImage.Format_RGB888).copy(), None
+
+
+class ScopesWindow(QDialog):
+    """Colour scopes of what the preview shows (follows playback and edits)."""
+    MODES = ("Waveform", "RGB parade", "Vectorscope", "Histogram")
+
+    def __init__(self, win):
+        super().__init__(win, Qt.Tool)
+        self.win = win
+        self.setWindowTitle("Colour scopes")
+        self.resize(560, 380)
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.mode = QComboBox(); self.mode.addItems(self.MODES)
+        self.mode.setCurrentText(win.settings.value("scope_mode", "Waveform"))
+        self.mode.currentTextChanged.connect(self._mode)
+        top.addWidget(QLabel("Scope")); top.addWidget(self.mode); top.addStretch(1)
+        lay.addLayout(top)
+        self.view = ScopeView(self)
+        self.view.mode = self.mode.currentText()
+        lay.addWidget(self.view, 1)
+        self.timer = QTimer(self, interval=200, timeout=self.refresh)
+
+    def _mode(self, m):
+        self.view.mode = m
+        self.win.settings.setValue("scope_mode", m)
+        self.refresh()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.timer.start(); self.refresh()
+
+    def hideEvent(self, e):
+        self.timer.stop()
+        super().hideEvent(e)
+
+    def refresh(self):
+        rgb = self.win.preview_rgb()
+        if rgb is None:
+            return
+        try:
+            self.view.img, self.view.hist = scope_data(rgb, self.view.mode)
+        except Exception as ex:
+            log(f"scopes: {ex}")
+            return
+        self.view.update()
+
+
 class CaptionsDialog(QDialog):
     def __init__(self, win):
         super().__init__(win)
@@ -5860,6 +6080,11 @@ class MainWindow(QMainWindow):
         self.proxy_bar.setRange(0, 100); self.proxy_bar.setFixedWidth(240); self.proxy_bar.setMaximumHeight(16)
         self.proxy_bar.setTextVisible(True); self.proxy_bar.setVisible(False)
         self.statusBar().addPermanentWidget(self.proxy_bar)
+        self.rp_lbl = QLabel("")
+        self.rp_lbl.setStyleSheet("color:#8fd18f; padding-right:8px;")
+        self.rp_lbl.setToolTip("ClipForge renders your timeline in the background so it plays smoothly, exactly as it "
+                               "will export (Playback menu → Smooth playback)")
+        self.statusBar().addPermanentWidget(self.rp_lbl)
         self.statusBar().showMessage("Ready — import media to get started (Ctrl+I)")
 
     def _build_actions(self):
@@ -5936,6 +6161,14 @@ class MainWindow(QMainWindow):
         act(m, "Forward 5 seconds", lambda: self.seek(self.t + 5), "L")
         act(m, "Go to start", lambda: self.seek(0), "Home")
         act(m, "Go to end", lambda: self.seek(self.project.duration), "End")
+        m.addSeparator()
+        self._rp_init()
+        self.smooth_act = m.addAction("Smooth playback (prepares the preview in the background)")
+        self.smooth_act.setCheckable(True); self.smooth_act.setChecked(self._rp_on)
+        self.smooth_act.setToolTip("Renders the timeline in the background so it always plays smoothly, exactly as it "
+                                   "will export. The green strip under the time ruler shows what is ready.")
+        self.smooth_act.toggled.connect(self.set_smooth_playback)
+        act(m, "Colour scopes (waveform, vectorscope, histogram)", self.show_scopes, "Ctrl+Shift+K")
         m.addSeparator()
         act(m, "Zoom timeline in", lambda: self.timeline.zoom(1.5), "Ctrl+=")
         act(m, "Zoom timeline out", lambda: self.timeline.zoom(1 / 1.5), "Ctrl+-")
@@ -8242,7 +8475,320 @@ class MainWindow(QMainWindow):
         idx, _ = self.project.clip_at(self.t)
         return self.preview.decks[max(idx, 0) % 2].audio
 
+    # ---------------------------------------------------------------- smooth playback (rendered preview)
+    # The timeline is rendered in the background, in short pieces, with the export engine at preview size.
+    # When every piece is ready, playback shows that one file: smooth whatever is on the timeline, and
+    # exactly what the export will look and sound like. Pausing or editing goes back to the live preview.
+    RP_LIMIT_MB = 3000
+
+    def _rp_init(self):
+        if hasattr(self, "_rp_segs"):
+            return
+        self._rp_on = self.settings.value("smooth_playback", "true") != "false" and "--selftest" not in sys.argv
+        self._rp_segs: list = []        # [{"a", "b", "key", "path", "sub", "state": ready|todo|fail}]
+        self._rp_job = None
+        self._rp_joined = None          # the whole timeline, rendered (all pieces ready)
+        self._rp_join_job = None
+        self._rp_using = False
+        self._rp_deck = None
+        self._rp_plan_timer = QTimer(self, singleShot=True, interval=900, timeout=self._rp_plan)
+        self._rp_poll = QTimer(self, interval=150, timeout=self._rp_step)
+
+    def _rp_dir(self):
+        return self._app_dir("rendered")
+
+    def set_smooth_playback(self, on: bool):
+        self._rp_init()
+        self._rp_on = bool(on)
+        self.settings.setValue("smooth_playback", "true" if on else "false")
+        if on:
+            self._rp_plan()
+        else:
+            self._rp_stop_job()
+            self._rp_segs, self._rp_joined = [], None
+            if self._rp_using:
+                self._rp_leave()
+            self._rp_show()
+
+    def _rp_touch(self):
+        """The timeline changed: the rendered copy is out of date until the changed pieces are redone."""
+        self._rp_init()
+        try:
+            sig = hash(json.dumps(self.project.to_dict(), sort_keys=True, default=str))
+        except Exception:
+            sig = None
+        if sig is not None and sig == getattr(self, "_rp_sig", None):
+            return                      # nothing that shows or sounds has changed
+        self._rp_sig = sig
+        if self._rp_using:
+            self._rp_leave()
+        self._rp_joined = None
+        if self._rp_on:
+            self._rp_plan_timer.start()
+
+    def _rp_plan(self):
+        self._rp_init()
+        if not self._rp_on or self.project.duration <= 0:
+            self._rp_segs, self._rp_joined = [], None
+            self._rp_show()
+            return
+        try:
+            segs = []
+            for a, b in E.preview_segments(self.project):
+                sub = E.segment_project(self.project, a, b)
+                key = E.segment_key(sub)
+                path = os.path.join(self._rp_dir(), key + ".mkv")
+                segs.append({"a": a, "b": b, "key": key, "path": path, "sub": sub,
+                             "state": "ready" if os.path.isfile(path) else "todo"})
+        except Exception:
+            log(f"smooth playback: planning failed: {traceback.format_exc()}")
+            segs = []
+        old_fail = {x["key"] for x in self._rp_segs if x["state"] == "fail"}
+        for x in segs:
+            if x["key"] in old_fail:
+                x["state"] = "fail"
+        self._rp_segs = segs
+        self._rp_show()
+        if not self._rp_poll.isActive():
+            self._rp_poll.start()
+
+    def _rp_stop_job(self):
+        j = getattr(self, "_rp_job", None)
+        if j is not None:
+            try:
+                j["proc"].kill(); j["proc"].wait(5); j["proc"].err_fh.close()
+            except Exception:
+                pass
+            self._rp_job = None
+
+    def _rp_step(self):
+        """Poll the piece being rendered; start the next one (the one at the playhead first)."""
+        j = self._rp_job
+        if j is not None:
+            rc = j["proc"].poll()
+            if rc is None:
+                return
+            j["proc"].err_fh.close()
+            self._rp_job = None
+            shutil.rmtree(j["wd"], ignore_errors=True)
+            seg = j["seg"]
+            if rc == 0 and os.path.isfile(j["part"]) and os.path.getsize(j["part"]) > 0:
+                try:
+                    os.replace(j["part"], seg["path"])
+                    seg["state"] = "ready"
+                except OSError:
+                    seg["state"] = "fail"
+            else:
+                seg["state"] = "fail"
+                try:
+                    err = open(j["err"], encoding="utf-8", errors="replace").read()[-600:]
+                except OSError:
+                    err = ""
+                log(f"smooth playback: piece {seg['a']:.2f}-{seg['b']:.2f} failed: {err}")
+            for f in (j["part"], j["err"]):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+            for x in self._rp_segs:           # the same piece may be listed again after an edit
+                if x["key"] == seg["key"] and x is not seg:
+                    x["state"] = seg["state"]
+            self._rp_show()
+        if self._rp_join_job is not None:
+            jj = self._rp_join_job
+            if jj["proc"].poll() is None:
+                return
+            jj["proc"].err_fh.close()
+            self._rp_join_job = None
+            for f in (jj["list"], jj["list"] + ".err"):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+            if jj["proc"].returncode == 0 and os.path.isfile(jj["part"]):
+                os.replace(jj["part"], jj["out"])
+                if [x["key"] for x in self._rp_segs] == jj["keys"]:
+                    self._rp_joined = jj["out"]
+                    self._rp_show(); self._rp_prune()
+                    self._rp_poll.stop()
+            else:
+                log("smooth playback: joining the pieces failed")
+            return
+        if getattr(self, "_bg_export", None) is not None or not self._rp_on:
+            return                            # never slow an export down
+        todo = [x for x in self._rp_segs if x["state"] == "todo"]
+        if todo:
+            todo.sort(key=lambda x: (x["b"] <= self.t, x["a"] if x["b"] > self.t else -x["a"]))
+            self._rp_start(todo[0])
+            return
+        if self._rp_segs and all(x["state"] == "ready" for x in self._rp_segs):
+            self._rp_start_join()
+        else:
+            self._rp_poll.stop()
+
+    def _rp_popen(self, args, cwd, err_path):
+        import subprocess
+        kw = {}
+        if sys.platform == "win32":
+            kw["creationflags"] = E._NO_WINDOW | 0x00004000       # below-normal priority
+        else:
+            kw["preexec_fn"] = lambda: os.nice(10)
+        fh = open(err_path, "w")
+        try:
+            proc = subprocess.Popen(args, cwd=cwd, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, stderr=fh, **kw)
+        except OSError:
+            fh.close()
+            raise
+        proc.err_fh = fh               # closed once the process has finished
+        return proc
+
+    def _rp_start(self, seg):
+        part = seg["path"] + ".part"
+        try:
+            args, wd = E.preview_render_command(seg["sub"], part)
+        except Exception as ex:
+            log(f"smooth playback: {ex}"); seg["state"] = "fail"; self._rp_show()
+            return
+        err = os.path.join(wd, "err.txt")
+        try:
+            proc = self._rp_popen(args, wd, err)
+        except OSError as ex:
+            log(f"smooth playback: {ex}"); seg["state"] = "fail"
+            return
+        self._rp_job = {"proc": proc, "seg": seg, "part": part, "wd": wd, "err": err}
+        seg["state"] = "busy"
+        self._rp_show()
+
+    def _rp_start_join(self):
+        import hashlib
+        keys = [x["key"] for x in self._rp_segs]
+        out = os.path.join(self._rp_dir(), "timeline_" + hashlib.sha1("|".join(keys).encode()).hexdigest()[:16] + ".mkv")
+        if os.path.isfile(out):
+            self._rp_joined = out
+            os.utime(out, None)
+            self._rp_poll.stop(); self._rp_show(); self._rp_prune()
+            return
+        part = out + ".part"
+        lst = out + ".txt"
+        args = E.concat_command([x["path"] for x in self._rp_segs], part, lst)
+        self._rp_join_job = {"proc": self._rp_popen(args, self._rp_dir(), lst + ".err"), "out": out,
+                             "part": part, "keys": keys, "list": lst}
+
+    def _rp_prune(self):
+        """Keep the rendered pieces under RP_LIMIT_MB (oldest unused first)."""
+        d = self._rp_dir()
+        keep = {x["path"] for x in self._rp_segs} | ({self._rp_joined} if self._rp_joined else set())
+        files = []
+        for f in os.listdir(d):
+            fp = os.path.join(d, f)
+            try:
+                st = os.stat(fp)
+                files.append((st.st_mtime, st.st_size, fp))
+            except OSError:
+                pass
+        total = sum(x[1] for x in files)
+        for _m, size, fp in sorted(files):
+            if total <= self.RP_LIMIT_MB * 1e6:
+                break
+            if fp in keep:
+                continue
+            try:
+                os.remove(fp); total -= size
+            except OSError:
+                pass
+
+    def _rp_show(self):
+        """Green / grey strip under the ruler + a status note."""
+        segs = getattr(self, "_rp_segs", [])
+        self.timeline.render_state = [(x["a"], x["b"], x["state"]) for x in segs]
+        self.timeline.update()
+        lbl = getattr(self, "rp_lbl", None)
+        if lbl is not None:
+            n = len(segs)
+            ready = sum(1 for x in segs if x["state"] == "ready")
+            if not n or not self._rp_on:
+                lbl.setText("")
+            elif getattr(self, "_rp_joined", None):
+                lbl.setText("●  Smooth playback ready")
+            elif ready < n:
+                lbl.setText(f"Preparing smooth playback… {int(ready * 100 / n)}%")
+            else:
+                lbl.setText("Preparing smooth playback…")
+
+    def _rp_ready(self) -> bool:
+        self._rp_init()
+        return bool(self._rp_on and self._rp_segs and self._rp_joined and os.path.isfile(self._rp_joined)
+                    and all(x["state"] == "ready" for x in self._rp_segs))
+
+    def _rp_enter(self):
+        if self._rp_deck is None:
+            self._rp_deck = Deck(self.preview, 40)
+            self.preview.scene_.addItem(self._rp_deck.container)
+        self._rp_using = True
+        self.preview.sel_box.setVisible(False)
+
+    def _rp_leave(self):
+        self._rp_using = False
+        if self._rp_deck is not None:
+            self._rp_deck.release()
+        self.render(self.t, self.playing, exact=True)
+
+    def _rp_render(self, t: float, playing: bool):
+        """Show timeline time t from the rendered file (everything else in the preview is quiet)."""
+        pv = self.preview
+        for d in pv.decks + list(pv.extra.values()):
+            d.release()
+        if self.music_player.playbackState() == QMediaPlayer.PlayingState:
+            self.music_player.pause()
+        self.music_out.setVolume(0)
+        pv.flash.setVisible(False)
+        pv.placeholder.setVisible(False)
+        dk = self._rp_deck
+        dur = self.project.duration
+        c = getattr(self, "_rp_clip", None)
+        if c is None or c.path != self._rp_joined:
+            h = min(E.PREVIEW_H, self.project.height)
+            c = self._rp_clip = E.Clip(path=self._rp_joined, kind="video", src_duration=dur, has_audio=True,
+                                       in_point=0.0, out_point=dur,
+                                       src_w=max(2, int(round(self.project.width * h / self.project.height))), src_h=h)
+        dk.load(-99, c)
+        dk.container.setVisible(True)
+        dk.container.setZValue(40)
+        dk.container.setOpacity(1.0)
+        dk.reset_effect()
+        dk.audio.setVolume(1.0)
+        dk.set_position(int(max(0.0, min(t, dur - 0.01)) * 1000), playing, tolerance_ms=250)
+
+    def preview_rgb(self, max_w: int = 360):
+        """What the preview shows right now, as an RGB numpy array (for the colour scopes)."""
+        import numpy as np
+        from PySide6.QtGui import QImage
+        pv = self.preview
+        vp = pv.viewport()
+        r = pv.mapFromScene(QRectF(0, 0, pv.W, pv.H)).boundingRect().intersected(vp.rect())
+        if r.width() < 8 or r.height() < 8:
+            return None
+        hidden = [it for it in [pv.sel_box] + list(pv.handles) if it.isVisible()]
+        for it in hidden:
+            it.setVisible(False)
+        img = vp.grab(r).toImage()
+        for it in hidden:
+            it.setVisible(True)
+        if img.isNull():
+            return None
+        if img.width() > max_w:
+            img = img.scaledToWidth(max_w, Qt.SmoothTransformation)
+        img = img.convertToFormat(QImage.Format_RGB888)
+        w, h, bpl = img.width(), img.height(), img.bytesPerLine()
+        return np.frombuffer(img.constBits(), np.uint8, count=bpl * h).reshape(h, bpl)[:, :w * 3].reshape(h, w, 3).copy()
+
+    def show_scopes(self):
+        if getattr(self, "_scopes", None) is None:
+            self._scopes = ScopesWindow(self)
+        self._scopes.show(); self._scopes.raise_()
+
     def reload_preview(self):
+        self._rp_touch()
         for k in list(self.preview.extra):
             self.preview.free_overlay(k)       # clip indexes may have changed
         for d in self.preview.decks + self.preview.spare:
@@ -8251,6 +8797,13 @@ class MainWindow(QMainWindow):
 
     def render(self, t: float, playing: bool, exact: bool = False):
         """Make the preview show timeline time t (playing or paused)."""
+        if getattr(self, "_rp_using", False):
+            if playing:
+                self._rp_render(t, True)
+                return
+            self._rp_using = False
+            if self._rp_deck is not None:
+                self._rp_deck.release()
         proj = self.project
         decks = self.preview.decks
         active = proj.active_at(t) if proj.clips else []
@@ -8747,6 +9300,8 @@ class MainWindow(QMainWindow):
         self.playing = True
         self.play_btn.setIcon(make_icon("pause"))
         self._clock_ref = (time.monotonic(), self.t)
+        if self._rp_ready():
+            self._rp_enter()
         self.render(self.t, True, exact=True)
         self.tick.start()
 
@@ -8767,7 +9322,9 @@ class MainWindow(QMainWindow):
         act = self.project.active_at(self.t)
         idx = act[-1][0] if act else -1
         deck = self.preview.decks[idx % 2] if idx >= 0 else None
-        if deck is not None and self.project.clips[idx].kind != "image" and deck.pending_pos is not None:
+        if self._rp_using:
+            deck, idx = self._rp_deck, -1
+        if deck is not None and (idx < 0 or self.project.clips[idx].kind != "image") and deck.pending_pos is not None:
             self._clock_ref = (time.monotonic(), self.t)
             return
         if t >= self.project.duration:
@@ -8793,7 +9350,7 @@ class MainWindow(QMainWindow):
         self.timeline.playhead = self.t
         if not self.timeline._drag:      # don't fight the user while they drag in the timeline
             self.timeline.ensure_visible(self.t)
-        self.timeline.update()
+        self.timeline.playhead_changed()
         dur = self.project.duration
         self.time_lbl.setText(f"{fmt_time(self.t)} / {fmt_time(dur)}")
         if not self.scrub.isSliderDown():
@@ -8880,6 +9437,7 @@ class MainWindow(QMainWindow):
             self._bg_export.canceled.emit()
         if self._confirm_discard():
             self.clear_autosave()
+            self._rp_init(); self._rp_stop_job()
             for d in self.preview.decks:
                 d.player.stop()
             e.accept()

@@ -155,7 +155,7 @@ def make_cutout(c, progress=lambda f: None, cancel=lambda: False) -> dict:
     pw, ph = len(range(0, W, k)), len(range(0, H, k))
     ff = E.find_ffmpeg()
     dec = subprocess.Popen([ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-ss", f"{a:.4f}", "-t", f"{b - a:.4f}",
-                            "-i", os.path.abspath(c.path), "-an", "-vf", f"fps={fps:.4f},scale={W}:{H}:flags=bilinear",
+                            "-i", os.path.abspath(c.path), "-an", "-vf", E.sdr_vf(c.path, f"fps={fps:.4f},scale={W}:{H}:flags=bilinear"),
                             "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=E._NO_WINDOW)
     tmp = out + ".part.mkv"
@@ -308,7 +308,8 @@ def track_region(c, local0: float, progress=lambda f: None, cancel=lambda: False
     src1 = c.out_point
     if src1 - src0 < 0.1:
         return []
-    vf = []
+    tm = E.hdr_to_sdr(E.hdr_kind(c.path))
+    vf = [tm] if tm else []
     if c.rotation == 90:
         vf.append("transpose=1")
     elif c.rotation == 180:
@@ -400,7 +401,8 @@ def track_region(c, local0: float, progress=lambda f: None, cancel=lambda: False
 
 # ------------------------------------------------------------------ auto reframe (follow the person)
 def _geometry_filters(c) -> list:
-    vf = []
+    tm = E.hdr_to_sdr(E.hdr_kind(c.path)) if c.kind == "video" else ""
+    vf = [tm] if tm else []
     if c.rotation == 90:
         vf.append("transpose=1")
     elif c.rotation == 180:
