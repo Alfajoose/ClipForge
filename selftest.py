@@ -1135,6 +1135,19 @@ def run_selftest(app, win, app_module) -> None:
             pp._reset_section(pp.color_box)
             check(abs(win.project.clips[0].brightness) < 1e-9 and abs(pp.bright.value()) < 1e-9,
                   "section ↺ resets its settings")
+            # --- audio presets: one pick sets the clean-up controls; editing one shows Custom
+            ac_ = win.project.clips[0] if win.project.clips else None
+            if ac_ is not None and ac_.has_audio and not ac_.still:
+                win.timeline.sel = (-1, 0); win._selection_changed()
+                pp_ = win.props
+                pp_.apreset.setCurrentText("Noisy interview"); pp_._apply_audio_preset()
+                ok_p = (abs(ac_.denoise - 0.7) < 1e-6 and ac_.voice_enhance and ac_.bass == -2.0
+                        and E.audio_preset_of(ac_) == "Noisy interview")
+                pp_.bass.setValue(4)
+                ok_c = pp_.apreset.currentText() == "Custom"
+                pp_.apreset.setCurrentText("No processing"); pp_._apply_audio_preset()
+                check(ok_p and ok_c and E.audio_preset_of(ac_) == "No processing" and ac_.denoise == 0,
+                      f"audio presets ({len(E.AUDIO_PRESETS)}) set the clean-up controls in one click")
             # --- transition length: the field and menu never offer more than can play
             if len(win.project.clips) >= 2:
                 win.timeline.sel = (-1, 0); win._selection_changed()

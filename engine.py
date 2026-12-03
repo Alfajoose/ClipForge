@@ -879,6 +879,26 @@ def _ramp_setpts(c, segs) -> str:
     return f"setpts=PTS-STARTPTS,setpts='({expr})/TB'"
 
 
+# one-click sound clean-up: each sets the clip's noise reduction, voice enhance, EQ, reverb and voice effect
+AUDIO_PRESETS = {
+    "Clean dialogue": dict(denoise=0.35, voice_enhance=True, bass=0.0, treble=1.0, reverb=0.0, voice_fx="None"),
+    "Noisy interview": dict(denoise=0.7, voice_enhance=True, bass=-2.0, treble=1.0, reverb=0.0, voice_fx="None"),
+    "Warm narration": dict(denoise=0.15, voice_enhance=True, bass=2.0, treble=-1.0, reverb=0.0, voice_fx="None"),
+    "Podcast voice": dict(denoise=0.3, voice_enhance=True, bass=1.0, treble=2.0, reverb=0.0, voice_fx="None"),
+    "Music balance": dict(denoise=0.0, voice_enhance=False, bass=1.0, treble=1.0, reverb=0.0, voice_fx="None"),
+    "No processing": dict(denoise=0.0, voice_enhance=False, bass=0.0, treble=0.0, reverb=0.0, voice_fx="None"),
+}
+
+
+def audio_preset_of(c) -> str:
+    """The preset the clip's sound settings match, or "Custom"."""
+    for name, vals in AUDIO_PRESETS.items():
+        if all((abs(getattr(c, k) - v) < 0.006) if isinstance(v, float) else getattr(c, k) == v
+               for k, v in vals.items()):
+            return name
+    return "Custom"
+
+
 VOICE_FX = {
     "None": [],
     "Deep voice": ["asetrate=48000*0.78", "aresample=48000", "atempo=1.2821"],

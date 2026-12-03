@@ -190,6 +190,11 @@ class PropertiesPanel(QWidget):
         lay.addWidget(g)
 
         g = Section("Audio"); f = g.form
+        self.apreset = QComboBox(); self.apreset.addItems(["Custom", *E.AUDIO_PRESETS.keys()])
+        self.apreset.setToolTip("One click sound clean-up: sets noise reduction, voice enhance, bass, treble,\n"
+                                "reverb and voice effect together (volume is left alone). Change any of them\n"
+                                "afterwards and this shows Custom.")
+        f.addRow("Preset", self.apreset)
         self.vol = QSlider(Qt.Horizontal); self.vol.setRange(0, 200)
         self.vol_lbl = QLabel("100%")
         row = QHBoxLayout(); row.addWidget(self.vol); row.addWidget(self.vol_lbl)
@@ -498,6 +503,7 @@ class PropertiesPanel(QWidget):
         self.rf_on.toggled.connect(self._commit)
         self.rf_x.valueChanged.connect(self._commit); self.rf_y.valueChanged.connect(self._commit)
         self.denoise.valueChanged.connect(self._commit)
+        self.apreset.activated.connect(self._apply_audio_preset)
         self.enhance.toggled.connect(self._commit)
         self.key_on.toggled.connect(self._commit)
         self.key_sim.valueChanged.connect(self._commit)
@@ -543,6 +549,23 @@ class PropertiesPanel(QWidget):
             self.aboutToChange.emit()
             self.clip.crop_l = self.clip.crop_r = self.clip.crop_t = self.clip.crop_b = 0.0
             self.changed.emit()
+
+    def _apply_audio_preset(self, _i=0):
+        name = self.apreset.currentText()
+        vals = E.AUDIO_PRESETS.get(name)
+        if not vals or not self.clip:
+            return
+        self._loading = True              # set every control, then save them in one go (one undo step)
+        self.denoise.setValue(int(round(vals["denoise"] * 100)))
+        self.denoise_lbl.setText("Off" if vals["denoise"] <= 0 else f"{int(round(vals['denoise'] * 100))}%")
+        self.enhance.setChecked(vals["voice_enhance"])
+        self.bass.setValue(int(round(vals["bass"]))); self.treble.setValue(int(round(vals["treble"])))
+        self.reverb.setValue(int(round(vals["reverb"] * 100)))
+        self.voice_fx.setCurrentText(vals["voice_fx"])
+        self._loading = False
+        self._last_snap = 0.0
+        self._commit()
+        self._last_snap = 0.0             # the next change is its own undo step
 
     def _pick_color(self):
         if not self.clip:
@@ -706,6 +729,7 @@ class PropertiesPanel(QWidget):
         self.denoise.setValue(int(round(clip.denoise * 100)))
         self.denoise_lbl.setText("Off" if clip.denoise <= 0 else f"{int(round(clip.denoise * 100))}%")
         self.enhance.setChecked(clip.voice_enhance)
+        self.apreset.setCurrentText(E.audio_preset_of(clip))
         self.zoom_s.setValue(clip.zoom * 100); self.panx.setValue(clip.pan_x * 100); self.pany.setValue(clip.pan_y * 100)
         for i in range(self.looks.count()):
             if self.looks.item(i).data(Qt.UserRole) == (clip.filter or "None"):
@@ -1086,6 +1110,7 @@ class PropertiesPanel(QWidget):
         c.text_pos = self.tpos.currentText()
         c.text_box = self.tbox.isChecked()
         self.len_lbl.setText(fmt_time(c.duration))
+        self.apreset.setCurrentText(E.audio_preset_of(c))
         self.changed.emit()
 
 

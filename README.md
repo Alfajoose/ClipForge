@@ -122,6 +122,8 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Copy / paste effects** (Ctrl+Alt+C / Ctrl+Alt+V, or right-click): copy a clip's look, colour, mask, cut-out,
   audio effects and fades onto any number of other clips
 - **Audio clean-up** per clip: noise reduction (hum, hiss, fans, wind) and Enhance voice, with *Listen* to hear the result
+  — or one-click **presets** (Clean dialogue, Noisy interview, Warm narration, Podcast voice, Music balance, No processing)
+  at the top of the Audio tab that set noise reduction, Enhance voice, bass, treble, reverb and voice effect together
 - **Volume line**: select a clip and drag its yellow volume line; double-click to add points, right-click a point to remove it
 - **Loudness** on export: −14 LUFS for YouTube / TikTok / Instagram, −16 for podcasts, −23 for TV
 - **Export** to MP4, MOV, MKV (H.264), WebM (VP9), GIF, or MP3 audio, with a progress bar and cancel
