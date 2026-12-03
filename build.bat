@@ -15,7 +15,7 @@ if not exist assets\models\modnet.onnx (
   mkdir assets\models 2>nul
   curl -L -o assets\models\modnet.onnx https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx
 )
-%PY% -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-data tokenizers --add-data "assets;assets" clipforge.py || (pause & exit /b 1)
+%PY% -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-data tokenizers --icon assets\clipforge.ico --add-data "assets;assets" clipforge.py || (pause & exit /b 1)
 
 rem Put ffmpeg.exe next to ClipForge.exe so the app is fully self-contained
 for /f "delims=" %%i in ('%PY% -c "import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())"') do copy /y "%%i" "dist\ClipForge\ffmpeg.exe" >nul

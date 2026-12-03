@@ -104,6 +104,16 @@ def load_fonts() -> str:
     return UI_FONT
 
 
+def chamfer_path(r, c: float = 5.0) -> QPainterPath:
+    """ClipForge's shape motif (from the logo): a rectangle with its corners cut off at 45°."""
+    c = max(0.0, min(c, r.width() / 2, r.height() / 2))
+    path = QPainterPath()
+    path.moveTo(r.left() + c, r.top()); path.lineTo(r.right() - c, r.top()); path.lineTo(r.right(), r.top() + c)
+    path.lineTo(r.right(), r.bottom() - c); path.lineTo(r.right() - c, r.bottom()); path.lineTo(r.left() + c, r.bottom())
+    path.lineTo(r.left(), r.bottom() - c); path.lineTo(r.left(), r.top() + c); path.closeSubpath()
+    return path
+
+
 def label_font(px: float = 11.5, weight=QFont.DemiBold, spacing: float = 108) -> QFont:
     """The small-caps heading style: condensed, upper case, a little letter-spaced."""
     f = QFont(COND_FONT); f.setPixelSize(round(px)); f.setWeight(weight)
@@ -119,15 +129,20 @@ def mono_font(px: float = 13, weight=QFont.Normal) -> QFont:
 def _svg_pixmap(name: str, color: str, size: int):
     from PySide6.QtSvg import QSvgRenderer
     from PySide6.QtCore import QByteArray
-    path = os.path.join(ASSETS, "icons", ICON_FILES[name] + ".svg")
+    # ClipForge's own "forge" set first (square ends, sharp joins, tinted bodies); the Lucide originals are the fallback
+    forge = os.path.join(ASSETS, "icons", "forge", name + ".svg")
     try:
-        with open(path, encoding="utf-8") as f:
-            data = f.read()
+        with open(forge, encoding="utf-8") as f:
+            data = f.read().replace("currentColor", color)
     except OSError:
-        return None
-    data = data.replace("currentColor", color).replace('stroke-width="2"', 'stroke-width="1.85"')
-    if name in _FILLED_ICONS:
-        data = data.replace('fill="none"', f'fill="{color}"')
+        try:
+            with open(os.path.join(ASSETS, "icons", ICON_FILES[name] + ".svg"), encoding="utf-8") as f:
+                data = f.read()
+        except OSError:
+            return None
+        data = data.replace("currentColor", color).replace('stroke-width="2"', 'stroke-width="1.85"')
+        if name in _FILLED_ICONS:
+            data = data.replace('fill="none"', f'fill="{color}"')
     r = QSvgRenderer(QByteArray(data.encode()))
     if not r.isValid():
         return None
@@ -816,7 +831,7 @@ class _CardDelegate(QStyledItemDelegate):
             self.bin.paint_import_zone(p, r, hov, compact=True)
             p.restore()
             return
-        card = QPainterPath(); card.addRoundedRect(r, 3, 3)
+        card = chamfer_path(r, 7)
         p.fillPath(card, QColor(46, 41, 36) if (sel or hov) else QColor(34, 31, 27))
         if sel:
             p.setPen(QPen(QColor(ACCENT), 1.5)); p.drawPath(card); p.setPen(Qt.NoPen)

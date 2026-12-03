@@ -28,6 +28,7 @@ OutputBaseFilename=ClipForge-Setup-{#MyAppVersion}
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=assets\clipforge.ico
 UninstallDisplayIcon={app}\{#MyAppExe}
 UninstallDisplayName={#MyAppName}
 CloseApplications=yes

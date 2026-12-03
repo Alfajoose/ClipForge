@@ -33,7 +33,7 @@ jobs:
           if ((Get-Item assets/models/modnet.onnx).Length -lt 1000000) { throw "model download failed" }
 
       - name: Build ClipForge.exe
-        run: python -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-data tokenizers --add-data "assets;assets" clipforge.py
+        run: python -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-data tokenizers --icon assets\clipforge.ico --add-data "assets;assets" clipforge.py
 
       - name: Bundle ffmpeg.exe
         shell: pwsh

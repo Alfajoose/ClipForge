@@ -1022,8 +1022,10 @@ def run_selftest(app, win, app_module) -> None:
             check(all(sc_ok), f"colour scopes ({', '.join(win._scopes.MODES)})")
             # --- look & feel: bundled icons/font, transition cards, clip-settings sections
             ic = make_icon("split")
-            check(not ic.isNull() and os.path.isfile(os.path.join(ASSETS, "icons", "scissors.svg")),
-                  "icon set is bundled and loads")
+            check(not ic.isNull() and os.path.isfile(os.path.join(ASSETS, "icons", "scissors.svg"))
+                  and all(os.path.isfile(os.path.join(ASSETS, "icons", "forge", n + ".svg")) for n in ICON_FILES)
+                  and not win.windowIcon().isNull() and os.path.isfile(os.path.join(ASSETS, "clipforge.ico")),
+                  "ClipForge icon set and logo are bundled and load")
             check(B.UI_FONT == "IBM Plex Sans" and B.MONO_FONT == "IBM Plex Mono" and B.COND_FONT == "IBM Plex Sans Condensed", f"bundled IBM Plex fonts are loaded (got {B.UI_FONT} / {B.MONO_FONT} / {B.COND_FONT})")
             tl_ = win.transitions
             check(tl_.count() == len(E.TRANSITIONS) - 1 and not transition_frame("wipeleft", 0.5).isNull(),

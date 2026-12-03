@@ -382,6 +382,11 @@ class MainWindow(QMainWindow):
         cl.addWidget(self.saved_lbl)
         cl.addWidget(self.export_btn)
         self.menuBar().setCornerWidget(corner, Qt.TopRightCorner)
+        brand = QWidget(self); bl = QHBoxLayout(brand); bl.setContentsMargins(10, 0, 6, 0); bl.setSpacing(7)
+        logo = QLabel(); logo.setPixmap(QIcon(os.path.join(ASSETS, "clipforge.svg")).pixmap(QSize(20, 20)))
+        word = QLabel("ClipForge"); word.setFont(label_font(14, QFont.DemiBold, 112)); word.setStyleSheet("color:#e9e5dd;")
+        bl.addWidget(logo); bl.addWidget(word)
+        self.menuBar().setCornerWidget(brand, Qt.TopLeftCorner)
         for b in self.toolbar_buttons.values():
             b.setStyleSheet("QToolButton { border-radius:3px; } QToolButton:hover { background:#3c3732; }"
                             "QToolButton:checked { background:#3a2519; border-bottom:2px solid #ff6b2c; }"
@@ -4129,6 +4134,7 @@ def main():
     install_error_handling(app, selftest)
     log(f"---- {APP_NAME} start  python={sys.version.split()[0]}  frozen={getattr(sys, 'frozen', False)}")
     apply_dark_theme(app)
+    app.setWindowIcon(QIcon(os.path.join(ASSETS, "clipforge.svg")))
     B.THUMBS = ThumbCache()
     B.STRIPS = FilmstripCache()
     try:

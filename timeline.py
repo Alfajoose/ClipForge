@@ -543,8 +543,7 @@ class Timeline(QWidget):
     def _paint_clip(self, p, c, r, selected, W, ghost=False):
         if r.right() < self.HEADER or r.left() > W:
             return
-        path = QPainterPath()
-        path.addRoundedRect(r.adjusted(1, 0, -1, 0), 2, 2)
+        path = chamfer_path(r.adjusted(1, 0, -1, 0), 4)
         base = CLIP_COLORS.get(c.kind, CLIP_COLORS["video"])
         p.save()
         if ghost:

@@ -184,5 +184,5 @@ and run `ClipForge\ClipForge.exe`. Every push to `main` builds a new release aut
 | `updater.py` | Update check against GitHub releases and installer download |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |
 | `installer.iss` | Inno Setup script for the installer |
-| `assets/` | Icons ([Lucide](https://lucide.dev), ISC licence) and the [IBM Plex](https://github.com/IBM/plex) Sans, Sans Condensed and Mono fonts (SIL OFL); the build adds the [MODNet](https://github.com/ZHKKKe/MODNet) portrait-matting model (Apache 2.0) |
+| `assets/` | ClipForge's own icon set and logo (`assets/icons/forge`, `assets/clipforge.svg`), with [Lucide](https://lucide.dev) icons (ISC licence) as the fallback, and the [IBM Plex](https://github.com/IBM/plex) Sans, Sans Condensed and Mono fonts (SIL OFL); the build adds the [MODNet](https://github.com/ZHKKKe/MODNet) portrait-matting model (Apache 2.0) |
 | `cutout.py` | Background removal (MODNet via onnxruntime), mask tracking, finding the person for auto reframe |
