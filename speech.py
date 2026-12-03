@@ -30,6 +30,9 @@ FILLERS = {"um", "umm", "uh", "uhh", "uhm", "erm", "er", "ah", "hmm", "hm", "mm"
 CAPTION_STYLES = {
     "Classic (white, outlined)": ("#ffffff", 0.055, 0.86, 3, False, "none", 0, False),
     "Bold yellow": ("#ffd84a", 0.065, 0.80, 5, False, "pop", 0, False),
+    "Mint punch": ("#aaffcf", 0.075, 0.76, 5, False, "pop", 1, True),
+    "Editorial minimal": ("#ffffff", 0.045, 0.88, 2, False, "fade", 0, False),
+    "Orange emphasis": ("#ff9c45", 0.07, 0.78, 5, False, "pop", 1, True),
     "Boxed": ("#ffffff", 0.05, 0.86, 0, True, "fade", 0, False),
     "Word by word (TikTok)": ("#ffffff", 0.085, 0.70, 6, False, "pop", 2, True),
 }

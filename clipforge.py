@@ -3777,6 +3777,7 @@ class MainWindow(QMainWindow):
                 continue
             pm = self._still_cache.get(key)
             if pm is not None:
+                self._still_cache[key] = self._still_cache.pop(key)     # most recently used goes last
                 deck.set_still(pm, key)
                 continue
             self._request_still(deck, c, src_t, key)
@@ -3795,6 +3796,7 @@ class MainWindow(QMainWindow):
 
         def done(code, _st):
             self._still_pending.pop(key, None)
+            shutil.rmtree(wd, ignore_errors=True)        # its temporary working folder
             if code != 0 or not os.path.isfile(out):
                 try:
                     log("graded still failed: " + bytes(proc.readAllStandardError()).decode("utf-8", "replace")[-600:])

@@ -243,8 +243,14 @@ class Deck:
         alpha, size, dy = 1.0, float(c.text_size) * E.kf_value(c, "scale", local, 1.0), 0.0
         text = c.text if c.text.strip() else " "
         anim = c.text_anim
-        if anim in ("fade", "slide", "pop", "type") and A > 0:
+        dx = 0.0
+        if (anim in ("fade", "slide", "pop", "type") or anim in E.MOTION_PRESETS) and A > 0:
             alpha = local / A if local < A else ((dur - local) / A if local > dur - A else 1.0)
+        if anim in E.MOTION_PRESETS and A > 0:
+            mdx, mdy, msc, curve = E.MOTION_PRESETS[anim]
+            r = 1 - E.motion_progress(curve, min(1.0, max(0.0, local / A)))
+            dx, dy = W * mdx * r, H * mdy * r
+            size = max(4.0, size * (1 + msc * r))
         if anim == "slide" and A > 0:
             dy = H * 0.06 * max(0.0, 1 - local / A)
         if anim == "pop" and A > 0:
@@ -260,7 +266,7 @@ class Deck:
         lh = fm.height()
         maxw = max(fm.horizontalAdvance(ln) for ln in lines)
         total = lh * len(lines)
-        cx, cy = W * E.kf_value(c, "x", local, c.pip_x), H * E.kf_value(c, "y", local, c.pip_y) + dy
+        cx, cy = W * E.kf_value(c, "x", local, c.pip_x) + dx, H * E.kf_value(c, "y", local, c.pip_y) + dy
         path = QPainterPath()
         for i, ln in enumerate(lines):
             path.addText(cx - maxw / 2, cy - total / 2 + i * lh + fm.ascent(), font, ln)

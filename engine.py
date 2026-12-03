@@ -78,12 +78,97 @@ TEXT_FONTS = {
 }
 TEXT_ANIMS = {"None": "none", "Fade": "fade", "Slide up": "slide", "Pop": "pop", "Typewriter": "type"}
 
+# entrances that move / scale the text in: key -> (dx, dy as a share of the frame, scale change, curve).
+# The same numbers drive the preview and the export.
+MOTION_PRESETS = {
+    "move_left_smooth": (-.18, 0, 0, "smooth"), "move_right_smooth": (.18, 0, 0, "smooth"),
+    "move_top_smooth": (0, -.18, 0, "smooth"), "move_bottom_fast": (0, .18, 0, "fast"),
+    "move_top_bounce": (0, -.18, 0, "bounce"), "move_bottom_bounce": (0, .18, 0, "bounce"),
+    "scale_grow_smooth": (0, 0, -.75, "smooth"), "scale_grow_bounce": (0, 0, -.75, "bounce"),
+    "scale_shrink_smooth": (0, 0, .65, "smooth"), "zoom_move_center": (0, 0, -.55, "smooth"),
+}
+TEXT_ANIMS.update({
+    "Slide in from left": "move_left_smooth", "Slide in from right": "move_right_smooth",
+    "Slide down from top": "move_top_smooth", "Rise from bottom": "move_bottom_fast",
+    "Drop in (bounce)": "move_top_bounce", "Rise in (bounce)": "move_bottom_bounce",
+    "Grow": "scale_grow_smooth", "Grow (bounce)": "scale_grow_bounce",
+    "Shrink in": "scale_shrink_smooth", "Zoom in": "zoom_move_center",
+})
+
+
+def motion_progress(curve: str, p: float) -> float:
+    import math
+    if curve == "fast":
+        return 1 - (1 - p) ** 3
+    if curve == "soft":
+        return p * p
+    if curve == "bounce":
+        return 1 - (1 - p) * math.cos(p * 9.42477796077)
+    return p * p * (3 - 2 * p)
+
+
+def _motion_expr(curve: str, p: str) -> str:
+    return {"fast": f"1-pow(1-({p}),3)", "soft": f"pow({p},2)",
+            "bounce": f"1-(1-({p}))*cos(({p})*9.42477796077)"}.get(curve, f"pow({p},2)*(3-2*({p}))")
+
+
+BUNDLED_TEXT_FONTS = {      # shipped with the app (assets/fonts), so titles look the same everywhere
+    "IBM Plex Sans": ("IBMPlexSans-Regular.ttf", "IBMPlexSans-Bold.ttf"),
+    "IBM Plex Sans Condensed": ("IBMPlexSansCondensed-Medium.ttf", "IBMPlexSansCondensed-SemiBold.ttf"),
+    "IBM Plex Mono": ("IBMPlexMono-Regular.ttf", "IBMPlexMono-Medium.ttf"),
+}
+
+
+def discover_windows_fonts():
+    """Offer the fonts installed on this PC (TrueType / OpenType) in the text font list."""
+    if sys.platform != "win32":
+        return
+    try:
+        import winreg
+    except ImportError:
+        return
+    found = {}
+    for hive, directory in ((winreg.HKEY_LOCAL_MACHINE, os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")),
+                            (winreg.HKEY_CURRENT_USER, os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"))):
+        try:
+            with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts") as key:
+                for i in range(winreg.QueryInfoKey(key)[1]):
+                    label, file, _ = winreg.EnumValue(key, i)
+                    if not isinstance(file, str) or not file.lower().endswith((".ttf", ".otf")):
+                        continue
+                    path = file if os.path.isabs(file) else os.path.join(directory, file)
+                    if not os.path.isfile(path):
+                        continue
+                    family = re.sub(r"\s*\([^)]*\)$", "", label).strip()
+                    bold = family.endswith(" Bold")
+                    if bold:
+                        family = family[:-5]
+                    if family.endswith((" Italic", " Oblique")) or " Bold " in family:
+                        continue
+                    found.setdefault(family, {})[bold] = path
+        except OSError:
+            pass
+    for family, variants in sorted(found.items()):
+        if False in variants and family not in TEXT_FONTS:
+            TEXT_FONTS[family] = (variants[False], variants.get(True, variants[False]))
+
+
+TEXT_FONTS.update(BUNDLED_TEXT_FONTS)
+discover_windows_fonts()
+
 
 def find_font_file(family: str = "Arial", bold: bool = True) -> str | None:
+    if family in BUNDLED_TEXT_FONTS:
+        root = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        p = os.path.join(root, "assets", "fonts", BUNDLED_TEXT_FONTS[family][int(bold)])
+        if os.path.isfile(p):
+            return p
     files = TEXT_FONTS.get(family)
     if files:
         windir = os.environ.get("WINDIR", r"C:\Windows")
-        p = os.path.join(windir, "Fonts", files[1 if bold else 0])
+        p = files[1 if bold else 0]
+        if not os.path.isabs(p):
+            p = os.path.join(windir, "Fonts", p)
         if os.path.isfile(p):
             return p
     if not bold:
@@ -106,16 +191,28 @@ FILTERS = {
     "B&W film": "hue=s=0,curves=preset=strong_contrast",
     "Noir": "hue=s=0,eq=contrast=1.45:brightness=-0.05",
     "Sepia": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
+    "Muted editorial": "eq=saturation=0.65:contrast=1.08",
+    "Cold steel": "colorbalance=rs=-0.08:bs=0.12,eq=saturation=0.7",
+    "Golden hour": "colorbalance=rs=0.12:gs=0.04:bs=-0.12,eq=saturation=1.15",
+    "High contrast": "eq=contrast=1.3:saturation=1.05",
+    "Pastel": "eq=contrast=0.85:saturation=0.75:brightness=0.04",
     "Dreamy": "eq=brightness=0.04:saturation=1.2,curves=all='0/0.06 1/1'",
 }
 DUCK_LEVELS = {"Light": 0.55, "Medium": 0.3, "Strong": 0.12}
 KF_PROPS = ("scale", "x", "y", "opacity", "volume", "mask_x", "mask_y", "rx", "ry")
 
 
-EASES = {"linear": "Linear", "smooth": "Ease in && out", "in": "Ease in (speed up)", "out": "Ease out (slow down)"}
+EASES = {"linear": "Linear", "smooth": "Ease in && out", "in": "Ease in (speed up)", "out": "Ease out (slow down)",
+         "cubic_in": "Strong ease in", "cubic_out": "Strong ease out", "smoother": "Extra smooth in && out"}
 
 
 def _ease(u: float, kind: str) -> float:
+    if kind == "cubic_in":
+        return u ** 3
+    if kind == "cubic_out":
+        return 1 - (1 - u) ** 3
+    if kind == "smoother":
+        return u ** 3 * (10 - 15 * u + 6 * u * u)
     if kind == "smooth":
         return u * u * (3 - 2 * u)
     if kind == "in":
@@ -126,6 +223,12 @@ def _ease(u: float, kind: str) -> float:
 
 
 def _ease_expr(U: str, kind: str) -> str:
+    if kind == "cubic_in":
+        return f"pow(({U}),3)"
+    if kind == "cubic_out":
+        return f"1-pow(1-({U}),3)"
+    if kind == "smoother":
+        return f"pow(({U}),3)*(10-15*({U})+6*pow(({U}),2))"
     if kind == "smooth":
         return f"({U})*({U})*(3-2*({U}))"
     if kind == "in":
@@ -1314,8 +1417,16 @@ class Project:
         return p
 
     def save(self, path: str):
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(self.to_dict(), f, indent=2)
+        # write a temporary file next to it, then swap: a crash or full disk never leaves a half-written project
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.to_dict(), f, indent=2)
+                f.flush(); os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
     @classmethod
     def load(cls, path: str) -> "Project":
@@ -1390,12 +1501,18 @@ def _text_expr(c: Clip, dur: float):
     if has_kf(c, "scale"):
         size = f"{int(c.text_size)}*({kf_expr(c, 'scale', 1.0)})"
     anim = c.text_anim
-    if anim in ("fade", "slide", "pop", "type") and A > 0:
+    if (anim in ("fade", "slide", "pop") or anim in MOTION_PRESETS) and A > 0:
         alpha = f"if(lt(t,{A:.3f}),t/{A:.3f},if(gt(t,{dur - A:.3f}),max(0,({dur:.3f}-t)/{A:.3f}),1))"
     if anim == "slide" and A > 0:
         y += f"+h*0.06*max(0,1-t/{A:.3f})"
     if anim == "pop" and A > 0:
         size = f"({size})*(0.6+0.4*min(1,t/{A:.3f}))"
+    if anim in MOTION_PRESETS and A > 0:
+        mdx, mdy, msc, curve = MOTION_PRESETS[anim]
+        r = f"(1-({_motion_expr(curve, f'min(1,max(0,t/{A:.6f}))')}))"
+        x += f"+w*({mdx})*{r}"
+        y += f"+h*({mdy})*{r}"
+        size = f"max(4,({size})*(1+({msc})*{r}))"
     if has_kf(c, "opacity"):
         alpha = f"({alpha})*min(1,max(0,{kf_expr(c, 'opacity', c.opacity)}))"
     return alpha, x, y, size
@@ -1417,14 +1534,19 @@ def _text_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: s
             # typewriter: one drawtext per prefix, each shown for its slice of the intro
             A = min(1.2, dur / 2)
             n = len(text)
-            for i in range(1, n + 1):
-                txt = f"text{k}_{i}.txt"
+            # at most one step per frame (a long title no longer means hundreds of filters), and the
+            # time windows don't overlap, so two prefixes are never drawn at once
+            steps = min(n, max(1, int(A * FPS) + 1))
+            op = f"min(1,max(0,{kf_expr(c, 'opacity', c.opacity)}))" if has_kf(c, "opacity") else "1"
+            _a, tx, ty, tsz = _text_expr(c, dur)
+            for j in range(steps):
+                i = 1 + round(j * (n - 1) / (steps - 1)) if steps > 1 else n
+                txt = f"text{k}_{j}.txt"
                 with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:
                     fh.write(text[:i])
-                t0, t1 = A * (i - 1) / n, (A * i / n if i < n else dur + 1)
-                _a, tx, ty, tsz = _text_expr(c, dur)
-                v.append(_drawtext(c, fname, txt, tx, ty, tsz, "1")
-                         + f":enable='between(t,{t0:.3f},{t1:.3f})'")
+                t0, t1 = A * j / steps, (A * (j + 1) / steps if j < steps - 1 else dur + 1)
+                v.append(_drawtext(c, fname, txt, tx, ty, tsz, op)
+                         + f":enable='gte(t,{t0:.6f})*lt(t,{t1:.6f})'")
         else:
             txt = f"text{k}.txt"
             with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:

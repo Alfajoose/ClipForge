@@ -35,7 +35,8 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   Motion (position, size, zoom & pan, keyframes) and Text / Caption — only the tabs that apply to the clip are shown
 - **Video shape** button under the preview: 16:9, 9:16, 1:1, 4:5… and black or blurred bars
 - **Text clips** on their own track (Ctrl+T or the T button): font, bold, outline, drop shadow, box,
-  position, and Fade / Slide up / Pop / Typewriter animations
+  position, and animations: Fade / Slide up / Pop / Typewriter plus slide-in, drop and rise (with bounce), grow,
+  shrink and zoom entrances. The font list shows each font in its own typeface and includes the fonts installed on your PC
 - **Blurred bars**: set *Bars → Blur* under the preview to fill empty space (e.g. landscape video in 9:16)
   with a blurred copy of the picture
 - **Right-click a clip** for: copy, cut, paste, duplicate, delete, detach audio, freeze frame,

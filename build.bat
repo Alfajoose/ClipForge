@@ -13,7 +13,8 @@ set PY=.venv\Scripts\python.exe
 
 if not exist assets\models\modnet.onnx (
   mkdir assets\models 2>nul
-  curl -L -o assets\models\modnet.onnx https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx
+  curl --fail --location --retry 2 -o assets\models\modnet.onnx.tmp https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx || (del /q assets\models\modnet.onnx.tmp 2>nul & exit /b 1)
+  move /y assets\models\modnet.onnx.tmp assets\models\modnet.onnx >nul || exit /b 1
 )
 %PY% -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-data tokenizers --icon assets\clipforge.ico --add-data "assets;assets" clipforge.py || (pause & exit /b 1)
 

@@ -422,6 +422,9 @@ class PropertiesPanel(QWidget):
         self.text = QPlainTextEdit(); self.text.setPlaceholderText("Type text to overlay…")
         self.text.setFixedHeight(56); f.addRow(self.text)
         self.tfont = QComboBox(); self.tfont.addItems(E.TEXT_FONTS.keys()); f.addRow("Font", self.tfont)
+        self.tfont.setMaxVisibleItems(18)
+        for i, family in enumerate(E.TEXT_FONTS):     # each font shown in its own typeface
+            self.tfont.setItemData(i, QFont(family, 11), Qt.FontRole)
         self.tbold = QCheckBox("Bold"); f.addRow("", self.tbold)
         self.toutline = QSpinBox(); self.toutline.setRange(0, 20); self.toutline.setSuffix(" px")
         self.toutline.setKeyboardTracking(False); f.addRow("Outline", self.toutline)

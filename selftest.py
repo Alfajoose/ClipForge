@@ -1022,6 +1022,25 @@ def run_selftest(app, win, app_module) -> None:
             check(cover and len(parts2) == len(segs2) >= 3 and abs(dj2 - dw2) < 0.05 and abs(dw2 - sp2.duration) < 0.1
                   and fd2 < 6, f"smooth playback: {len(segs2)} pieces join into the same video "
                                f"({dj2:.2f}s vs {dw2:.2f}s, frames off by {fd2:.1f})")
+            # --- text animations: every one exports; the typewriter stays a few filters per frame
+            bad_ = []
+            for key_ in E.TEXT_ANIMS.values():
+                pt_ = E.Project(); pt_.width, pt_.height, pt_.fps = 320, 180, 25
+                tx_ = E.Clip.text_clip("A longer typewriter title to count filters" if key_ == "type" else "Hello", 2.0)
+                tx_.text_anim = key_
+                pt_.tracks = [E.Track(kind="video", name="T", clips=[tx_])]
+                ar_, wd_ = E.build_export_command(pt_, os.path.join(work, f"anim_{key_}.mp4"), "MP4 (H.264)", "Fast")
+                if E.run_quiet(ar_, cwd=wd_, timeout=120).returncode != 0:
+                    bad_.append(key_)
+                if key_ == "type":
+                    n_draw = sum(a_.count("drawtext=") for a_ in ar_ if isinstance(a_, str))
+            check(not bad_ and n_draw <= 2 * 25 + 2,
+                  f"all {len(E.TEXT_ANIMS)} text animations export (typewriter uses {n_draw} text filters)"
+                  + (f" — failed: {bad_}" if bad_ else ""))
+            sp_ = os.path.join(work, "atomic.cfproj")
+            E.Project().save(sp_); E.Project().save(sp_)
+            check(os.path.isfile(sp_) and not [f_ for f_ in os.listdir(work) if f_.endswith(".tmp")],
+                  "projects save safely (written to a temporary file, then swapped in)")
             # --- transitions on an overlay track (clips blend where they overlap)
             import numpy as _npt
             for col_ in ("red", "blue"):
