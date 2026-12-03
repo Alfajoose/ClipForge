@@ -332,9 +332,7 @@ class PropertiesPanel(QWidget):
         self.lut_lbl = QLabel(""); self.lut_lbl.setStyleSheet("color:#99968f;"); self.lut_lbl.setWordWrap(True)
         f.addRow("", self.lut_lbl)
         lay.addWidget(g)
-        self._look_thumbs = {}          # (path, src_t, filter) -> QIcon
-        self._look_queue = []
-        self._look_proc = None
+        self._look_previews = LookPreviews(84, 48, 168)
 
         g = Section("Green screen"); f = g.form
         self.key_box = g
@@ -957,55 +955,19 @@ class PropertiesPanel(QWidget):
             self._set_key_color(c.name())
 
     def _look_thumbs_for(self, clip):
-        """Small previews of every look, rendered by ffmpeg in the background."""
+        """Small previews of every look on the frame under the playhead, made in the background."""
         if clip is None or self.where not in ("main", "overlay") or clip.kind not in ("video", "image"):
             return
-        src_t = 0.0 if clip.kind == "image" else clip.src_at(min(1.0, clip.duration / 2))
-        self._look_queue = []
-        for i in range(self.looks.count()):
-            name = self.looks.item(i).data(Qt.UserRole)
-            key = (clip.path, round(src_t, 1), clip.rotation, clip.flip_h, name)
-            if key in self._look_thumbs:
-                self.looks.item(i).setIcon(self._look_thumbs[key])
-            else:
-                self.looks.item(i).setIcon(QIcon())
-                self._look_queue.append((i, key, src_t))
-        self._next_look_thumb()
+        items = {self.looks.item(i).data(Qt.UserRole): self.looks.item(i) for i in range(self.looks.count())}
 
-    def _next_look_thumb(self):
-        if self._look_proc is not None or not self._look_queue:
-            return
-        i, key, src_t = self._look_queue.pop(0)
-        path, _st, rot, flip, name = key
-        tmp = E.Clip(path=path, kind="image" if path.lower().endswith(tuple(E.IMAGE_EXT)) else "video",
-                     rotation=rot, flip_h=flip, filter=name)
-        out = os.path.join(tempfile.gettempdir(), f"clipforge_look_{os.getpid()}_{i}.png")
-        try:
-            args, wd = E.still_command(tmp, src_t, out, max_w=168)
-        except Exception:
-            return
-        proc = QProcess(self); proc.setWorkingDirectory(wd)
-        self._look_proc = proc
-
-        def done(code, _s):
-            self._look_proc = None
-            try:
-                proc.deleteLater()
-            except RuntimeError:       # app is closing
-                return
-            if code == 0 and os.path.isfile(out):
-                pm = QPixmap(out)
-                try: os.remove(out)
-                except OSError: pass
-                if not pm.isNull():
-                    icon = QIcon(pm.scaled(84, 48, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-                                 .copy(0, 0, 84, 48))
-                    self._look_thumbs[key] = icon
-                    if i < self.looks.count():
-                        self.looks.item(i).setIcon(icon)
-            self._next_look_thumb()
-        proc.finished.connect(done)
-        proc.start(args[0], args[1:])
+        def show(name, icon):
+            it = items.get(name)
+            if it is not None:
+                try:
+                    it.setIcon(icon if icon is not None else QIcon())
+                except RuntimeError:
+                    pass
+        self._look_previews.request(clip, LookPreviews.frame_time(clip, self.local_t), list(items), show)
 
     def _commit(self, *_):
         if self._loading or not self.clip:

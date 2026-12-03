@@ -741,6 +741,103 @@ def subprocess_run(args, cwd=None, timeout=60) -> int:
         return -1
 
 
+class LookPreviews:
+    """Small previews of every look on ONE frame of a clip, made in the background.
+
+    The frame is grabbed once and each look is applied to that same picture, so every
+    thumbnail shows the same moment. A newer request makes older work stop and be ignored,
+    and each batch works in its own temporary folder, so pictures never mix."""
+
+    def __init__(self, w: int, h: int, max_w: int):
+        self.w, self.h, self.max_w = w, h, max_w
+        self.cache: dict = {}
+        self.key = None
+        self.gen = 0
+
+    @staticmethod
+    def frame_time(c, local: float | None) -> float:
+        """Where in the source to take the picture: under the playhead, else 1 s in."""
+        if c.kind == "image":
+            return 0.0
+        if local is not None and 0.0 <= local < c.duration:
+            return c.src_at(local)
+        return c.src_at(min(1.0, c.duration / 2))
+
+    def request(self, c, src_t: float, names: list, show) -> None:
+        """show(name, QIcon | None) is called on the GUI thread for each look."""
+        key = (c.path, c.kind, round(src_t, 2), c.rotation, c.flip_h)
+        if key == self.key:
+            return
+        self.key = key
+        self.gen += 1
+        gen = self.gen
+        todo = []
+        for n in names:
+            ic = self.cache.get(key + (n,))
+            show(n, ic)
+            if ic is None:
+                todo.append(n)
+        if not todo:
+            return
+        import queue
+        import threading
+        from PySide6.QtGui import QImage
+        results: queue.Queue = queue.Queue()
+
+        def run(args_wd) -> bool:
+            args, wd = args_wd
+            try:
+                return subprocess_run(args, wd) == 0
+            finally:
+                shutil.rmtree(wd, ignore_errors=True)
+
+        def work():
+            wd = tempfile.mkdtemp(prefix="clipforge_looks_")
+            try:
+                base = os.path.join(wd, "frame.png")
+                src = E.Clip(path=c.path, kind=c.kind, rotation=c.rotation, flip_h=c.flip_h)
+                if not run(E.still_command(src, src_t, base, max_w=self.max_w)) or not os.path.isfile(base):
+                    return
+                for i, n in enumerate(todo):
+                    if self.gen != gen:
+                        return
+                    out = os.path.join(wd, f"look{i}.png")
+                    tmp = E.Clip(path=base, kind="image", filter=n)
+                    if run(E.still_command(tmp, 0.0, out, max_w=self.max_w)) and os.path.isfile(out):
+                        img = QImage(out)
+                        if not img.isNull():
+                            results.put((n, img))
+            except Exception as ex:
+                log(f"look previews: {ex}")
+            finally:
+                shutil.rmtree(wd, ignore_errors=True)
+                results.put(None)
+
+        threading.Thread(target=work, daemon=True).start()
+
+        def poll():
+            if self.gen != gen:
+                return                      # a newer request took over
+            while True:
+                try:
+                    item = results.get_nowait()
+                except queue.Empty:
+                    QTimer.singleShot(120, poll)
+                    return
+                if item is None:
+                    return
+                n, img = item
+                pm = QPixmap.fromImage(img).scaled(self.w, self.h, Qt.KeepAspectRatioByExpanding,
+                                                   Qt.SmoothTransformation)
+                pm = pm.copy((pm.width() - self.w) // 2, (pm.height() - self.h) // 2, self.w, self.h)
+                icon = QIcon(pm)
+                if len(self.cache) > 400:
+                    self.cache.pop(next(iter(self.cache)))
+                self.cache[key + (n,)] = icon
+                show(n, icon)
+        QTimer.singleShot(120, poll)
+
+
 def text_preset_icon(name: str, w: int = 112, h: int = 64) -> QIcon:
     """A small card showing what a title style looks like."""
     st = TEXT_PRESETS[name]

@@ -113,6 +113,30 @@ def run_selftest(app, win, app_module) -> None:
         deck = win.preview.decks[0]
         ft = frame_time(deck)
         check(abs(ft - 0.5) < 0.25, f"paused scrub to 0.5s shows frame at {ft:.2f}s")
+        win.timeline.selected = 0; win._selection_changed(0)
+        win.show_side("Filters")
+        QTimer.singleShot(4000, looks_a)
+
+    def looks_a():
+        # the look previews show the frame under the playhead, all from that same frame
+        lst = win.filter_list
+        icons = {lst.item(i).data(Qt.UserRole): lst.item(i).icon() for i in range(lst.count())}
+        check(all(not ic.isNull() for ic in icons.values()),
+              f"every look has a preview ({sum(not ic.isNull() for ic in icons.values())}/{len(icons)})")
+        out = os.path.join(work, "look_ref.png")
+        c0 = win.project.clips[0]
+        args, wd = E.still_command(E.Clip(path=c0.path, kind="video"), c0.src_at(0.5), out, max_w=384)
+        subprocess_run(args, wd)
+        ref = QPixmap(out).scaled(192, 112, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        ref = ref.copy((ref.width() - 192) // 2, (ref.height() - 112) // 2, 192, 112).toImage()
+        got = icons.get("None", QIcon()).pixmap(QSize(192, 112)).toImage()
+        diff = 255
+        if not got.isNull() and not ref.isNull() and got.size() == ref.size():
+            pts = [(x, y) for x in range(8, 192, 23) for y in range(6, 112, 17)]
+            diff = sum(abs(got.pixelColor(x, y).red() - ref.pixelColor(x, y).red()) +
+                       abs(got.pixelColor(x, y).green() - ref.pixelColor(x, y).green()) for x, y in pts) / len(pts) / 2
+        check(diff < 12, f"look previews show the frame at the playhead (mean difference {diff:.1f})")
+        win.show_side("Media")
         win.seek(3.0)
         QTimer.singleShot(900, scrub_b)
 

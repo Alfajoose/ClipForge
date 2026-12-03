@@ -40,7 +40,7 @@ class MainWindow(QMainWindow):
         self._clock_ref = None
         self.tick = QTimer(self, interval=30, timeout=self._on_tick)
         self.gpu_encoders: list = []
-        self.still_timer = QTimer(self, singleShot=True, interval=250, timeout=self.update_still)
+        self.still_timer = QTimer(self, singleShot=True, interval=250, timeout=self._paused_refresh)
         self._still_cache: dict = {}
         self._still_pending: dict = {}
         self._luts: dict = {}          # grade_key -> numpy LUT (or None while it is being made)
@@ -697,7 +697,7 @@ class MainWindow(QMainWindow):
             self.filter_list.addItem(it)
         self.filter_list.itemClicked.connect(lambda it: self.apply_look(it.data(Qt.UserRole)))
         fl.addWidget(self.filter_list, 1)
-        self._filter_src = None
+        self._filter_previews = LookPreviews(192, 112, 384)
 
         pages = [("Media", "media", media_page), ("Audio", "music", audio), ("Text", "title", text),
                  ("Stickers", "sticker", stick), ("Captions", "cc", caps), ("Transitions", "transition", transitions_page),
@@ -856,54 +856,27 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Look “{name}” applied" if name != "None" else "Look removed", 2500)
 
     def _filter_thumbs(self):
-        """Preview every look on a frame of the selected (or current) clip, in the background."""
+        """Preview every look on the frame under the playhead (or 1 s into the selected clip)."""
         c = self._look_target()
         if c is None:
             return
-        src_t = 0.0 if c.kind == "image" else c.src_at(min(1.0, c.duration / 2))
-        key = (c.path, round(src_t, 1), c.rotation, c.flip_h)
-        if key == self._filter_src:
-            return
-        self._filter_src = key
-        import threading
-        names = [self.filter_list.item(i).data(Qt.UserRole) for i in range(self.filter_list.count())]
-        results = {}
+        ref = self.timeline.sel
+        if ref is not None and self.timeline.clip_of(ref) is c:
+            local = self.t - self.clip_start(ref)
+        else:
+            idx, st = self.project.clip_at(self.t)
+            local = self.t - st if idx >= 0 and self.project.clips[idx] is c else None
+        items = {self.filter_list.item(i).data(Qt.UserRole): self.filter_list.item(i)
+                 for i in range(self.filter_list.count())}
 
-        def work():
-            for name in names:
-                if self._filter_src != key:
-                    return
-                tmp = E.Clip(path=c.path, kind=c.kind, rotation=c.rotation, flip_h=c.flip_h, filter=name)
-                out = os.path.join(tempfile.gettempdir(), f"clipforge_side_{os.getpid()}_{abs(hash(name))}.png")
+        def show(name, icon):
+            it = items.get(name)
+            if it is not None:
                 try:
-                    args, wd = E.still_command(tmp, src_t, out, max_w=192)
-                    r = subprocess_run(args, wd)
-                    if r == 0 and os.path.isfile(out):
-                        results[name] = out
-                except Exception as ex:
-                    log(f"filter thumb {name}: {ex}")
-        th = threading.Thread(target=work, daemon=True); th.start()
-        shown = set()
-
-        def poll():
-            for name, out in list(results.items()):
-                if name in shown:
-                    continue
-                shown.add(name)
-                pm = QPixmap(out)
-                try:
-                    os.remove(out)
-                except OSError:
+                    it.setIcon(icon if icon is not None else QIcon())
+                except RuntimeError:          # list rebuilt meanwhile
                     pass
-                if pm.isNull():
-                    continue
-                pm = pm.scaled(192, 112, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation).copy(0, 0, 192, 112)
-                for i in range(self.filter_list.count()):
-                    if self.filter_list.item(i).data(Qt.UserRole) == name:
-                        self.filter_list.item(i).setIcon(QIcon(pm))
-            if th.is_alive() or len(shown) < len(results):
-                QTimer.singleShot(150, poll)
-        QTimer.singleShot(150, poll)
+        self._filter_previews.request(c, LookPreviews.frame_time(c, local), list(items), show)
 
     # ---- files dropped anywhere else on the window (preview, panels, toolbar) go on the timeline
     def dragEnterEvent(self, e):
@@ -3763,6 +3736,16 @@ class MainWindow(QMainWindow):
                 deck.set_live_grade(lut)
         else:
             deck.set_live_grade(None)
+
+    def _paused_refresh(self):
+        """Playhead came to rest: exact graded frame, and look previews of this frame."""
+        self.update_still()
+        if self.playing:
+            return
+        if self.side_stack.isVisible() and self.side_btns["Filters"][0].isChecked():
+            self._filter_thumbs()
+        if self.props.clip is not None:
+            self.props._look_thumbs_for(self.props.clip)
 
     # ---- graded still while paused (looks, LUTs, colour, green screen)
     def update_still(self):
