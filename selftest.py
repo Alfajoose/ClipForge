@@ -575,6 +575,40 @@ def run_selftest(app, win, app_module) -> None:
         win.run_export(proj, out, "MP4 (H.264)", "Small file", fake, on_finished=guarded_cb(done))
 
     def sectioned_test():
+        # --- hovering a video card in the media bin skims through it
+        bin_ = win.bin
+        it_ = bin_.paths.get(os.path.abspath(vid)) or bin_.paths.get(vid)
+        if it_ is not None:
+            th_ = bin_.thumb_rect(QRectF(bin_.visualItemRect(it_)).adjusted(4, 4, -4, -4))
+            bin_._update_skim(QPoint(int(th_.left() + th_.width() * 0.75), int(th_.center().y())))
+            sk_ = bin_.skim_time(it_.data(Qt.UserRole))
+            dur_ = bin_.infos[it_.data(Qt.UserRole)].duration
+            check(sk_ is not None and abs(sk_ - 0.75 * dur_) < 0.1 * dur_,
+                  f"hovering a video card skims it ({sk_} of {dur_:.1f}s)")
+            bin_._update_skim(QPoint(-1, -1))
+            check(bin_._skim is None, "moving off the card stops skimming")
+        else:
+            check(False, "video card in the media bin for skimming")
+        # --- timeline hover preview: on a graded clip the exact still follows the mouse, not the playhead
+        vi_ = next((i_ for i_, c_ in enumerate(win.project.clips) if c_.kind == "video" and c_.duration > 1), None)
+        if vi_ is not None:
+            c0_ = win.project.clips[vi_]
+            old_sat_ = c0_.saturation
+            c0_.saturation = 0.3
+            win.timeline.hover_preview = True
+            win.seek(0.0)
+            ht_ = win.project.start_of(vi_) + c0_.duration * 0.6
+            win._on_hover(ht_)
+            win.update_still()
+            want_ = round(c0_.src_at(ht_ - win.project.start_of(vi_)), 2)
+            keys_ = list(win._still_pending) + list(win._still_cache) + [d.still_key for d in win.preview.decks if d.still_key]
+            check(any(k_[1] == want_ for k_ in keys_ if k_), f"hover preview shows the hovered frame on a graded clip "
+                  f"(wanted {want_}, have {[k_[1] for k_ in keys_ if k_]})")
+            win._on_hover(-1)
+            check(getattr(win, "_hover_t", None) is None, "leaving the timeline goes back to the playhead")
+            c0_.saturation = old_sat_
+            win.timeline.hover_preview = False
+            win.render(win.t, False, exact=True)
         # --- undo never leaves the multi-selection pointing at clips that are gone
         win.snapshot()
         win.project.clips.append(win.project.clips[-1].copy()); win._refresh_all()
@@ -602,6 +636,17 @@ def run_selftest(app, win, app_module) -> None:
         rv_ = copy.deepcopy(fp_); rv_.clips[0].fade_in = rv_.clips[0].fade_out = 0.0; rv_.clips[0].reverb = 0.5
         check(len(E.preview_segments(rv_, 10.0)) > 1 and len(E.preview_segments(rv_, 10.0, strict=True)) == 1,
               "export never cuts through echo / reverb tails")
+        # a photo shorter than one frame (and a tiny gap) still exports, instead of waiting forever
+        tp_ = E.Project(width=320, height=180, fps=30)
+        tp_.clips.append(E.Clip(path=vid, kind="video", src_duration=4.0, out_point=1.0))
+        tp_.clips.append(E.Clip(path=img, kind="image", src_duration=5.0, out_point=0.004))
+        tc_ = E.Clip(path=vid, kind="video", src_duration=4.0, in_point=2.0, out_point=3.0); tc_.gap_before = 0.01
+        tp_.clips.append(tc_)
+        ta_, twd_ = E.build_export_command(tp_, os.path.join(work, "tiny.mp4"), "MP4 (H.264)", "Fast")
+        tr_ = E.run_quiet(ta_, cwd=twd_, timeout=60)
+        ti_ = E.probe(os.path.join(work, "tiny.mp4")) if tr_.returncode == 0 else None
+        check(ti_ is not None and abs(ti_.duration - tp_.duration) < 0.05,
+              f"a photo shorter than a frame exports ({tr_.returncode}, {ti_.duration if ti_ else 0:.3f}s)")
         so = os.path.join(work, "sectioned.mp4")
         steps, scratch = E.export_steps(sp, so + ".probe.mp4", "MP4 (H.264)", "Fast")
         check(len(steps) >= 4, f"a long timeline exports in sections ({len(steps) - 1} parts)")

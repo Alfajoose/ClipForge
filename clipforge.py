@@ -2659,9 +2659,20 @@ class MainWindow(QMainWindow):
         if self.playing:
             return
         if t < 0 or not self.timeline.hover_preview:
+            if getattr(self, "_hover_t", None) is None:
+                return
+            self._hover_t = None
+            self._drop_stale_stills()
             self.render(self.t, False, exact=True)
         else:
-            self.render(min(t, self.project.duration), False)
+            self._hover_t = min(t, self.project.duration)
+            self._drop_stale_stills()           # show the hovered frame now; its graded still follows
+            self.render(self._hover_t, False)
+
+    def _drop_stale_stills(self):
+        for d in list(self.preview.decks) + list(self.preview.extra.values()):
+            if d.still_key is not None and not (d._clip is not None and d._clip.kind == "image"):
+                d.set_still(None)
 
     def _sync_zoom_slider(self):
         import math
@@ -3802,7 +3813,7 @@ class MainWindow(QMainWindow):
         """When paused on a clip with colour work, ask ffmpeg for the exact graded frame."""
         if self.playing:
             return
-        t = self.t
+        t = self.t if getattr(self, "_hover_t", None) is None else self._hover_t
         proj = self.project
         jobs = []
         for idx, st in proj.active_at(t) if proj.clips else []:
@@ -3875,6 +3886,9 @@ class MainWindow(QMainWindow):
         t = max(0.0, min(t, self.project.duration))
         self.t = t
         self._clock_ref = (time.monotonic(), t)
+        if getattr(self, "_hover_t", None) is not None:      # the playhead wins until the mouse moves again
+            self._hover_t = None
+            self._drop_stale_stills()
         self.render(t, self.playing, exact=not self.playing)
         self._update_time()
 

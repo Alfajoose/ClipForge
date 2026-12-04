@@ -128,6 +128,7 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Volume line**: select a clip and drag its yellow volume line; double-click to add points, right-click a point to remove it
 - **Loudness** on export: −14 LUFS for YouTube / TikTok / Instagram, −16 for podcasts, −23 for TV
 - **Export** to MP4, MOV, MKV (H.264), WebM (VP9), GIF, or MP3 audio, with a progress bar and cancel
+- **Skim media**: move the mouse across a video in the media bin to see what's in it, without adding it
 - **Long videos export in sections** (about 10 s each, never through a transition) that are joined without
   re-encoding the picture, and the sound is encoded once over the whole video. Memory stays around 1–1.5 GB
   however many clips and transitions there are (a 20-clip 1080p timeline used 7–9 GB in one pass)

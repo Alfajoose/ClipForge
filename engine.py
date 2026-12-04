@@ -1503,10 +1503,13 @@ def _fill_behind(color: str, tag: str) -> str:
 
 
 def _add_input(args: list, c: Clip, fps: int, W: int = 1920, H: int = 1080, hwdec: bool = False):
+    # at least two frames: a still shorter than one frame would give no picture at all, and the graph would
+    # wait for it forever (the chain trims it to its real length afterwards)
+    sdur = max(c.duration, 2.0 / max(1, fps))
     if c.kind == "text":
-        args += ["-f", "lavfi", "-t", f"{c.duration:.4f}", "-i", f"color=c=black@0.0:s={W}x{H}:r={fps},format=rgba"]
+        args += ["-f", "lavfi", "-t", f"{sdur:.4f}", "-i", f"color=c=black@0.0:s={W}x{H}:r={fps},format=rgba"]
     elif c.kind == "image":
-        args += ["-loop", "1", "-framerate", str(fps), "-t", f"{c.duration:.4f}", "-i", os.path.abspath(media_path(c))]
+        args += ["-loop", "1", "-framerate", str(fps), "-t", f"{sdur:.4f}", "-i", os.path.abspath(media_path(c))]
     else:
         if hwdec and c.kind == "video":       # decode on the graphics card too (falls back by itself)
             args += ["-hwaccel", "auto"]
@@ -1918,7 +1921,8 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
             for i in g:
                 gap = project.clips[i].gap_before
                 if gap > 1e-3:   # empty space on the main track (magnet off): black + silence
-                    filters.append(f"color=c=black:s={W}x{H}:r={FPS}:d={gap:.4f},format=yuv420p,setsar=1[gapv{i}]")
+                    filters.append(f"color=c=black:s={W}x{H}:r={FPS}:d={max(gap, 2.0 / FPS):.4f},format=yuv420p,"
+                                   f"setsar=1,trim=duration={gap:.4f}[gapv{i}]")
                     filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={gap:.4f},"
                                    f"aformat=sample_fmts=fltp:channel_layouts=stereo[gapa{i}]")
                     parts.append(f"[gapv{i}][gapa{i}]")
@@ -2245,7 +2249,7 @@ def _trim_copy(c, la: float, lb: float):
 
 def segment_project(project, a: float, b: float):
     """A project holding just timeline time a..b of `project`, starting at 0 (for rendering one piece)."""
-    eps = 1e-4
+    eps = 0.5 / max(1, int(project.fps))     # a sliver under half a frame belongs to the neighbouring piece
     sub = Project(width=project.width, height=project.height, fps=project.fps, music_path=project.music_path,
                   music_volume=project.music_volume, music_fade_out=project.music_fade_out,
                   bg_fill=project.bg_fill, duck=project.duck, duck_level=project.duck_level, loudness=0.0)

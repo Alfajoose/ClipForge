@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import (Qt, QTimer, QEvent, QEventLoop, QUrl, QRectF, QSizeF, QPointF, QObject, Signal,
+from PySide6.QtCore import (Qt, QTimer, QEvent, QEventLoop, QUrl, QRectF, QSizeF, QPointF, QPoint, QObject, Signal,
                             QRunnable, QThreadPool, QProcess, QMimeData, QSettings, QSize)
 from PySide6.QtGui import (QAction, QColor, QFont, QPainter, QPen, QPixmap, QIcon,
                            QKeySequence, QPalette, QPainterPath, QLinearGradient, QFontMetrics, QTransform)
@@ -507,7 +507,7 @@ class FilmstripCache(QObject):
             return self.frames[path]
         if path not in self.pending and duration > 0:
             self.pending.add(path)
-            count = int(min(60, max(6, duration / 2)))
+            count = int(min(60, max(24, duration / 2)))
             try:
                 stamp = str(os.path.getmtime(path))
             except OSError:
@@ -932,10 +932,7 @@ class _CardDelegate(QStyledItemDelegate):
         p.fillPath(card, QColor(46, 41, 36) if (sel or hov) else QColor(34, 31, 27))
         if sel:
             p.setPen(QPen(QColor(ACCENT), 1.5)); p.drawPath(card); p.setPen(Qt.NoPen)
-        if self.bin.list_mode:
-            th = QRectF(r.left() + 6, r.top() + 6, (r.height() - 12) * 16 / 9, r.height() - 12)
-        else:
-            th = QRectF(r.left() + 6, r.top() + 6, r.width() - 12, (r.width() - 12) * 9 / 16)
+        th = self.bin.thumb_rect(r)
         tpath = QPainterPath(); tpath.addRoundedRect(th, 3, 3)
         p.fillPath(tpath, QColor(17, 15, 13))
         p.setClipPath(tpath)
@@ -953,6 +950,11 @@ class _CardDelegate(QStyledItemDelegate):
                 p.drawLine(QPointF(x, th.center().y() - a), QPointF(x, th.center().y() + a))
         else:
             pm = THUMBS.pix.get(path)
+            skim_t = self.bin.skim_time(path)
+            if skim_t is not None:
+                fr = STRIPS.frames.get(path) if STRIPS is not None else None
+                if fr:            # the filmstrip frame nearest the mouse
+                    pm = min(fr, key=lambda tf: abs(tf[0] - skim_t))[1]
             if pm is not None and not pm.isNull():
                 sc = min(th.width() / pm.width(), th.height() / pm.height())
                 w, h = pm.width() * sc, pm.height() * sc
@@ -960,11 +962,16 @@ class _CardDelegate(QStyledItemDelegate):
             else:
                 p.setPen(QColor(96, 90, 81)); p.drawText(th, Qt.AlignCenter, "…")
         p.setClipping(False)
+        skim_t = self.bin.skim_time(path) if kind == "video" else None
+        if skim_t is not None and info and info.duration > 0:     # where in the clip the mouse is
+            x = th.left() + th.width() * min(1.0, skim_t / info.duration)
+            p.setPen(QPen(QColor(0, 0, 0, 150), 4)); p.drawLine(QPointF(x, th.top()), QPointF(x, th.bottom()))
+            p.setPen(QPen(QColor(ACCENT), 2)); p.drawLine(QPointF(x, th.top()), QPointF(x, th.bottom()))
         # badges
         if info and kind != "image":
             p.setFont(mono_font(11, QFont.Medium))
             fm = QFontMetrics(p.font())
-            txt = fmt_time(info.duration, False)
+            txt = fmt_time(skim_t if skim_t is not None else info.duration, False)
             bw = fm.horizontalAdvance(txt) + 10
             br = QRectF(th.right() - bw - 4, th.bottom() - 20, bw, 16)
             bp = QPainterPath(); bp.addRoundedRect(br, 2, 2)
@@ -1042,6 +1049,43 @@ class MediaBin(QListWidget):
         self._import_item = None
         self._zone_hover = False
         self._drag_over = False
+        self._skim = None                      # (path, seconds) of the video card under the mouse
+        if STRIPS is not None:
+            STRIPS.updated.connect(self._strip_ready)
+
+    def thumb_rect(self, r: QRectF) -> QRectF:
+        """The picture area of a card whose (inset) rectangle is r."""
+        if self.list_mode:
+            return QRectF(r.left() + 6, r.top() + 6, (r.height() - 12) * 16 / 9, r.height() - 12)
+        return QRectF(r.left() + 6, r.top() + 6, r.width() - 12, (r.width() - 12) * 9 / 16)
+
+    def skim_time(self, path):
+        return self._skim[1] if self._skim is not None and self._skim[0] == path else None
+
+    def _strip_ready(self, path):
+        if self._skim is not None and self._skim[0] == path:
+            self.viewport().update()
+
+    def _update_skim(self, pos):
+        """Hovering a video card skims through it: left edge = start, right edge = end."""
+        skim = None
+        it = self.itemAt(pos)
+        if it is not None:
+            path = it.data(Qt.UserRole)
+            info = self.infos.get(path)
+            if info is not None and info.kind == "video" and info.duration > 0:
+                th = self.thumb_rect(QRectF(self.visualItemRect(it)).adjusted(4, 4, -4, -4))
+                if th.contains(QPointF(pos)):
+                    frac = max(0.0, min(1.0, (pos.x() - th.left()) / max(1.0, th.width())))
+                    skim = (path, frac * info.duration)
+                    if STRIPS is not None:
+                        STRIPS.get(path, info.duration)       # starts making the frames if needed
+        if skim != self._skim:
+            old, self._skim = self._skim, skim
+            for k in {x[0] for x in (old, skim) if x is not None}:
+                item = self.paths.get(k)
+                if item is not None:
+                    self.viewport().update(self.visualItemRect(item))
 
     def _double(self, it):
         key = it.data(Qt.UserRole)
@@ -1096,10 +1140,13 @@ class MediaBin(QListWidget):
         super().mouseMoveEvent(e)
         if not self.paths and not self._zone_hover:
             self._zone_hover = True; self.viewport().update()
+        self._update_skim(e.position().toPoint() if e.buttons() == Qt.NoButton else QPoint(-1, -1))
 
     def leaveEvent(self, e):
         super().leaveEvent(e)
-        self._zone_hover = False; self.viewport().update()
+        self._zone_hover = False
+        self._skim = None
+        self.viewport().update()
 
     def card_size(self):
         from PySide6.QtCore import QSize
