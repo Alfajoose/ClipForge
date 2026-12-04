@@ -1259,6 +1259,8 @@ def run_selftest(app, win, app_module) -> None:
                 txt = " ".join(c.text for t in tr for c in t.clips).lower()
                 check(tr and len(tr[0].clips) >= 2 and ("channel" in txt or "video" in txt),
                       f"auto captions ({len(tr[0].clips) if tr else 0}: {txt[:80]!r})")
+                check(S.model_ready("base") and os.path.isfile(os.path.join(S._model_path("base"), "model.bin")),
+                      f"the speech model was downloaded ({S._model_path('base')})")
                 if tr and tr[0].clips:
                     c0 = tr[0].clips[0]
                     check(c0.start < 1.5 and c0.kind == "text", f"caption timing ({c0.start:.2f}s)")

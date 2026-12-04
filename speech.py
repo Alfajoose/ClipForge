@@ -49,10 +49,108 @@ def model_dir() -> str:
     return d
 
 
+MODEL_FILES = ("config.json", "tokenizer.json", "vocabulary.txt", "model.bin")
+MODEL_URL = "https://huggingface.co/Systran/faster-whisper-{name}/resolve/main/{file}"
+
+
+def local_model_dir(name: str) -> str:
+    return os.path.join(model_dir(), f"faster-whisper-{name}")
+
+
+def _model_path(name: str) -> str | None:
+    """Folder holding a complete downloaded model, or None."""
+    import glob
+    d = local_model_dir(name)
+    if all(os.path.isfile(os.path.join(d, f)) for f in MODEL_FILES) and \
+            os.path.getsize(os.path.join(d, "model.bin")) > 1_000_000:
+        return d
+    # downloaded by an older version (Hugging Face cache layout)
+    for snap in glob.glob(os.path.join(model_dir(), f"models--Systran--faster-whisper-{name}", "snapshots", "*")):
+        if os.path.isfile(os.path.join(snap, "model.bin")) and os.path.isfile(os.path.join(snap, "config.json")):
+            return snap
+    return None
+
+
 def model_ready(name: str) -> bool:
     """Is this model already downloaded?"""
-    import glob
-    return bool(glob.glob(os.path.join(model_dir(), f"models--Systran--faster-whisper-{name}", "snapshots", "*", "model.bin")))
+    return _model_path(name) is not None
+
+
+def download_model(name: str, progress=lambda f, msg: None, cancel=lambda: False) -> str:
+    """Download the Whisper model's files into the models folder, with progress, cancel, time-outs, retries and
+    resume. (The Hugging Face downloader inside the app could sit at 0 % forever on some PCs.)"""
+    import time
+    import urllib.error
+    import urllib.request
+    d = local_model_dir(name)
+    os.makedirs(d, exist_ok=True)
+    sizes = {}
+    for f in MODEL_FILES:                       # sizes first, so the bar shows the whole download
+        if cancel():
+            raise Cancelled()
+        try:
+            req = urllib.request.Request(MODEL_URL.format(name=name, file=f), method="HEAD",
+                                         headers={"User-Agent": "ClipForge"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                sizes[f] = int(r.headers.get("Content-Length") or 0)
+        except Exception:
+            sizes[f] = 0
+    total = max(1, sum(sizes.values()))
+    done = 0
+    for f in MODEL_FILES:
+        dest = os.path.join(d, f)
+        if os.path.isfile(dest) and (not sizes[f] or os.path.getsize(dest) == sizes[f]):
+            done += os.path.getsize(dest)
+            continue
+        tmp = dest + ".part"
+        last_err = None
+        for attempt in range(5):
+            if cancel():
+                raise Cancelled()
+            have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
+            headers = {"User-Agent": "ClipForge"}
+            if have:
+                headers["Range"] = f"bytes={have}-"
+            try:
+                req = urllib.request.Request(MODEL_URL.format(name=name, file=f), headers=headers)
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    if have and r.status != 206:         # server ignored the resume: start over
+                        have = 0
+                    with open(tmp, "ab" if have else "wb") as out:
+                        got = have
+                        while True:
+                            if cancel():
+                                raise Cancelled()
+                            chunk = r.read(1 << 17)
+                            if not chunk:
+                                break
+                            out.write(chunk); got += len(chunk)
+                            mb, tmb = (done + got) / 1e6, total / 1e6
+                            progress(min(0.99, (done + got) / total),
+                                     f"Downloading the speech model (only the first time)… {mb:.0f} / {tmb:.0f} MB")
+                if sizes[f] and os.path.getsize(tmp) != sizes[f]:
+                    raise IOError(f"{f}: got {os.path.getsize(tmp)} of {sizes[f]} bytes")
+                os.replace(tmp, dest)
+                last_err = None
+                break
+            except Cancelled:
+                raise
+            except Exception as e:                       # dropped connection, time-out…: try again
+                last_err = e
+                progress(min(0.99, done / total), f"Connection problem, trying again ({attempt + 2}/5)…")
+                time.sleep(min(8, 1 + attempt * 2))
+        if last_err is not None:
+            raise RuntimeError(
+                "Couldn't download the speech model. Auto captions need the internet once to download it "
+                f"(about {total / 1e6:.0f} MB from huggingface.co); after that they work offline.\n\n"
+                "Check your internet connection, or whether a firewall or antivirus blocks huggingface.co, "
+                f"then try again.\n\nDetails: {last_err}")
+        done += os.path.getsize(dest)
+    return d
+
+
+def ensure_model(name: str, progress=lambda f, msg: None, cancel=lambda: False) -> str:
+    return _model_path(name) or download_model(name, progress, cancel)
 
 
 def load_audio(path: str, start: float | None = None, dur: float | None = None):
@@ -100,9 +198,14 @@ def transcribe(samples, model: str = "base", language: str | None = None,
     Downloads the model the first time (needs internet once)."""
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    if not model_ready(model):
+        progress(0.0, "Downloading the speech model (only the first time)…")
+    path = ensure_model(model, lambda f, msg: progress(f * 0.9, msg), cancel)
+    if cancel():
+        raise Cancelled()
+    progress(0.95, "Loading the speech model…")
     from faster_whisper import WhisperModel
-    progress(0.0, "Loading the speech model (first time: downloading it)…")
-    m = WhisperModel(model, device="cpu", compute_type="int8", download_root=model_dir(),
+    m = WhisperModel(path, device="cpu", compute_type="int8", local_files_only=True,
                      cpu_threads=max(1, min(8, (os.cpu_count() or 4))))
     total = max(0.01, len(samples) / 16000.0)
     progress(0.02, "Listening…")
