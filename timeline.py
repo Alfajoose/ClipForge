@@ -53,6 +53,7 @@ class Timeline(QWidget):
         self._drag = None
         self._drop = None        # file drop target: (track, value)
         self._drop_cut = None
+        self._tr_drag = False    # a transition is being dragged over the timeline: show where it can go
         self._hover_cut = None
         self._snap_x = None
         self.tool = "select"       # "select" | "blade"
@@ -407,11 +408,14 @@ class Timeline(QWidget):
                 out.append(((ti, i), t0, d))
         return out
 
-    def cut_rects(self):
-        """[(key, rect)] for each join — the tag where transitions go (spans the transition when set)."""
+    def cut_rects(self, all_joins=False):
+        """[(key, rect)] for each join that has a transition (spans the transition). all_joins: also the
+        plain cuts — the places a transition can be dropped (only shown while one is being dragged)."""
         out = []
         rows = {}
         for key, t0, d in self._join_spans():
+            if d <= 0 and not all_joins:
+                continue
             r = rows.get(key[0]) or rows.setdefault(key[0], self.row_for(key[0]))
             if d > 0:
                 x0, x1 = self.x_of(t0), self.x_of(t0 + d)
@@ -428,7 +432,7 @@ class Timeline(QWidget):
         row = self.row_at(y) if y is not None else None
         ti = row["ti"] if row and row["kind"] == "video" else -1
         best, bd = None, 1e9
-        for key, r in self.cut_rects():
+        for key, r in self.cut_rects(all_joins=True):
             if key[0] != ti:
                 continue
             dd = abs(r.center().x() - x)
@@ -834,7 +838,8 @@ class Timeline(QWidget):
             p.setPen(QPen(QColor(255, 176, 32, 170), 1))
             p.drawLine(QPointF(zone.left(), zone.top()), QPointF(zone.left(), zone.bottom()))
             p.drawLine(QPointF(zone.right(), zone.top()), QPointF(zone.right(), zone.bottom()))
-        for key, r in self.cut_rects():
+        # plain cuts get no button: a transition is dragged onto them from the Transitions panel
+        for key, r in self.cut_rects(all_joins=self._tr_drag):
             c = self.join_clip(key)
             dlen = self.join_length(key)
             has = dlen > 0
@@ -934,7 +939,7 @@ class Timeline(QWidget):
             p.setPen(QPen(QColor("#7fe3ff"), 1.5, Qt.DashLine))
             p.drawLine(QPointF(self._snap_x, self.RULER_H), QPointF(self._snap_x, HB))
         if self._drop_cut is not None:
-            for i, r in self.cut_rects():
+            for i, r in self.cut_rects(all_joins=True):
                 if i == self._drop_cut:
                     p.setPen(QPen(QColor("#ffd84f"), 3)); p.setBrush(Qt.NoBrush)
                     p.drawRoundedRect(r.adjusted(-3, -3, 2, 2), 7, 7)
@@ -1325,7 +1330,7 @@ class Timeline(QWidget):
                 self.setCursor(Qt.SplitHCursor if over_clip else Qt.ArrowCursor)
                 self.setToolTip("Click a clip to cut it here" if over_clip else "")
             else:
-                self.setToolTip("Click to choose a transition" if hov is not None else
+                self.setToolTip("Click to change or remove this transition" if hov is not None else
                                 "Drag to move (to another track too)" if over_clip else "")
                 if over_clip and not edge and self.vol_hit(pos) is not None:
                     self.setCursor(Qt.SizeVerCursor)
@@ -1570,6 +1575,9 @@ class Timeline(QWidget):
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls() or e.mimeData().hasFormat(TRANSITION_MIME):
             e.setDropAction(Qt.CopyAction); e.accept()
+            if e.mimeData().hasFormat(TRANSITION_MIME):
+                self._tr_drag = True
+                self.update()
 
     def dragMoveEvent(self, e):
         if e.mimeData().hasFormat(TRANSITION_MIME):
@@ -1588,12 +1596,14 @@ class Timeline(QWidget):
     def dragLeaveEvent(self, _e):
         self._drop = None
         self._drop_cut = None
+        self._tr_drag = False
         self.update()
 
     def dropEvent(self, e):
         if e.mimeData().hasFormat(TRANSITION_MIME):
             cut = self.cut_at(e.position().x(), e.position().y())
             self._drop_cut = None
+            self._tr_drag = False
             if cut is not None:
                 kind = bytes(e.mimeData().data(TRANSITION_MIME)).decode()
                 self.emit_transition(cut, kind)

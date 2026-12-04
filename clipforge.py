@@ -2676,6 +2676,7 @@ class MainWindow(QMainWindow):
             b.start = self.t
             E.shift_keyframes(b, -local)
             c.fade_out = 0; b.fade_in = 0
+            c.transition = "none"      # a cut, not a transition: the outgoing one stays with the second half
             lst = self.project.tracks[sel[0]].clips
             lst.insert(sel[1] + 1, b)
             self._hand_over_overlays(sel[0], sel[1])

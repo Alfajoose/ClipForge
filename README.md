@@ -9,8 +9,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Per-clip settings**: in/out points, speed (0.1×–16×, audio pitch-preserved), volume, mute,
   fade in/out, brightness/contrast/saturation, black & white, rotate, mirror
 - **Transitions** between clips: crossfade, dissolve, fade to black/white, wipes, slides,
-  circle open/close, zoom, pixelize, radial. Drag one from the *Transitions* tab onto a join,
-  click the marker on a join in the timeline, or press **T** for a crossfade at the playhead.
+  circle open/close, zoom, pixelize, radial. Drag one from the *Transitions* tab onto a join
+  (while you drag, every join lights up as a place to drop it), or press **T** for a crossfade at the playhead.
+  Cutting a clip never adds a transition. Click a transition's orange tag to change or remove it, or drag its ends to change its length.
   Each transition is a picture card; hover one to watch it play. Every transition, and clip fades, play live in the preview.
   Transitions work on **every video track**, not just the main one: drop one between two clips on an overlay track and
   the clips overlap and blend (a picture-in-picture wipes, slides or dips to black on its own, leaving the rest of the frame alone).
