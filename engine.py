@@ -385,6 +385,18 @@ def kf_expr(c, prop: str, default: float, var: str = "t") -> str:
     return f"if(lt({var},{keys[0][0]:.4f}),{keys[0][1]:.5f},{expr})"
 
 
+# overlay blend modes: shown name -> (ffmpeg blend mode, base first?) — the base decides for overlay,
+# like the preview (Qt) and photo editors
+BLEND_MODES = {"normal": ("Normal", None), "screen": ("Screen (lighten: glows, light leaks)", "screen"),
+               "add": ("Add (bright, fire, sparks)", "addition"), "lighten": ("Lighten", "lighten"),
+               "multiply": ("Multiply (darken: shadows, paper)", "multiply"), "darken": ("Darken", "darken"),
+               "overlay": ("Overlay (contrast, textures)", "overlay"), "difference": ("Difference", "difference")}
+
+
+def has_blend(c) -> bool:
+    return getattr(c, "blend", "normal") in BLEND_MODES and getattr(c, "blend", "normal") != "normal"
+
+
 def has_kf(c, prop: str) -> bool:
     return bool(c.keyframes and c.keyframes.get(prop))
 
@@ -1334,6 +1346,7 @@ class Clip:
     pip_y: float = 0.5
     pip_scale: float = 1.0            # 1.0 = fit the whole frame
     opacity: float = 1.0
+    blend: str = "normal"             # overlay blend mode (see BLEND_MODES)
     angle: float = 0.0                # free rotation in degrees, clockwise (keyframes: "angle")
     # crop, as fractions of the (rotated) source frame
     crop_l: float = 0.0
@@ -2410,9 +2423,28 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
                 ox, oy = ("0", "0") if c.kind == "text" else (
                     f"'main_w*({kf_expr(c, 'x', c.pip_x, lt)})-overlay_w/2'",
                     f"'main_h*({kf_expr(c, 'y', c.pip_y, lt)})-overlay_h/2'")
-                filters.append(f"{base_v}[{tag}v]overlay=x={ox}"
-                               f":y={oy}:eof_action=pass"
-                               f":enable='between(t,{c.start:.4f},{end:.4f})'[{tag}o]")
+                if has_blend(c):
+                    # the clip on a see-through full frame, blended with the picture below, then laid over it
+                    # through its own shape (alpha) so only where the clip is changes
+                    mode = BLEND_MODES[c.blend][1]
+                    tl = max(project.duration, end) + 1.0
+                    filters.append(f"color=c=black@0.0:s={W}x{H}:r={FPS}:d={tl:.4f},format=yuva444p[{tag}cv]")
+                    filters.append(f"[{tag}cv][{tag}v]overlay=x={ox}:y={oy}:eof_action=pass:format=auto"
+                                   f":enable='between(t,{c.start:.4f},{end:.4f})',format=yuva444p,split=2[{tag}L1][{tag}L2]")
+                    filters.append(f"[{tag}L2]alphaextract[{tag}A]")
+                    filters.append(f"{base_v}split=2[{tag}B1][{tag}B2]")
+                    filters.append(f"[{tag}B1]format=gbrp[{tag}Bg]")
+                    filters.append(f"[{tag}L1]format=gbrp[{tag}Lg]")
+                    # blend: the first input is "top"; overlay is decided by the base, so the base goes first
+                    first, second = (f"[{tag}Bg]", f"[{tag}Lg]") if mode == "overlay" else (f"[{tag}Lg]", f"[{tag}Bg]")
+                    filters.append(f"{first}{second}blend=all_mode={mode}:shortest=1,format=yuva444p[{tag}M]")
+                    filters.append(f"[{tag}M][{tag}A]alphamerge[{tag}MA]")
+                    filters.append(f"[{tag}B2][{tag}MA]overlay=x=0:y=0:eof_action=pass:format=auto"
+                                   f":enable='between(t,{c.start:.4f},{end:.4f})'[{tag}o]")
+                else:
+                    filters.append(f"{base_v}[{tag}v]overlay=x={ox}"
+                                   f":y={oy}:eof_action=pass"
+                                   f":enable='between(t,{c.start:.4f},{end:.4f})'[{tag}o]")
                 base_v = f"[{tag}o]"
             if not tr.muted:
                 dk = duck_expr(project, c.start) if (tr.kind == "audio" and tr.duck) else None

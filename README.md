@@ -73,6 +73,18 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   Extra smooth, Wind up, Overshoot, Wind & over, Elastic, Bounce and Hold (jump). *Apply to*: this piece, every
   piece of this setting, or every keyframe on the clip. **Save to my curves** keeps your own curves for later.
   The export uses exactly the same curves as the preview
+  In the graph, **select several keys** (Ctrl/Shift-click or drag a box; Ctrl+A for all) to move or delete them
+  together, and switch *Value* to **Speed** to see how fast each setting changes over time
+- **Motion paths** (View → *Show motion paths*): a selected overlay, title or sticker with moving position keys shows
+  its path on the preview — a dashed line with a bead every 0.1 s (close beads = slow, far apart = fast). Drag a ◆ on
+  the path to move that key
+- **Animate presets** (Clip → *Animate*, Ctrl+Alt+N): one click **In** (fade, slide from any side, pop, zoom, spin,
+  drop & bounce, rise, swing, settle), **Out** (the same, reversed) and **Loop** (pulse, float, wiggle, shake, spin,
+  blink, heartbeat) animations, with a live preview and a length you choose. **Save** your own animation from any clip
+  and use it again under *My animations*. **Copy / paste animation** (Ctrl+Alt+Shift+C / V) moves all keyframes to
+  other clips, stretched to fit each clip's length
+- **Blend modes** for overlays (Position & size → *Blend*): Normal, Screen, Add, Lighten, Multiply, Darken, Overlay
+  and Difference — the same in the preview and the export
 - **Zoom & pan / Ken Burns** for main-track clips: one click for a slow zoom-in (or zoom-out) with a drift
 - **Adjustment layers** (Filters → *Add adjustment layer*, Ctrl+Alt+L): a clip on a video track whose look,
   LUT and colour settings change everything on the tracks below it for as long as it lasts. *Amount* (keyframable)
@@ -290,6 +302,8 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Ctrl+5 / Ctrl+6 / Ctrl+7 | Effects / transitions / fonts and titles |
 | K | Add / remove a keyframe on the selected setting (one with a ◇ button) |
 | Ctrl+Alt+G | Animation curves (graph editor) |
+| Ctrl+Alt+N | Animate (in / out / loop presets) |
+| Ctrl+Alt+Shift+C / V | Copy / paste animation |
 | Shift+K | Remove that keyframe |
 | Alt+← / Alt+→ | Previous / next keyframe of the clip |
 | Ctrl+Alt+K | Colour scopes |
@@ -329,7 +343,8 @@ ClipForge from starting.
                                                   {"text": "@you", "pip_x": 0.36, "pip_y": 0.82, "at": 0.2, "dur": 3.8}]}],
   "stickers":       [{"name": "Badge", "image": "stickers/badge.png"}],
   "fonts":          [{"family": "My Font", "regular": "fonts/My.ttf", "bold": "fonts/My-Bold.ttf"}],
-  "export_presets": [{"name": "Vimeo 1080p", "format": "MP4 (H.264)", "resolution": "1920x1080", "fps": 25, "quality": "High"}]
+  "export_presets": [{"name": "Vimeo 1080p", "format": "MP4 (H.264)", "resolution": "1920x1080", "fps": 25, "quality": "High"}],
+  "animations":     [{"name": "Jelly pop", "props": {"scale": [[0, 0.0, "mul", "back_out"], [0.35, 1.12, "mul", "smooth"], [0.6, 1.0, "mul"]]}}]
 }
 ```
 
@@ -342,6 +357,7 @@ ClipForge from starting.
 | `stickers` | PNG / JPG / WebP images, or a moving GIF, in the Stickers list |
 | `fonts` | TTF / OTF fonts for titles (used by the export too) |
 | `export_presets` | One-click export settings; `resolution` is `WxH` or one of the export window's sizes |
+| `animations` | Animations for *Animate → My animations*. Per setting (`x`, `y`, `scale`, `opacity`, `angle`) a list of `[time, value, "mul" or "add", ease]`: `mul` multiplies the clip's own value (size, opacity), `add` adds to it (position, degrees). `ease` is any curve name (`smooth`, `back_out`, `bounce_out`, …) or `bez:x1,y1,x2,y2`. *Save this clip's animation…* in the Animate window writes the same format |
 
 Safety: packs can't run code. Only `.json .cube .png .jpg .jpeg .webp .ttf .otf .txt .md` files are kept,
 paths can't leave the pack folder, packs are limited to 200 MB / 2000 files, looks are checked against the list
@@ -369,6 +385,8 @@ and run `ClipForge\ClipForge.exe`. Every push to `main` builds a new release aut
 | `panels.py` | The clip settings panel |
 | `dialogs.py` | Colour scopes, captions, edit by text, silences, export, crop, text to speech, recording, welcome |
 | `engine.py` | Project model and everything FFmpeg: probing, export filter graph, stills, colour LUTs, proxies, HDR, rendered-preview pieces |
+| `graph.py` | The animation curves window (graph editor, Bézier ease editor) and the Animate dialog |
+| `anim.py` | Animation presets, saved animations, copy / paste animation (no GUI code) |
 | `speech.py` | Auto captions (offline Whisper), filler words, silence detection, edit by text |
 | `updater.py` | Update check against GitHub releases and installer download |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |

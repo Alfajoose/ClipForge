@@ -696,6 +696,7 @@ def run_selftest(app, win, app_module) -> None:
             moving_test()
             sound_test()
             curves_test()
+            anim_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1248,6 +1249,77 @@ def run_selftest(app, win, app_module) -> None:
                   for i in range(win.curves_win.presets.count())), "save a curve to “my curves”")
         win.settings.remove("my_curves")
         cw.close()
+
+    def anim_test():
+        """Animate presets, copy / paste animation, motion paths, multi-select in the graph, blend modes."""
+        import numpy as np
+        import anim as A
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); P.markers.clear(); P.music_path = ""
+        win._refresh_all()
+        win.add_to_timeline([img]); app.processEvents()
+        P.clips[0].out_point = 4.0
+        o = E.Clip(path=img, kind="image", src_duration=3600, has_audio=False, out_point=3.0)
+        o.pip_scale = 0.3
+        o2 = E.Clip(path=img, kind="image", src_duration=3600, has_audio=False, out_point=1.5)
+        o2.start, o2.pip_scale = 3.0, 0.3
+        P.tracks = [E.Track(kind="video", clips=[o]), E.Track(kind="video", clips=[o2])]
+        win._refresh_all(); win.timeline.select_clips([o]); app.processEvents()
+        win.quick_animate("In", "Slide in from left")
+        o = P.tracks[0].clips[0]
+        xs = o.keyframes.get("x") or []
+        check(len(xs) >= 2 and xs[0][1] < xs[-1][1], f"an In preset adds keyframes ({xs})")
+        win.quick_animate("Loop", "Pulse")
+        o = P.tracks[0].clips[0]
+        check(len(o.keyframes.get("scale") or []) >= 3, "a Loop preset adds a repeating animation")
+        win.copy_animation()
+        win.timeline.select_clips([P.tracks[1].clips[0]]); app.processEvents()
+        win.paste_animation()
+        o2 = P.tracks[1].clips[0]
+        last = max(k[0] for ks in o2.keyframes.values() for k in ks) if o2.keyframes else 0
+        check(set(o2.keyframes) == set(P.tracks[0].clips[0].keyframes) and last <= o2.duration + 1e-6,
+              f"paste animation fits the keys to a shorter clip (last key {last:.2f} of {o2.duration:.2f})")
+        win.undo()
+        check(not P.tracks[1].clips[0].keyframes, "paste animation can be undone")
+        # motion path for the moving overlay
+        win.timeline.select_clips([P.tracks[0].clips[0]]); win.seek(0.2); app.processEvents()
+        win.paths_act.setChecked(True); win._update_sel_box(); app.processEvents()
+        check(len(win.preview.path_keys) >= 2, f"a moving overlay shows its motion path ({len(win.preview.path_keys)} keys)")
+        # graph editor: select all, delete
+        c = P.tracks[0].clips[0]
+        cw = win.open_curves(None, "x", 0.0)
+        app.processEvents()
+        g = cw.graph
+        g.selkeys = {(p_, i) for p_ in g.props for i in range(len(g.keys(p_)))}
+        n = len(g.selkeys)
+        cw._delete_keys(); app.processEvents()
+        c = win.timeline.clip_of(win.timeline.sel)
+        check(n >= 4 and not c.keyframes, f"select all keys in the graph and delete them ({n} keys)")
+        cw.mode_b.setCurrentIndex(1); app.processEvents(); cw.mode_b.setCurrentIndex(0)
+        cw.close()
+        # blend modes in the export
+        bg_ = os.path.join(work, "bl_bg.png"); fg_ = os.path.join(work, "bl_fg.png")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=0x406080:s=320x180", "-frames:v", "1", bg_])
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=0x808080:s=80x80", "-frames:v", "1", fg_])
+        res = {}
+        for mode in ("normal", "screen", "multiply"):
+            P_ = E.Project(width=320, height=180, fps=30)
+            P_.clips = [E.Clip(path=bg_, kind="image", src_duration=3600, has_audio=False, out_point=1.0)]
+            f_ = E.Clip(path=fg_, kind="image", src_duration=3600, has_audio=False, out_point=1.0, src_w=80, src_h=80)
+            f_.pip_scale, f_.blend = 0.25, mode
+            P_.tracks = [E.Track(kind="video", clips=[f_])]
+            out_ = os.path.join(work, f"blend_{mode}.mp4")
+            a_, w_ = E.build_export_command(P_, out_, "MP4 (H.264)", "Fast")
+            E.run_quiet(a_, cwd=w_, timeout=180)
+            b_ = E.run_quiet([ff, "-v", "error", "-ss", "0.5", "-i", out_, "-frames:v", "1", "-f", "rawvideo",
+                              "-pix_fmt", "rgb24", "-"], timeout=60).stdout or b""
+            res[mode] = tuple(np.frombuffer(b_, np.uint8).reshape(180, 320, 3)[90, 160]) if len(b_) == 172800 else None
+        bgc = (0x40, 0x60, 0x80)
+        def near(a, b): return a is not None and max(abs(int(x) - y) for x, y in zip(a, b)) <= 10
+        scr = tuple(255 - (255 - v) * (255 - 128) // 255 for v in bgc)
+        mul = tuple(v * 128 // 255 for v in bgc)
+        check(near(res["normal"], (128, 128, 128)) and near(res["screen"], scr) and near(res["multiply"], mul),
+              f"blend modes export as expected ({res}; screen≈{scr}, multiply≈{mul})")
 
     def sound_test():
         """Sound controls: Music / Video 1 header sliders, mute, hide, lock; music start, fades, edit-as-clip."""

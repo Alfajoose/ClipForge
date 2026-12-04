@@ -264,6 +264,14 @@ class PropertiesPanel(QWidget):
         self.opac = dspin(0, 100, 5, 0, " %"); f.addRow("Opacity", keyed(slid(self.opac), "the opacity", self.opac))
         self.pip_a = dspin(-720, 720, 5, 0, "°"); f.addRow("Angle", keyed(slid(self.pip_a), "the angle", self.pip_a))
         self.pip_a.setToolTip("Turn it by any angle (clockwise). Keyframe it to spin.")
+        self.blend = QComboBox()
+        for k_, (label, _m) in E.BLEND_MODES.items():
+            self.blend.addItem(label, k_)
+        self.blend.setToolTip("How it mixes with the picture under it.\nScreen / Add: only its light shows (light "
+                              "leaks, fire, glows on black).\nMultiply: only its dark shows (paper, shadows on white)."
+                              "\nOverlay: adds contrast and texture.")
+        f.addRow("Blend", self.blend)
+        self._blend_row = self.blend
         presets = QWidget(); pg = QHBoxLayout(presets); pg.setContentsMargins(0, 0, 0, 0); pg.setSpacing(4)
         for label, vals, tip in (("Full", (50, 50, 100), "Fill the frame"),
                                  ("↖", (19, 20, 33), "Top-left corner"), ("↗", (81, 20, 33), "Top-right corner"),
@@ -513,7 +521,7 @@ class PropertiesPanel(QWidget):
         for w in (self.reverb, self.bass, self.treble, self.mask_x, self.mask_y, self.mask_w, self.mask_h,
                   self.mask_amt, self.mask_feather):
             w.valueChanged.connect(self._commit)
-        for w in (self.ramp, self.voice_fx, self.mask_shape, self.mask_mode, self.cut_fill):
+        for w in (self.ramp, self.voice_fx, self.mask_shape, self.mask_mode, self.cut_fill, self.blend):
             w.currentIndexChanged.connect(self._commit)
         self.cut_on.toggled.connect(self._commit)
         self.rf_on.toggled.connect(self._commit)
@@ -652,6 +660,7 @@ class PropertiesPanel(QWidget):
         self.transform_box.setVisible(where in ("main", "overlay") and kind in ("video", "image"))
         self.fade_box.setVisible(True)
         self.pip_box.setVisible(where in ("overlay", "text"))
+        self.pip_form.setRowVisible(self.blend, where == "overlay")
         self.pip_form.setRowVisible(self._pip_s_row, not is_text)
         self.pip_form.setRowVisible(self.pip_presets, not is_text)
         jf = getattr(self.window(), "current_join", None)
@@ -735,6 +744,7 @@ class PropertiesPanel(QWidget):
         self.pip_x.setValue(clip.pip_x * 100); self.pip_y.setValue(clip.pip_y * 100)
         self.pip_s.setValue(clip.pip_scale * 100); self.opac.setValue(clip.opacity * 100)
         self.pip_a.setValue(clip.angle); self.zoom_a.setValue(clip.angle)
+        self.blend.setCurrentIndex(max(0, self.blend.findData(getattr(clip, "blend", "normal"))))
         self.adj_amt.setValue(clip.opacity * 100)
         if where == "audio":
             self.audio_box.setEnabled(True)
@@ -1108,6 +1118,7 @@ class PropertiesPanel(QWidget):
             if self.pip_a not in keyed: c.angle = self.pip_a.value()
         if self.where == "overlay":
             if self.pip_s not in keyed: c.pip_scale = self.pip_s.value() / 100
+            c.blend = self.blend.currentData() or "normal"
         if self.where == "adjust" and self.adj_amt not in keyed:
             c.opacity = self.adj_amt.value() / 100
         if self.where in ("main", "overlay", "adjust"):

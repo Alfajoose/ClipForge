@@ -251,16 +251,20 @@ class ValueGraph(QWidget):
     edited = Signal()                    # while dragging
     committed = Signal()                 # drag finished
     seekRequested = Signal(float)        # clip time
+    deleteRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.clip = None
         self.props = []
         self.sel = None              # (prop, i)
+        self.selkeys = set()         # {(prop, i)} keyframes selected for moving / deleting
+        self.mode = "value"          # "value" | "speed"
         self.local_t = 0.0
         self._drag = None
         self._hover = None
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.ClickFocus)
         self.setMinimumHeight(220)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
@@ -269,6 +273,7 @@ class ValueGraph(QWidget):
         self.props = list(props)
         if self.sel and (self.sel[0] not in self.props or not E.has_kf(clip, self.sel[0])):
             self.sel = None
+        self.selkeys = {k for k in self.selkeys if k[0] in self.props and k[1] < len(self.keys(k[0]))}
         self.update()
 
     def keys(self, prop):
@@ -338,6 +343,9 @@ class ValueGraph(QWidget):
                        "No animation on this clip yet.\nSet keyframes with the ◇ buttons in the settings panel "
                        "(or press K on a setting) at two different times — the curves show up here.")
             p.end(); return
+        if self.mode == "speed":
+            self._paint_speed(p, r)
+            p.end(); return
         for prop in self.props:
             ks = self.keys(prop)
             if not ks:
@@ -368,21 +376,54 @@ class ValueGraph(QWidget):
                 p.fillRect(hl, QColor(col.red(), col.green(), col.blue(), 22))
             for i, k in enumerate(ks):
                 pt = QPointF(self.x_of(k[0]), self.y_of(prop, k[1]))
-                on = (self._drag and self._drag["prop"] == prop and self._drag["i"] == i) or self._hover == (prop, i)
-                s = 6.5 if on else 5
+                picked = (prop, i) in self.selkeys
+                on = (self._drag and self._drag.get("lead") == (prop, i)) or self._hover == (prop, i)
+                s = 6.5 if on or picked else 5
                 poly = QPolygonF([QPointF(pt.x(), pt.y() - s), QPointF(pt.x() + s, pt.y()),
                                   QPointF(pt.x(), pt.y() + s), QPointF(pt.x() - s, pt.y())])
-                p.setPen(QPen(QColor(20, 18, 16), 1.2)); p.setBrush(QColor(ACCENT_HOT) if on else col)
+                p.setPen(QPen(QColor(255, 255, 255), 2) if picked else QPen(QColor(20, 18, 16), 1.2))
+                p.setBrush(QColor(ACCENT_HOT) if on or picked else col)
                 p.drawPolygon(poly)
                 if on:
                     p.setPen(QColor(236, 232, 224))
                     p.drawText(QRectF(pt.x() + 8, pt.y() - 20, 140, 14), Qt.AlignLeft,
                                f"{prop_name(prop)} {fmt_value(prop, k[1])} @ {k[0]:.2f}s")
-        # playhead
-        if 0 <= self.local_t <= d:
+        if self._drag and self._drag.get("mode") == "box" and self._drag["moved"]:
+            box = QRectF(self._drag["p0"], self._drag["p1"]).normalized()
+            p.setPen(QPen(QColor(ACCENT), 1, Qt.DashLine)); p.setBrush(QColor(255, 122, 47, 30)); p.drawRect(box)
+        self._paint_playhead(p, r)
+        p.end()
+
+    def _paint_playhead(self, p, r):
+        if 0 <= self.local_t <= self.dur():
             x = self.x_of(self.local_t)
             p.setPen(QPen(QColor(ACCENT), 1.5)); p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
-        p.end()
+
+    def _paint_speed(self, p, r):
+        """How fast each setting changes over time (0 at the bottom): flat = still, peaks = fastest."""
+        d = self.dur()
+        n = max(60, int(r.width() / 2))
+        p.setPen(QColor(126, 119, 108))
+        p.drawText(QRectF(r.left() + 4, r.top() + 2, 300, 14), Qt.AlignLeft, "speed (each setting scaled to fit)")
+        for prop in self.props:
+            ks = self.keys(prop)
+            if len(ks) < 2:
+                continue
+            ts = [d * i / n for i in range(n + 1)]
+            vs = [E.kf_value(self.clip, prop, t, ks[0][1]) for t in ts]
+            sp = [0.0] + [abs(vs[i] - vs[i - 1]) / (ts[i] - ts[i - 1]) for i in range(1, len(ts))]
+            top = max(sp) or 1.0
+            col = prop_color(prop)
+            path = QPainterPath(QPointF(self.x_of(0), r.bottom()))
+            for t, v in zip(ts, sp):
+                path.lineTo(self.x_of(t), r.bottom() - v / top * (r.height() - 20))
+            path.lineTo(self.x_of(d), r.bottom())
+            fill = QColor(col); fill.setAlpha(40)
+            p.setPen(QPen(col, 1.8)); p.setBrush(fill); p.drawPath(path)
+            for k in ks:
+                x = self.x_of(k[0])
+                p.setPen(QPen(col, 1, Qt.DotLine)); p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+        self._paint_playhead(p, r)
 
     def key_hit(self, pos):
         for prop in reversed(self.props):
@@ -409,66 +450,126 @@ class ValueGraph(QWidget):
         pos = e.position()
         if not self.clip:
             return
-        kh = self.key_hit(pos)
+        self.setFocus()
+        add = bool(e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier))
+        kh = self.key_hit(pos) if self.mode == "value" else None
         if kh:
             prop, i = kh
             ks = self.keys(prop)
+            if add:                                   # Ctrl / Shift-click: add to / take out of the selection
+                self.selkeys ^= {kh}
+                self.update()
+                return
+            if kh not in self.selkeys:
+                self.selkeys = {kh}
             self.aboutToEdit.emit()
-            self._drag = {"prop": prop, "i": i, "rng": self.range_of(prop), "p0": pos, "t0": ks[i][0],
-                          "v0": ks[i][1], "moved": False}
+            self._drag = {"mode": "keys", "lead": kh, "p0": pos, "moved": False,
+                          "start": {k: (self.keys(k[0])[k[1]][0], self.keys(k[0])[k[1]][1]) for k in self.selkeys},
+                          "rng": {p_: self.range_of(p_) for p_ in {k[0] for k in self.selkeys}}}
             seg = i if i + 1 < len(ks) else max(0, i - 1)
             if len(ks) > 1:
                 self.sel = (prop, seg); self.segmentPicked.emit(prop, seg)
             self.update()
             return
-        sh = self.segment_hit(pos)
-        if sh:
+        sh = self.segment_hit(pos) if self.mode == "value" else None
+        if sh and not add:
             self.sel = sh
+            self.selkeys = set()
             self.segmentPicked.emit(*sh)
             self.update()
             return
-        if self.plot().contains(pos):
-            self.seekRequested.emit(max(0.0, min(self.dur(), self.t_of(pos.x()))))
+        if self.plot().contains(pos):                 # empty graph: click = move playhead, drag = box-select
+            self._drag = {"mode": "box", "p0": pos, "p1": pos, "moved": False, "add": add,
+                          "base": set(self.selkeys) if add else set()}
+
+    def _move_keys(self, d, dx, dy, shift):
+        """Move every selected key by the same time step and the same height on screen."""
+        dt = 0.0 if shift else dx / max(1.0, self.plot().width()) * self.dur()
+        lo_lim, hi_lim = -1e9, 1e9
+        for (prop, i), (t0, _v0) in d["start"].items():
+            ks = self.keys(prop)
+            if i > 0 and (prop, i - 1) not in d["start"]:
+                lo_lim = max(lo_lim, ks[i - 1][0] + 0.02 - t0)
+            elif i == 0:
+                lo_lim = max(lo_lim, -t0)
+            if i + 1 < len(ks) and (prop, i + 1) not in d["start"]:
+                hi_lim = min(hi_lim, ks[i + 1][0] - 0.02 - t0)
+            elif i + 1 == len(ks):
+                hi_lim = min(hi_lim, self.dur() - t0)
+        dt = min(hi_lim, max(lo_lim, dt)) if lo_lim <= hi_lim else 0.0
+        for (prop, i), (t0, v0) in d["start"].items():
+            ks = self.keys(prop)
+            if i >= len(ks):
+                continue
+            lo, hi = d["rng"][prop]
+            v = v0 - dy / max(1.0, self.plot().height()) * (hi - lo)
+            if prop in ("opacity", "volume"):
+                v = max(0.0, min(1.5 if prop == "volume" else 1.0, v))
+            elif prop == "scale":
+                v = max(0.01, v)
+            ks[i] = [round(t0 + dt, 3), round(v, 4)] + list(ks[i][2:])
 
     def mouseMoveEvent(self, e):
         pos = e.position()
         d = self._drag
         if d:
-            ks = self.keys(d["prop"])
-            i = d["i"]
-            if i >= len(ks):
-                return
             dx, dy = pos.x() - d["p0"].x(), pos.y() - d["p0"].y()
             if not d["moved"] and abs(dx) < 3 and abs(dy) < 3:
                 return
             d["moved"] = True
-            shift = bool(e.modifiers() & Qt.ShiftModifier)     # Shift: only up/down (keep the time)
-            t = d["t0"] if shift else self.t_of(self.x_of(d["t0"]) + dx)
-            lo = ks[i - 1][0] + 0.02 if i > 0 else 0.0
-            hi = ks[i + 1][0] - 0.02 if i + 1 < len(ks) else self.dur()
-            t = round(min(hi, max(lo, t)), 3)
-            v = self.v_of(d["prop"], self.y_of(d["prop"], d["v0"]) + dy, d["rng"]) if True else d["v0"]
-            if d["prop"] in ("opacity", "volume"):
-                v = max(0.0, min(1.5 if d["prop"] == "volume" else 1.0, v))
-            elif d["prop"] == "scale":
-                v = max(0.01, v)
-            ks[i] = [t, round(v, 4)] + list(ks[i][2:])
+            if d["mode"] == "box":
+                d["p1"] = pos
+                box = QRectF(d["p0"], pos).normalized()
+                hit = {(p_, i) for p_ in self.props for i, k in enumerate(self.keys(p_))
+                       if box.contains(QPointF(self.x_of(k[0]), self.y_of(p_, k[1])))}
+                self.selkeys = d["base"] | hit
+                self.update()
+                return
+            self._move_keys(d, dx, dy, bool(e.modifiers() & Qt.ShiftModifier))
             self.edited.emit()
             self.update()
             return
-        h = self.key_hit(pos)
+        h = self.key_hit(pos) if self.mode == "value" else None
         if h != self._hover:
             self._hover = h
             self.setCursor(Qt.SizeAllCursor if h else Qt.ArrowCursor)
             self.update()
 
     def mouseReleaseEvent(self, e):
-        if self._drag:
-            moved = self._drag["moved"]
+        d = self._drag
+        if d:
             self._drag = None
-            if moved:
+            if d["mode"] == "box" and not d["moved"]:
+                self.selkeys = d["base"]
+                self.seekRequested.emit(max(0.0, min(self.dur(), self.t_of(d["p0"].x()))))
+            elif d["mode"] == "keys" and d["moved"]:
                 self.committed.emit()
             self.update()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.selkeys:
+            self.deleteRequested.emit()
+            return
+        if e.key() == Qt.Key_A and e.modifiers() & Qt.ControlModifier:
+            self.selkeys = {(p_, i) for p_ in self.props for i in range(len(self.keys(p_)))}
+            self.update()
+            return
+        super().keyPressEvent(e)
+
+    def delete_selected(self):
+        """Remove the selected keys (a setting left with no keys stops being animated)."""
+        by = {}
+        for p_, i in self.selkeys:
+            by.setdefault(p_, set()).add(i)
+        for p_, idx in by.items():
+            ks = self.keys(p_)
+            keep = [k for i, k in enumerate(ks) if i not in idx]
+            if keep:
+                self.clip.keyframes[p_] = keep
+            else:
+                self.clip.keyframes.pop(p_, None)
+        self.selkeys = set()
+        self.sel = None
 
 
 class CurvesWindow(QDialog):
@@ -488,9 +589,17 @@ class CurvesWindow(QDialog):
         top = QHBoxLayout()
         self.title = QLabel("Select a clip with keyframes"); self.title.setStyleSheet("font-size:14px;font-weight:600;")
         top.addWidget(self.title, 1)
-        self.hint = QLabel("Click a curve piece to edit its motion · drag ◆ to move keys (Shift: value only)")
+        self.hint = QLabel("Click a piece to shape it · drag ◆ (Shift: value only) · Ctrl-click or box: several · Del")
+        self.hint.setToolTip("Click a curve piece to edit its motion.\nDrag ◆ to move keyframes in time and value "
+                             "(hold Shift to keep the time).\nCtrl-click keyframes, or drag a box on empty graph, to "
+                             "pick several and move them together.\nDelete removes the picked keyframes. "
+                             "Ctrl+A picks them all.")
         self.hint.setStyleSheet("color:#8f887d;")
         top.addWidget(self.hint)
+        self.mode_b = QComboBox(); self.mode_b.addItems(["Value graph", "Speed graph"])
+        self.mode_b.setToolTip("Value: the settings over time. Speed: how fast they change (peaks = fastest).")
+        self.mode_b.currentIndexChanged.connect(self._mode)
+        top.addWidget(self.mode_b)
         v.addLayout(top)
         body = QHBoxLayout(); body.setSpacing(10)
         v.addLayout(body, 1)
@@ -511,6 +620,7 @@ class CurvesWindow(QDialog):
         self.graph.edited.connect(self._live)
         self.graph.committed.connect(self._commit)
         self.graph.seekRequested.connect(self._seek)
+        self.graph.deleteRequested.connect(self._delete_keys)
         body.addWidget(self.graph, 3)
 
         # right: curve editor + presets
@@ -665,6 +775,18 @@ class CurvesWindow(QDialog):
         else:
             self.presets.clearSelection()
 
+    def _mode(self, i):
+        self.graph.mode = "speed" if i == 1 else "value"
+        self.graph.update()
+
+    def _delete_keys(self):
+        if not self.graph.selkeys:
+            return
+        self._snapshot()
+        self.graph.delete_selected()
+        self.main.after_curve_edit(final=True, from_curves=True)
+        self.follow(self.ref)
+
     # ---- editing
     def _snapshot(self):
         self.main.snapshot()
@@ -740,10 +862,10 @@ class CurvesWindow(QDialog):
 
     def _live(self):
         """While dragging: refresh the preview, cheaply."""
-        self.main.after_curve_edit(final=False)
+        self.main.after_curve_edit(final=False, from_curves=True)
 
     def _commit(self):
-        self.main.after_curve_edit(final=True)
+        self.main.after_curve_edit(final=True, from_curves=True)
         if self.graph.sel:
             self._segment_picked(*self.graph.sel)
 
@@ -752,3 +874,227 @@ class CurvesWindow(QDialog):
         if ref is None or self.clip is None:
             return
         self.main.seek(self.main.clip_start(ref) + local)
+
+
+# ---------------------------------------------------------------- animation presets
+import anim as A
+
+
+class AnimPreview(QWidget):
+    """Plays an animation preset on a little card, on a loop."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.clip = None
+        self.setMinimumSize(320, 180)
+        self._clock = QElapsedTimer(); self._clock.start()
+        self.timer = QTimer(self, interval=16, timeout=self.update)
+
+    def set_clip(self, c):
+        self.clip = c
+        self._clock.restart()
+        self.update()
+
+    def showEvent(self, e):
+        self.timer.start(); super().showEvent(e)
+
+    def hideEvent(self, e):
+        self.timer.stop(); super().hideEvent(e)
+
+    def paintEvent(self, _e):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(20, 18, 16))
+        W, H = self.width(), self.height()
+        fw = min(W - 20, (H - 20) * 16 / 9); fh = fw * 9 / 16
+        fr = QRectF((W - fw) / 2, (H - fh) / 2, fw, fh)
+        p.fillRect(fr, QColor(44, 40, 36))
+        c = self.clip
+        if c is None:
+            p.end(); return
+        p.setClipRect(fr)
+        t = (self._clock.elapsed() / 1000.0) % (c.duration + 0.6)
+        t = min(t, c.duration)
+        on_main = getattr(c, "_on_main", False)
+        x = E.kf_value(c, "x", t, c.pip_x); y = E.kf_value(c, "y", t, c.pip_y)
+        s = E.kf_value(c, "scale", t, c.zoom if on_main else c.pip_scale)
+        o = max(0.0, min(1.0, E.kf_value(c, "opacity", t, c.opacity)))
+        a = E.kf_value(c, "angle", t, c.angle)
+        if on_main:
+            x, y, bw, bh = 0.5, 0.5, fw * s, fh * s
+            if c.fade_in > 0 and t < c.fade_in:
+                o *= t / c.fade_in
+            if c.fade_out > 0 and t > c.duration - c.fade_out:
+                o *= max(0.0, (c.duration - t) / c.fade_out)
+        else:
+            bw, bh = fw * s, fh * s
+            if c.kind == "text":            # text: "scale" multiplies its size; show it as a title-sized card
+                bw, bh = bw * 0.4, bh * 0.3
+        p.save()
+        p.translate(fr.left() + x * fw, fr.top() + y * fh)
+        p.rotate(a)
+        p.setOpacity(o)
+        g = QLinearGradient(-bw / 2, -bh / 2, bw / 2, bh / 2)
+        g.setColorAt(0, QColor(ACCENT)); g.setColorAt(1, QColor("#c23a6b"))
+        p.setPen(Qt.NoPen); p.setBrush(g)
+        p.drawRoundedRect(QRectF(-bw / 2, -bh / 2, bw, bh), 6, 6)
+        p.setPen(QColor(255, 255, 255)); p.setFont(QFont(B.UI_FONT, max(7, int(bh / 5)), QFont.Bold))
+        p.drawText(QRectF(-bw / 2, -bh / 2, bw, bh), Qt.AlignCenter, "Aa")
+        p.restore()
+        p.setClipping(False)
+        p.setPen(QColor(150, 143, 132)); p.setFont(QFont(B.UI_FONT, 8))
+        p.drawText(QRectF(fr.left() + 4, fr.bottom() - 16, 80, 14), Qt.AlignLeft, f"{t:.1f}s")
+        p.end()
+
+
+class AnimDialog(QDialog):
+    """In / Out / Loop animation presets and your own animations, with a live preview."""
+    TABS = ("In", "Out", "Loop", "My animations")
+
+    def __init__(self, main, clip, on_main):
+        super().__init__(main)
+        self.main, self.clip, self.on_main = main, clip, on_main
+        self.setWindowTitle("Animate")
+        self.resize(640, 460)
+        v = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        self.lists = {}
+        for t in self.TABS:
+            lw = QListWidget()
+            lw.currentItemChanged.connect(lambda *_: self._default_length())
+            lw.itemDoubleClicked.connect(lambda *_: self.apply())
+            self.lists[t] = lw
+            self.tabs.addTab(lw, t)
+        self.tabs.currentChanged.connect(lambda *_: self._default_length())
+        for n in A.IN_PRESETS:
+            self.lists["In"].addItem(n)
+        for n in A.OUT_PRESETS:
+            self.lists["Out"].addItem(n)
+        for n in A.LOOP_PRESETS:
+            self.lists["Loop"].addItem(n)
+        self._fill_mine()
+        h = QHBoxLayout()
+        h.addWidget(self.tabs, 1)
+        right = QVBoxLayout()
+        self.pv = AnimPreview()
+        right.addWidget(self.pv, 1)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Length"))
+        self.length = QDoubleSpinBox(); self.length.setRange(0.1, 5.0); self.length.setSingleStep(0.1)
+        self.length.setSuffix(" s"); self.length.setValue(0.6)
+        self.length.valueChanged.connect(lambda *_: self._preview())
+        row.addWidget(self.length); row.addStretch(1)
+        right.addLayout(row)
+        self.note = QLabel(""); self.note.setWordWrap(True); self.note.setStyleSheet("color:#8f887d;")
+        right.addWidget(self.note)
+        mine = QHBoxLayout()
+        self.save_b = QPushButton("Save this clip's animation…"); self.save_b.clicked.connect(self._save_mine)
+        self.del_b = QPushButton("Delete"); self.del_b.clicked.connect(self._delete_mine)
+        mine.addWidget(self.save_b); mine.addWidget(self.del_b)
+        right.addLayout(mine)
+        h.addLayout(right, 1)
+        v.addLayout(h, 1)
+        bb = QHBoxLayout()
+        self.clear_b = QPushButton("Remove all animation"); self.clear_b.clicked.connect(self._clear)
+        bb.addWidget(self.clear_b); bb.addStretch(1)
+        self.apply_b = QPushButton("Apply"); self.apply_b.setDefault(True); self.apply_b.clicked.connect(self.apply)
+        bb.addWidget(self.apply_b); bb.addWidget(QPushButton("Close", clicked=self.close))
+        v.addLayout(bb)
+        self.lists["In"].setCurrentRow(0)
+        self._preview()
+
+    def _mine(self):
+        import json
+        try:
+            return json.loads(self.main.settings.value("my_animations", "{}") or "{}")
+        except Exception:
+            return {}
+
+    def _fill_mine(self):
+        lw = self.lists["My animations"]; lw.clear()
+        for n in sorted(self._mine()):
+            lw.addItem(n)
+        for n in A.PACK_ANIMS:                  # from content packs
+            it = QListWidgetItem(f"{n}  (pack)"); it.setData(Qt.UserRole, n); lw.addItem(it)
+
+    def _choice(self):
+        tab = self.TABS[self.tabs.currentIndex()]
+        it = self.lists[tab].currentItem()
+        return tab, (it.text() if it else None)
+
+    def _run(self, c, tab, name):
+        if tab == "In":
+            return A.apply_in(c, name, self.length.value(), self.on_main)
+        if tab == "Out":
+            return A.apply_out(c, name, self.length.value(), self.on_main)
+        if tab == "Loop":
+            return A.apply_loop(c, name, self.on_main)
+        it = self.lists["My animations"].currentItem()
+        key = it.data(Qt.UserRole) if it is not None and it.data(Qt.UserRole) else name
+        data = self._mine().get(key) or A.PACK_ANIMS.get(key)
+        return A.apply_saved(c, data, self.on_main) if data else []
+
+    def _default_length(self):
+        tab, name = self._choice()
+        table = {"In": A.IN_PRESETS, "Out": A.OUT_PRESETS}.get(tab, {})
+        if name in table:
+            self.length.blockSignals(True); self.length.setValue(table[name][1]); self.length.blockSignals(False)
+        self._preview()
+
+    def _preview(self):
+        tab, name = self._choice()
+        self.length.setEnabled(tab in ("In", "Out"))
+        self.save_b.setVisible(tab == "My animations"); self.del_b.setVisible(tab == "My animations")
+        if name is None:
+            self.pv.set_clip(None); return
+        demo = copy.deepcopy(self.clip)
+        demo.keyframes = {}
+        if not self.on_main and demo.kind != "text":
+            demo.pip_scale, demo.pip_x, demo.pip_y = 0.4, 0.5, 0.5
+        demo.out_point = demo.in_point + 2.4 * max(0.01, demo.speed) if demo.kind != "image" else 2.4
+        if demo.kind in ("image", "text"):
+            demo.out_point = 2.4; demo.in_point = 0.0
+        demo._on_main = self.on_main
+        done = self._run(demo, tab, name)
+        self.note.setText("" if done else "This animation doesn't apply to this kind of clip "
+                                         "(main-track clips can zoom, spin and fade).")
+        self.pv.set_clip(demo)
+
+    def apply(self):
+        tab, name = self._choice()
+        if name is None:
+            return
+        self.main.snapshot()
+        done = self._run(self.clip, tab, name)
+        if not done:
+            self.main.statusBar().showMessage("That animation doesn't apply to this clip", 3000)
+            return
+        self.main.after_curve_edit(final=True)
+        self.main.statusBar().showMessage(f"Animated: {name} — fine-tune it in Animation curves (Ctrl+Alt+G)", 4000)
+
+    def _clear(self):
+        self.main.snapshot()
+        A.clear(self.clip)
+        if self.on_main:
+            pass
+        self.main.after_curve_edit(final=True)
+
+    def _save_mine(self):
+        import json
+        data = A.capture(self.clip, self.on_main)
+        if not data["props"]:
+            self.main.statusBar().showMessage("This clip has no animation to save yet", 3000)
+            return
+        name, ok = QInputDialog.getText(self, "Save animation", "Name:", text=f"My animation {len(self._mine()) + 1}")
+        if not ok or not name.strip():
+            return
+        mine = self._mine(); mine[name.strip()] = data
+        self.main.settings.setValue("my_animations", json.dumps(mine))
+        self._fill_mine()
+
+    def _delete_mine(self):
+        import json
+        tab, name = self._choice()
+        if tab != "My animations" or not name:
+            return
+        mine = self._mine(); mine.pop(name, None)
+        self.main.settings.setValue("my_animations", json.dumps(mine))
+        self._fill_mine()

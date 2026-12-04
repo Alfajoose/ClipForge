@@ -120,5 +120,92 @@
       "fps": 25,
       "quality": "High"
     }
+  ],
+  "animations": [
+    {
+      "name": "Starter: jelly pop",
+      "props": {
+        "scale": [
+          [
+            0,
+            0.0,
+            "mul",
+            "back_out"
+          ],
+          [
+            0.35,
+            1.12,
+            "mul",
+            "smooth"
+          ],
+          [
+            0.5,
+            0.95,
+            "mul",
+            "smooth"
+          ],
+          [
+            0.62,
+            1.0,
+            "mul"
+          ]
+        ],
+        "opacity": [
+          [
+            0,
+            0.0,
+            "mul",
+            "out"
+          ],
+          [
+            0.2,
+            1.0,
+            "mul"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "Starter: sway",
+      "props": {
+        "angle": [
+          [
+            0,
+            -4,
+            "add",
+            "smooth"
+          ],
+          [
+            0.8,
+            4,
+            "add",
+            "smooth"
+          ],
+          [
+            1.6,
+            -4,
+            "add",
+            "smooth"
+          ],
+          [
+            2.4,
+            4,
+            "add",
+            "smooth"
+          ],
+          [
+            3.2,
+            -4,
+            "add",
+            "smooth"
+          ],
+          [
+            4.0,
+            4,
+            "add"
+          ]
+        ]
+      }
+    }
   ]
 }

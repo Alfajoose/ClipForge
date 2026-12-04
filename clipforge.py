@@ -19,6 +19,7 @@ from ui_base import *  # noqa: F401,F403
 import ui_base as B
 import packs as PK
 import graph as G
+import anim as A
 from PySide6.QtWidgets import QLineEdit
 from timeline import *  # noqa: F401,F403
 from preview import *  # noqa: F401,F403
@@ -133,7 +134,8 @@ class PacksDialog(QDialog):
 
     # ---- gallery
     _KIND_LABEL = {"looks": "Look", "transitions": "Transition", "text styles": "Title style", "templates": "Template",
-                   "stickers": "Sticker", "fonts": "Font", "export presets": "Export preset"}
+                   "stickers": "Sticker", "fonts": "Font", "export presets": "Export preset",
+                   "animations": "Animation"}
 
     def _card(self, text: str, sub: str = "", font: str = "") -> QIcon:
         pm = QPixmap(160, 90); pm.fill(QColor("#2a2623"))
@@ -176,6 +178,9 @@ class PacksDialog(QDialog):
                     icon = QIcon(pm)
                 elif kind == "fonts":
                     icon = self._card("Aa Bb 123", "", font=n)
+                elif kind == "animations":
+                    props = (A.PACK_ANIMS.get(n) or {}).get("props", {})
+                    icon = self._card("✦ " + n, "animates " + ", ".join(sorted(props)))
                 else:
                     fmt, res, fps, q_ = D_.EXPORT_PRESETS.get(n, ("", "", "", ""))
                     icon = self._card(n, " · ".join(str(x) for x in (fmt, res, f"{fps} fps" if fps else "", q_) if x))
@@ -184,7 +189,8 @@ class PacksDialog(QDialog):
                 use = {"looks": "apply it to the selected clip", "transitions": "add it at the playhead",
                        "text styles": "add a title in this style", "templates": "add it at the playhead",
                        "stickers": "add it at the playhead", "fonts": "use it for the selected title",
-                       "export presets": "pick it in the Export window"}[kind]
+                       "export presets": "pick it in the Export window",
+                       "animations": "put it on the selected clip"}[kind]
                 it.setToolTip(f"{self._KIND_LABEL[kind]}: {label}\nDouble-click to {use}")
                 self.gallery.addItem(it)
         if looks:
@@ -222,6 +228,15 @@ class PacksDialog(QDialog):
             w.add_text_template(name)
         elif kind == "stickers":
             w.add_sticker(name)
+        elif kind == "animations":
+            ts = w._anim_targets()
+            if not ts:
+                w.statusBar().showMessage("Select a clip first, then double-click the animation", 4000)
+                return
+            w.snapshot()
+            for _r, c, on_main in ts:
+                A.apply_saved(c, A.PACK_ANIMS.get(name) or {}, on_main)
+            w.after_curve_edit(final=True)
         elif kind == "fonts":
             c = w.props.clip if getattr(w, "props", None) is not None else None
             if c is None or c.kind != "text":
@@ -853,6 +868,10 @@ class MainWindow(QMainWindow):
         when(act(m, "&Copy", self.copy_clips, "Ctrl+C"), has_sel)
         when(act(m, "&Paste at playhead", self.paste_clips, "Ctrl+V"), lambda: bool(self.clipboard))
         when(act(m, "&Duplicate clip", self.duplicate, "Ctrl+D"), one_sel)
+        when(act(m, "Copy animation", self.copy_animation, "Ctrl+Alt+Shift+C"),
+             lambda: bool(getattr(self.timeline.clip_of(self.timeline.sel), "keyframes", None)))
+        when(act(m, "Paste animation", self.paste_animation, "Ctrl+Alt+Shift+V"),
+             lambda: bool(getattr(self, "_anim_clip", None)) and has_sel())
         m.addSeparator()
         when(act(m, "De&lete clip", self.delete_clip, "Delete"), has_sel)
         when(act(m, "Ripple delete (close the gap)", self.ripple_delete, "Shift+Del"), has_sel)
@@ -961,6 +980,9 @@ class MainWindow(QMainWindow):
         self.hover_act.setCheckable(True)
         act(m, "Colour scopes (waveform, vectorscope, histogram)", self.show_scopes, "Ctrl+Alt+K")
         act(m, "Animation curves (graph editor)…", lambda: self.open_curves(), "Ctrl+Alt+G")
+        act(m, "Animate (in / out / loop presets)…", lambda: self.animate_dialog(), "Ctrl+Alt+N")
+        self.paths_act = act(m, "Show motion paths", self._toggle_paths)
+        self.paths_act.setCheckable(True); self.paths_act.setChecked(True)
         m.addSeparator()
         z = sub(m, "&Zoom timeline")
         act(z, "Zoom in", lambda: self.timeline.zoom(1.5), ["=", "+", "Ctrl+=", "Ctrl++"])
@@ -2040,7 +2062,70 @@ class MainWindow(QMainWindow):
         self.curves_win.show(); self.curves_win.raise_(); self.curves_win.activateWindow()
         return self.curves_win
 
-    def after_curve_edit(self, final=True):
+    def _anim_targets(self):
+        """[(ref, clip, on_main)] for the selected clips that can be animated."""
+        out = []
+        for ref in self.timeline.selection():
+            c = self.timeline.clip_of(ref)
+            if c is not None and c.kind != "audio":
+                out.append((ref, c, ref[0] == -1))
+        return out
+
+    def quick_animate(self, tab, name):
+        ts = self._anim_targets()
+        if not ts:
+            self.statusBar().showMessage("Select a clip to animate", 2500)
+            return
+        self.snapshot()
+        n = 0
+        for _ref, c, on_main in ts:
+            done = (A.apply_in(c, name, None, on_main) if tab == "In" else
+                    A.apply_out(c, name, None, on_main) if tab == "Out" else A.apply_loop(c, name, on_main))
+            n += bool(done)
+        self.after_curve_edit(final=True)
+        self.statusBar().showMessage(f"{name}: {n} clip(s) animated" if n else
+                                     "That animation doesn't apply here (main-track clips can zoom, spin and fade)", 3500)
+
+    def animate_dialog(self, ref=None):
+        ref = ref if ref is not None else self.timeline.sel
+        c = self.timeline.clip_of(ref) if ref is not None else None
+        if c is None or c.kind == "audio":
+            self.statusBar().showMessage("Select a clip, title or sticker to animate", 2500)
+            return None
+        dlg = G.AnimDialog(self, c, ref[0] == -1)
+        dlg.show()
+        return dlg
+
+    def copy_animation(self):
+        c = self.timeline.clip_of(self.timeline.sel)
+        if c is None or not c.keyframes:
+            self.statusBar().showMessage("This clip has no animation (keyframes) to copy", 2500)
+            return
+        self._anim_clip = (A.copy_animation(c), c.duration)
+        self.statusBar().showMessage(f"Animation copied ({len(c.keyframes)} setting(s)) — select clips and "
+                                     "Paste animation (Ctrl+Alt+Shift+V)", 3500)
+
+    def paste_animation(self):
+        data = getattr(self, "_anim_clip", None)
+        ts = self._anim_targets()
+        if not data or not ts:
+            return
+        self.snapshot()
+        for _ref, c, _m in ts:
+            A.paste_animation(c, data[0], scale_time=abs(c.duration - data[1]) > 0.05, src_len=data[1])
+        self.after_curve_edit(final=True)
+        self.statusBar().showMessage(f"Animation pasted onto {len(ts)} clip(s) (fitted to each clip's length)", 3000)
+
+    def remove_animation(self):
+        ts = self._anim_targets()
+        if not ts:
+            return
+        self.snapshot()
+        for _ref, c, _m in ts:
+            A.clear(c)
+        self.after_curve_edit(final=True)
+
+    def after_curve_edit(self, final=True, from_curves=False):
         """The graph editor changed keyframes: show it in the timeline, the settings panel and the preview."""
         self.dirty = True
         self.timeline.update()
@@ -2048,8 +2133,14 @@ class MainWindow(QMainWindow):
             self._update_title()
             self._show_props()
             self.reload_preview()
-        elif not self._curve_timer.isActive():
-            self._curve_timer.start()
+            cw = getattr(self, "curves_win", None)
+            if cw is not None and cw.isVisible() and not from_curves:
+                cw.follow()
+        else:
+            if getattr(self, "_curve_timer", None) is None:
+                self._curve_timer = QTimer(self, singleShot=True, interval=60, timeout=self.reload_preview)
+            if not self._curve_timer.isActive():
+                self._curve_timer.start()
 
     def _canvas_changed(self, key):
         w, h = RESOLUTIONS[key]
@@ -2759,8 +2850,23 @@ class MainWindow(QMainWindow):
             m.addAction("Cut", self.cut_clips)
         if self.clipboard:
             m.addAction("Paste at playhead", self.paste_clips)
-        if ref is not None and c.keyframes:
-            m.addAction("Animation curves… (graph editor)", lambda: self.open_curves(ref))
+        if ref is not None and c.kind != "audio":
+            am = m.addMenu("Animate")
+            on_main = ref[0] == -1
+            for title, names, fn in (("In", A.IN_PRESETS, A.apply_in), ("Out", A.OUT_PRESETS, A.apply_out),
+                                     ("Loop", A.LOOP_PRESETS, None)):
+                sm = am.addMenu(title)
+                for n in names:
+                    sm.addAction(n, lambda _=False, n=n, t=title: self.quick_animate(t, n))
+            am.addSeparator()
+            am.addAction("More… (with preview)", lambda: self.animate_dialog(ref))
+            if c.keyframes:
+                am.addAction("Animation curves… (graph editor)", lambda: self.open_curves(ref))
+                am.addAction("Copy animation", self.copy_animation)
+            if getattr(self, "_anim_clip", None):
+                am.addAction("Paste animation", self.paste_animation)
+            if c.keyframes:
+                am.addAction("Remove animation", self.remove_animation)
         if ref is not None and c.kind != "text":
             m.addAction(make_icon("fx_copy"), "Copy effects", self.copy_effects)
         if ref is not None and self._fx_clip is not None:
@@ -4786,6 +4892,31 @@ class MainWindow(QMainWindow):
                 if r_ == tuple(ref):
                     rect = rect_; break
         self.preview.show_selection(rect)
+        c = self.timeline.clip_of(ref) if ref is not None and ref[0] >= 0 else None
+        self.preview.show_path(c if c is not None and c.kind != "audio" and self.motion_paths_on() else None)
+
+    def _toggle_paths(self):
+        self._paths_on = self.paths_act.isChecked()
+        self._update_sel_box()
+
+    def motion_paths_on(self):
+        return getattr(self, "_paths_on", True)
+
+    def _set_key_xy(self, c, kt, x, y):
+        """Move the motion-path point at clip time kt: x and y keyframes there (made if missing)."""
+        for prop, attr, v in (("x", "pip_x", x), ("y", "pip_y", y)):
+            keys = (c.keyframes or {}).get(prop)
+            if not keys:
+                c.keyframes = c.keyframes or {}
+                base = getattr(c, attr)
+                c.keyframes[prop] = keys = [[0.0, base, "smooth"]] if kt > 0.04 else []
+            for k in keys:
+                if abs(k[0] - kt) < 0.006:
+                    k[1] = v; break
+            else:
+                ease = E.key_ease(next((k for k in reversed(sorted(keys)) if k[0] < kt), [0, 0, "smooth"]))
+                keys.append([round(kt, 3), v] + ([] if ease == "linear" else [ease]))
+                keys.sort(key=lambda k: k[0])
 
     def _handle_at(self, rect, pt):
         tol = 9 * self.preview.px()
@@ -4812,6 +4943,17 @@ class MainWindow(QMainWindow):
             return False
         items = self._preview_items()
         sel = tuple(self.timeline.sel) if self.timeline.sel is not None else None
+        kt = self.preview.path_key_at(pt) if self.preview.path_item.isVisible() else None
+        if kt is not None and sel is not None:          # a ◆ of the motion path: drag it
+            c = self.timeline.clip_of(sel)
+            if c is not None:
+                if self.playing:
+                    self.pause()
+                self._pdrag = dict(mode="pathkey", ref=sel, clip=c, kt=kt, start=QPointF(pt), moved=False,
+                                   x=E.kf_value(c, "x", kt, c.pip_x), y=E.kf_value(c, "y", kt, c.pip_y),
+                                   deck=self.preview.extra.get(sel))
+                self.preview.viewport().setCursor(Qt.ClosedHandCursor)
+                return True
         hit = None
         for it in items:                    # a corner handle of the selected item wins
             if it[0] == sel and self._handle_at(it[3], pt) >= 0:
@@ -4848,6 +4990,9 @@ class MainWindow(QMainWindow):
             # hover feedback
             cur = Qt.ArrowCursor
             sel = tuple(self.timeline.sel) if self.timeline.sel is not None else None
+            if self.preview.path_item.isVisible() and self.preview.path_key_at(pt) is not None:
+                self.preview.viewport().setCursor(Qt.SizeAllCursor)
+                return False
             for ref, _deck, _c, rect in self._preview_items():
                 if ref == sel and self._handle_at(rect, pt) >= 0:
                     cur = Qt.SizeFDiagCursor; break
@@ -4862,6 +5007,14 @@ class MainWindow(QMainWindow):
                 return True
             self.snapshot()
             d["moved"] = True
+        if d["mode"] == "pathkey":
+            c = d["clip"]
+            self._set_key_xy(c, d["kt"], round(max(-0.5, min(1.5, d["x"] + dx / W)), 4),
+                             round(max(-0.5, min(1.5, d["y"] + dy / H)), 4))
+            if d["deck"] is not None:
+                self._redraw_item(d["deck"], c)
+            self.preview.show_path(c)
+            return True
         c, local = d["clip"], d["local"]
         if d["mode"] == "move":
             x, y = d["x"] + dx / W, d["y"] + dy / H
@@ -4898,6 +5051,8 @@ class MainWindow(QMainWindow):
             deck.text_frame(c, local)
         r = self._overlay_rect(deck, c)
         self.preview.show_selection(r)
+        if self.preview.path_item.isVisible() or E.has_kf(c, "x") or E.has_kf(c, "y"):
+            self.preview.show_path(c if self.motion_paths_on() else None)
 
     def preview_release(self, pt, e):
         d = self._pdrag
@@ -5847,7 +6002,8 @@ SHORTCUTS = [
         ("Ctrl+5 / Ctrl+6 / Ctrl+7", "Effects / transitions / fonts and titles"),
         ("K", "Add / remove a keyframe on the selected setting (one with a ◇ button)"),
         ("Shift+K", "Remove that keyframe"), ("Alt+← / Alt+→", "Previous / next keyframe of the clip"),
-        ("Ctrl+Alt+K", "Colour scopes"), ("Ctrl+Alt+G", "Animation curves (graph editor)")]),
+        ("Ctrl+Alt+K", "Colour scopes"), ("Ctrl+Alt+G", "Animation curves (graph editor)"),
+        ("Ctrl+Alt+N", "Animate: in / out / loop presets"), ("Ctrl+Alt+Shift+C / V", "Copy / paste animation")]),
     ("Workspace", [
         ("Ctrl+1 / 2 / 3 / 4", "Media / effects / audio / text panel"),
         ("Ctrl+Shift+F / F11", "Fullscreen preview (Esc to leave)"), ("Ctrl+`", "Show / hide the timeline"),

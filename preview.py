@@ -9,22 +9,43 @@ import ui_base as B
 class _TransitionFx(QGraphicsEffect):
     """Pixelize, dissolve-mask or tint one preview layer while a transition plays (no-op otherwise)."""
 
+    BLEND = {"screen": QPainter.CompositionMode_Screen, "add": QPainter.CompositionMode_Plus,
+             "lighten": QPainter.CompositionMode_Lighten, "multiply": QPainter.CompositionMode_Multiply,
+             "darken": QPainter.CompositionMode_Darken, "overlay": QPainter.CompositionMode_Overlay,
+             "difference": QPainter.CompositionMode_Difference}
+
     def __init__(self):
         super().__init__()
         self.mode, self.k, self.mask, self.tint = "", 1, None, None
+        self.blend = None
 
-    def set(self, mode="", k=1, mask=None, tint=None):
-        changed = (mode, k, tint) != (self.mode, self.k, self.tint) or mask is not self.mask
-        self.mode, self.k, self.mask, self.tint = mode, k, mask, tint
-        on = bool(mode) and not (mode == "pixel" and k <= 1) and not (mode == "tint" and not tint)
+    def _sync(self, changed):
+        on = (bool(self.mode) and not (self.mode == "pixel" and self.k <= 1)
+              and not (self.mode == "tint" and not self.tint)) or self.blend is not None
         if self.isEnabled() != on:
             self.setEnabled(on)        # off = the layer draws directly, no extra cost
         elif changed and on:
             self.update()
 
+    def set(self, mode="", k=1, mask=None, tint=None):
+        changed = (mode, k, tint) != (self.mode, self.k, self.tint) or mask is not self.mask
+        self.mode, self.k, self.mask, self.tint = mode, k, mask, tint
+        self._sync(changed)
+
+    def set_blend(self, name):
+        """Blend the layer with what is under it (screen, multiply, …), like the export."""
+        b = self.BLEND.get(name or "")
+        if b != self.blend:
+            self.blend = b
+            self._sync(True)
+
     def draw(self, p):
-        if not self.mode or (self.mode == "pixel" and self.k <= 1) or (self.mode == "tint" and not self.tint):
+        plain = not self.mode or (self.mode == "pixel" and self.k <= 1) or (self.mode == "tint" and not self.tint)
+        if plain and self.blend is None:
             self.drawSource(p)
+            return
+        if plain:
+            p.save(); p.setCompositionMode(self.blend); self.drawSource(p); p.restore()
             return
         pm = self.sourcePixmap(Qt.DeviceCoordinates)
         off = self.sourceBoundingRect(Qt.DeviceCoordinates).topLeft().toPoint()
@@ -46,7 +67,10 @@ class _TransitionFx(QGraphicsEffect):
             q.setCompositionMode(QPainter.CompositionMode_SourceAtop)
             q.fillRect(pm.rect(), QColor(*self.tint))
             q.end()
-        p.save(); p.setWorldTransform(QTransform()); p.drawPixmap(off, pm); p.restore()
+        p.save(); p.setWorldTransform(QTransform())
+        if self.blend is not None:
+            p.setCompositionMode(self.blend)
+        p.drawPixmap(off, pm); p.restore()
 
 
 _DISSOLVE_NOISE = None
@@ -627,6 +651,7 @@ class Deck:
         """Position/size/opacity of an overlay clip (picture-in-picture), keyframes included."""
         W, H = self.preview.W, self.preview.H
         self.reset_effect()
+        self.fx.set_blend(getattr(clip, "blend", "normal"))
         self.animate(clip, local)
         if clip.kind == "text":           # text positions itself (opacity keyframes in text_frame)
             self.container.setOpacity(1.0 if E.has_kf(clip, "opacity") else max(0.0, min(1.0, clip.opacity)))
@@ -649,6 +674,7 @@ class Deck:
         c.setScale(1.0)
         c.setRotation(0.0)
         c.setVisible(True)
+        self.fx.set_blend(None)
         self.fx.set()
 
 
@@ -692,6 +718,18 @@ class Preview(QGraphicsView):
         self.guides = [QGraphicsRectItem() for _ in range(2)]   # centre lines shown while snapping
         for g in self.guides:
             g.setPen(gpen); g.setZValue(999); g.setVisible(False); self.scene_.addItem(g)
+        # motion path of the selected overlay: its route, a bead every 0.1 s (close beads = slow), ◆ per keyframe
+        ppen = QPen(QColor(255, 255, 255, 200), 2, Qt.DashLine); ppen.setCosmetic(True)
+        upen = QPen(QColor(0, 0, 0, 120), 4); upen.setCosmetic(True)
+        self.path_under = QGraphicsPathItem(); self.path_under.setPen(upen); self.path_under.setZValue(997)
+        self.path_under.setVisible(False); self.scene_.addItem(self.path_under)
+        self.path_item = QGraphicsPathItem(); self.path_item.setPen(ppen); self.path_item.setZValue(998)
+        self.path_item.setVisible(False); self.scene_.addItem(self.path_item)
+        bpen = QPen(QColor(255, 255, 255, 150), 3, Qt.SolidLine, Qt.RoundCap); bpen.setCosmetic(True)
+        self.bead_item = QGraphicsPathItem(); self.bead_item.setPen(bpen); self.bead_item.setZValue(998)
+        self.bead_item.setVisible(False); self.scene_.addItem(self.bead_item)
+        self.path_keys = []                      # [(clip time, scene point)]
+        self.path_dots = []
         self.setMouseTracking(True)
         self.setAcceptDrops(False)              # files dropped on the preview go to the window
         self.viewport().setAcceptDrops(False)
@@ -714,6 +752,51 @@ class Preview(QGraphicsView):
         r = 5 * self.px()
         for h, p in zip(self.handles, (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight())):
             h.setRect(p.x() - r, p.y() - r, 2 * r, 2 * r)
+
+    def show_path(self, clip):
+        """Draw the motion path of an overlay whose position is keyframed (None hides it)."""
+        times = sorted({round(k[0], 4) for p in ("x", "y") for k in ((clip.keyframes or {}).get(p) or [])}) \
+            if clip is not None else []
+        on = len(times) >= 2
+        self.path_item.setVisible(on); self.bead_item.setVisible(on); self.path_under.setVisible(on)
+        for d in self.path_dots:
+            d.setVisible(False)
+        self.path_keys = []
+        if not on:
+            return
+        W, H = self.W, self.H
+        pos = lambda t: QPointF(E.kf_value(clip, "x", t, clip.pip_x) * W, E.kf_value(clip, "y", t, clip.pip_y) * H)
+        t0, t1 = times[0], times[-1]
+        n = max(24, int((t1 - t0) * 60))
+        path = QPainterPath(pos(t0))
+        for i in range(1, n + 1):
+            path.lineTo(pos(t0 + (t1 - t0) * i / n))
+        self.path_item.setPath(path); self.path_under.setPath(path)
+        beads = QPainterPath()
+        t = t0
+        while t <= t1 + 1e-6:
+            p = pos(t); beads.moveTo(p); beads.lineTo(p)
+            t += 0.1
+        self.bead_item.setPath(beads)
+        r = 6 * self.px()
+        pen = QPen(QColor(20, 18, 16), 1.5); pen.setCosmetic(True)
+        while len(self.path_dots) < len(times):
+            d = QGraphicsPathItem(); d.setPen(pen); d.setBrush(QColor(ACCENT_HOT)); d.setZValue(1002)
+            self.scene_.addItem(d); self.path_dots.append(d)
+        for t, d in zip(times, self.path_dots):
+            p = pos(t)
+            dia = QPainterPath()
+            dia.moveTo(p.x(), p.y() - r); dia.lineTo(p.x() + r, p.y()); dia.lineTo(p.x(), p.y() + r)
+            dia.lineTo(p.x() - r, p.y()); dia.closeSubpath()
+            d.setPath(dia); d.setVisible(True)
+            self.path_keys.append((t, p))
+
+    def path_key_at(self, pt):
+        tol = 10 * self.px()
+        for t, p in self.path_keys:
+            if abs(p.x() - pt.x()) <= tol and abs(p.y() - pt.y()) <= tol:
+                return t
+        return None
 
     def show_guides(self, vx: bool, hy: bool):
         W, H = self.W, self.H

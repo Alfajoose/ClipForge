@@ -272,7 +272,8 @@ class PackTransition:
 
 # --------------------------------------------------------------------------- registry
 LOADED: list = []          # every Pack found, enabled or not
-_ADDED = {"looks": [], "transitions": [], "styles": [], "templates": [], "stickers": [], "fonts": [], "presets": []}
+_ADDED = {"looks": [], "transitions": [], "styles": [], "templates": [], "stickers": [], "fonts": [], "presets": [],
+          "animations": []}
 
 TEXT_KEYS = {"text": str, "text_color": str, "text_size": (int, float), "outline": (int, float), "shadow": bool,
              "text_box": bool, "text_anim": str, "pip_x": (int, float), "pip_y": (int, float), "font": str,
@@ -433,6 +434,27 @@ def _register(pack: Pack, m: dict):
             raise PackError(f"export preset “{n}”: quality must be one of {', '.join(E.QUALITY)}")
         staged["presets"].append((n, (fmt, res, fps, q)))
 
+    import anim as A
+    for it in _items(m, "animations"):
+        n = _name(it, A.PACK_ANIMS, pack)
+        props = it.get("props")
+        if not isinstance(props, dict) or not props:
+            raise PackError(f"animation “{n}” needs \"props\": {{\"scale\": [[time, value, \"mul\"], …]}}")
+        clean = {}
+        for p, ks in props.items():
+            if p not in A.ANIM_PROPS:
+                raise PackError(f"animation “{n}”: unknown setting {p!r} (use {', '.join(A.ANIM_PROPS)})")
+            if not isinstance(ks, list) or not ks or len(ks) > 400:
+                raise PackError(f"animation “{n}”: {p} needs a list of keyframes")
+            rows = []
+            for k in ks:
+                if not (isinstance(k, list) and len(k) >= 3 and all(isinstance(v, (int, float)) for v in k[:2])
+                        and k[2] in ("mul", "add") and (len(k) < 4 or E.key_ease([0, 0, k[3]]) == k[3])):
+                    raise PackError(f"animation “{n}”: each keyframe is [time, value, \"mul\" or \"add\", ease]")
+                rows.append([float(k[0]), float(k[1]), k[2]] + list(k[3:4]))
+            clean[p] = rows
+        staged["animations"].append((n, {"props": clean}))
+
     # everything checked: now add it
     for n, chain, lut in staged["looks"]:
         E.FILTERS[n] = chain
@@ -456,16 +478,19 @@ def _register(pack: Pack, m: dict):
     for n, preset in staged["presets"]:
         D.EXPORT_PRESETS[n] = preset
         D.PACK_PRESETS.append(n)
+    for n, data in staged["animations"]:
+        A.PACK_ANIMS[n] = data
     for k in _ADDED:
         _ADDED[k] += [x[0] for x in staged[k]]
     pack.items = {"looks": [x[0] for x in staged["looks"]], "transitions": [(x[0], x[1]) for x in staged["transitions"]],
                   "text styles": [x[0] for x in staged["styles"]], "templates": [x[0] for x in staged["templates"]],
                   "stickers": [x[0] for x in staged["stickers"]], "fonts": list(staged.get("font_names", [])),
-                  "export presets": [x[0] for x in staged["presets"]]}
+                  "export presets": [x[0] for x in staged["presets"]],
+                  "animations": [x[0] for x in staged["animations"]]}
     pack.contents = {"looks": len(staged["looks"]), "transitions": len(staged["transitions"]),
                      "text styles": len(staged["styles"]), "templates": len(staged["templates"]),
                      "stickers": len(staged["stickers"]), "fonts": len(staged["fonts"]),
-                     "export presets": len(staged["presets"])}
+                     "export presets": len(staged["presets"]), "animations": len(staged["animations"])}
 
 
 def _add_font(family, regular, bold) -> str | None:
@@ -513,7 +538,7 @@ def _snapshot():
     return (dict(E.FILTERS), dict(E.PACK_LOOK_LUTS), dict(E.TRANSITIONS), dict(E.TRANSITION_LABEL),
             dict(E.PACK_TRANSITIONS), dict(B.TEXT_PRESETS), dict(B.TEXT_TEMPLATES), dict(B.PACK_STICKERS),
             list(B.STICKERS), dict(E.TEXT_FONTS), dict(D.EXPORT_PRESETS), list(D.PACK_PRESETS),
-            {k: list(v) for k, v in _ADDED.items()})
+            {k: list(v) for k, v in _ADDED.items()}, dict(__import__("anim").PACK_ANIMS))
 
 
 def _restore(saved):
@@ -527,6 +552,8 @@ def _restore(saved):
     D.PACK_PRESETS[:] = saved[11]
     for k, v in saved[12].items():
         _ADDED[k] = list(v)
+    if len(saved) > 13:
+        _restore_dict(__import__("anim").PACK_ANIMS, saved[13])
 
 
 def load_all(settings=None, log=None) -> list:
