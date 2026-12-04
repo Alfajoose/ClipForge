@@ -23,6 +23,11 @@ from panels import *  # noqa: F401,F403
 from dialogs import *  # noqa: F401,F403
 
 
+
+def _on_start_fail(proc, cb):
+    """QProcess sends no finished() when the program cannot start at all: call `cb` then instead."""
+    proc.errorOccurred.connect(lambda err: cb() if err == QProcess.FailedToStart else None)
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -576,6 +581,7 @@ class MainWindow(QMainWindow):
         newp = E.Project.from_dict(d)
         self.project.__dict__.update(newp.__dict__)
         self.timeline.sel = sel if self.timeline.clip_of(sel) is not None else None
+        self.timeline.multi = [r for r in self.timeline.multi if self.timeline.clip_of(r) is not None]
         self._refresh_all()
 
     def undo(self):
@@ -1164,6 +1170,7 @@ class MainWindow(QMainWindow):
             self._next_proxy()
         p.readyReadStandardOutput.connect(progress)
         p.finished.connect(finished)
+        _on_start_fail(p, lambda: finished(-1))
         self.proxy_bar.setValue(0)
         self.proxy_lbl.setText(f"Smooth preview copy {self._proxy_done + 1}/{n} · {self.proxy_bar.value()}%")
         self.proxy_bar.setToolTip(f"Making a light copy of {os.path.basename(info.path)} so the preview plays smoothly.\n"
@@ -1884,6 +1891,7 @@ class MainWindow(QMainWindow):
             proc.kill()
 
         proc.finished.connect(done)
+        _on_start_fail(proc, lambda: done(-1, None))
         dlg.canceled.connect(cancel)
         proc.start(args[0], args[1:])
         self._rev_proc = proc
@@ -2302,6 +2310,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Playing 8 seconds of the cleaned-up audio", 4000)
             self._listen_done = True
         proc.finished.connect(done)
+        _on_start_fail(proc, lambda: done(-1, None))
         proc.start(args[0], args[1:])
 
     def set_tool(self, tool):
@@ -3859,6 +3868,7 @@ class MainWindow(QMainWindow):
                 except RuntimeError:      # the window closed while ffmpeg was working
                     pass
         proc.finished.connect(done)
+        _on_start_fail(proc, lambda: done(-1, None))
         proc.start(args[0], args[1:])
 
     def seek(self, t: float):
@@ -4162,7 +4172,8 @@ class MainWindow(QMainWindow):
                 on_finished(False, encoder)
             else:
                 tail = "".join(log_lines)[-2500:]
-                QMessageBox.critical(self, "Export failed", f"FFmpeg exited with code {code}.\n\n{tail}")
+                head = "FFmpeg could not be started." if code == -1 else f"FFmpeg exited with code {code}."
+                QMessageBox.critical(self, "Export failed", f"{head}\n\n{tail}")
 
         def start_step():
             n = state["step"]
@@ -4203,9 +4214,16 @@ class MainWindow(QMainWindow):
                     return
                 finish(code)
 
+            def on_error(err):
+                if err == QProcess.FailedToStart:     # no finished() follows: end the export here
+                    log_lines.append(f"Could not start FFmpeg ({args[0]}): {proc.errorString()}")
+                    state["proc"] = None
+                    finish(-1)
+
             proc.readyReadStandardOutput.connect(on_out)
             proc.readyReadStandardError.connect(on_err)
             proc.finished.connect(on_done)
+            proc.errorOccurred.connect(on_error)
             proc.start(args[0], args[1:])
 
         def on_cancel():

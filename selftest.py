@@ -575,6 +575,13 @@ def run_selftest(app, win, app_module) -> None:
         win.run_export(proj, out, "MP4 (H.264)", "Small file", fake, on_finished=guarded_cb(done))
 
     def sectioned_test():
+        # --- undo never leaves the multi-selection pointing at clips that are gone
+        win.snapshot()
+        win.project.clips.append(win.project.clips[-1].copy()); win._refresh_all()
+        win.timeline.select_all()
+        win.undo()
+        check(all(win.timeline.clip_of(r_) is not None for r_ in win.timeline.multi),
+              f"undo after select-all keeps the selection valid ({win.timeline.multi})")
         # --- long timelines export in sections (low memory) and join seamlessly
         sp = E.Project(width=320, height=180, fps=30, music_path=mus, music_volume=0.5, music_fade_out=2.0,
                        loudness=-14.0)
@@ -586,6 +593,15 @@ def run_selftest(app, win, app_module) -> None:
         ov.clips.append(E.Clip(path=img, kind="image", src_duration=5.0, out_point=5.0, start=12.0,
                                pip_scale=0.3, pip_x=0.8, pip_y=0.2))
         sp.tracks.append(ov)
+        fp_ = E.Project(width=320, height=180, fps=30)
+        fp_.clips.append(E.Clip(path=vid, kind="video", src_duration=60.0, out_point=30.0, fade_in=12.0,
+                                fade_out=15.0))
+        fcuts_ = [a_ for a_, _b in E.preview_segments(fp_, 10.0)][1:]
+        check(all(12.0 <= x_ <= 15.0 for x_ in fcuts_),
+              f"pieces never start inside a fade ({fcuts_})")
+        rv_ = copy.deepcopy(fp_); rv_.clips[0].fade_in = rv_.clips[0].fade_out = 0.0; rv_.clips[0].reverb = 0.5
+        check(len(E.preview_segments(rv_, 10.0)) > 1 and len(E.preview_segments(rv_, 10.0, strict=True)) == 1,
+              "export never cuts through echo / reverb tails")
         so = os.path.join(work, "sectioned.mp4")
         steps, scratch = E.export_steps(sp, so + ".probe.mp4", "MP4 (H.264)", "Fast")
         check(len(steps) >= 4, f"a long timeline exports in sections ({len(steps) - 1} parts)")

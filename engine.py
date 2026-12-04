@@ -2150,18 +2150,38 @@ def _splittable(c) -> bool:
     return c.kind in ("video", "audio", "image") and not ramp_segments(c)
 
 
-def _cut_ok(project, t: float, starts: list) -> bool:
+def _stateful_audio(c) -> bool:
+    """Sound effects that carry over time (echo tails, adaptive noise reduction, compression)."""
+    return c.kind in ("video", "audio") and c.has_audio and not c.muted and (
+        c.reverb > 0.01 or bool(VOICE_FX.get(c.voice_fx)) or c.denoise > 0.001 or bool(c.voice_enhance))
+
+
+def _inside_clip_ok(c, s0: float, t: float, strict: bool) -> bool:
+    """May a piece boundary fall at timeline time t, inside clip c (which starts at s0)?"""
+    eps = 1e-4
+    if not (s0 + eps < t < s0 + c.duration - eps):
+        return True
+    if not _splittable(c) or (strict and _stateful_audio(c)):
+        return False
+    if c.fade_in > 0 and t < s0 + min(c.fade_in, c.duration) - eps:
+        return False                      # a cut would lose the rest of the fade
+    if c.fade_out > 0 and t > s0 + c.duration - min(c.fade_out, c.duration) + eps:
+        return False
+    return True
+
+
+def _cut_ok(project, t: float, starts: list, strict: bool = False) -> bool:
     eps = 1e-4
     for i in range(len(project.clips) - 1):
         d = project.transition_length(i)
         if d > 0 and starts[i + 1] - eps <= t <= starts[i + 1] + d + eps:
             return False                  # never inside a transition
     for i, c in enumerate(project.clips):
-        if starts[i] + eps < t < starts[i] + c.duration - eps and not _splittable(c):
+        if not _inside_clip_ok(c, starts[i], t, strict):
             return False
     for ti, tr in enumerate(project.tracks):
         for ci, c in enumerate(tr.clips):
-            if c.start + eps < t < c.start + c.duration - eps and not _splittable(c):
+            if not _inside_clip_ok(c, c.start, t, strict):
                 return False
             d = project.track_transition_length(ti, ci)
             nb = tr.clips[ci + 1] if d > 0 else None
@@ -2170,8 +2190,9 @@ def _cut_ok(project, t: float, starts: list) -> bool:
     return True
 
 
-def preview_segments(project, target: float = SEG_TARGET) -> list:
-    """[(a, b)] pieces covering the timeline, on whole frames, cut preferably where clips meet."""
+def preview_segments(project, target: float = SEG_TARGET, strict: bool = False) -> list:
+    """[(a, b)] pieces covering the timeline, on whole frames, cut preferably where clips meet.
+    `strict` (export): never cut through a clip whose sound effects carry over time."""
     total = project.duration
     if total <= 0:
         return []
@@ -2194,11 +2215,11 @@ def preview_segments(project, target: float = SEG_TARGET) -> list:
             break
         nxt = None
         for e in edges:                  # a clip boundary a little after the target length…
-            if last + target <= e <= last + target * 1.8 and _cut_ok(project, e, st):
+            if last + target <= e <= last + target * 1.8 and _cut_ok(project, e, st, strict):
                 nxt = e; break
         if nxt is None:                  # …or a point inside a clip
             for g in grid:
-                if g >= last + target and g < end - 1.0 and _cut_ok(project, g, st):
+                if g >= last + target and g < end - 1.0 and _cut_ok(project, g, st, strict):
                     nxt = g; break
         if nxt is None:
             break
@@ -2281,7 +2302,7 @@ def export_steps(project: Project, output: str, fmt: str = "MP4 (H.264)", qualit
         if sections is None:
             sections = total >= 30.0 or _input_count(project) >= 8
         if sections:
-            segs = preview_segments(project, EXPORT_SECTION)
+            segs = preview_segments(project, EXPORT_SECTION, strict=True)
     if len(segs) < 2:
         args, wd = build_export_command(project, output, fmt, quality, encoder=encoder, hevc=hevc,
                                         target_mb=target_mb)
