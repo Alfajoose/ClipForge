@@ -1,0 +1,36 @@
+ClipForge
+Copyright (c) 2026 Alfajoose. All rights reserved.
+
+1. The source code
+
+The source code in this repository is published so that people can read it. It is not open source.
+Except as allowed in section 2, you may not copy, modify, merge, publish, distribute, sublicense or
+sell this source code, in whole or in part, or use it in another program, without written permission
+from the copyright holder.
+
+Viewing the code on GitHub, and the copies GitHub itself makes when someone uses its "Fork" button,
+are allowed as GitHub's Terms of Service require. Such a fork gives no permission to use the code in
+any other way.
+
+2. The ClipForge app
+
+You may download, install and use the released ClipForge app (the installer and the zip on the
+Releases page) free of charge, for personal or commercial video projects. The videos you make with it
+are yours. You may not sell the app itself, or republish it as your own.
+
+3. Other people's work included in ClipForge
+
+These parts belong to their authors and stay under their own licences, not this one:
+
+- Lucide icons (https://lucide.dev): ISC licence
+- IBM Plex fonts (https://github.com/IBM/plex): SIL Open Font License 1.1
+- MODNet portrait-matting model (https://github.com/ZHKKKe/MODNet): Apache License 2.0
+- FFmpeg (https://ffmpeg.org), bundled with the app: LGPL / GPL
+- Qt for Python / PySide6 (https://www.qt.io/qt-for-python): LGPL v3
+- faster-whisper and CTranslate2: MIT licence
+- ONNX Runtime: MIT licence
+
+4. No warranty
+
+ClipForge is provided "as is", without warranty of any kind. The copyright holder is not liable for
+any claim, damage or other liability arising from the use of the app or the code.

@@ -442,3 +442,9 @@ SmartScreen trusts an EV certificate straight away; an OV certificate builds up 
 | `installer.iss` | Inno Setup script for the installer |
 | `assets/` | ClipForge's own icon set and logo (`assets/icons/forge`, `assets/clipforge.svg`), with [Lucide](https://lucide.dev) icons (ISC licence) as the fallback, and the [IBM Plex](https://github.com/IBM/plex) Sans, Sans Condensed and Mono fonts (SIL OFL); the build adds the [MODNet](https://github.com/ZHKKKe/MODNet) portrait-matting model (Apache 2.0) |
 | `cutout.py` | Background removal (MODNet via onnxruntime), mask tracking, finding the person for auto reframe |
+
+## Licence
+ClipForge is free to download and use — for personal or commercial videos, and the videos you make are yours.
+The source code is **all rights reserved**: it's public so it can be read, but it may not be copied, reused or
+sold without permission. The icons, fonts, FFmpeg and other parts made by other people keep their own licences.
+See [LICENSE](LICENSE).
