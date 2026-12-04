@@ -56,7 +56,12 @@ class Timeline(QWidget):
         self._tr_drag = False    # a transition is being dragged over the timeline: show where it can go
         self._hover_cut = None
         self._snap_x = None
-        self.tool = "select"       # "select" | "blade"
+        self.tool = "select"       # "select" | "blade" | "hand" | "zoom"
+        self.show_waves = True     # Shift+W
+        self.show_thumbs = True    # Shift+T
+        self.mark_in = None        # I / O: the in and out points (loop playback plays between them)
+        self.mark_out = None
+        self.track_scale = 1.0     # Ctrl+Up / Ctrl+Down
         self.snap_enabled = True
         self.magnet = True         # main track: clips butt up against each other (no gaps)
         self.hover_preview = False
@@ -581,6 +586,27 @@ class Timeline(QWidget):
         if abs(pps - self.pps) > 1e-6:
             self.zoom(pps / self.pps)
 
+    def zoom_to_range(self, a, b):
+        """Show times a..b across the whole view."""
+        if b - a < 1e-3:
+            return
+        vw = self.view_w() - self.HEADER - 16
+        lo, hi = self.zoom_range()
+        self.pps = min(hi, max(lo, vw / (b - a)))
+        self.offset = a * self.pps
+        self._clamp(); self._sync_bar(); self.update()
+        self.zoomChanged.emit()
+
+    def set_track_scale(self, f):
+        """Taller or shorter tracks (Ctrl+Up / Ctrl+Down)."""
+        f = max(0.6, min(2.0, round(f, 2)))
+        self.track_scale = f
+        cls = type(self)
+        self.MAIN_H = int(cls.MAIN_H * f)
+        self.VTRACK_H = int(cls.VTRACK_H * f)
+        self.ATRACK_H = int(cls.ATRACK_H * f)
+        self._clamp(); self._sync_bar(); self.update()
+
     def zoom_to_fit(self):
         self.pps = self.fit_pps()
         self.offset = 0
@@ -662,6 +688,8 @@ class Timeline(QWidget):
         th = int(r.height() - 20)
         strip = B.STRIPS.get(c.path, c.src_duration) if c.kind == "video" else None
         pm = None if strip or c.kind in ("audio", "text") else B.THUMBS.get(c.path)
+        if not self.show_thumbs:
+            strip = pm = None
         if (strip or pm) and r.width() > 20 and th > 8:
             p.setOpacity(0.9 if not ghost else 0.5)
             if strip:
@@ -684,7 +712,7 @@ class Timeline(QWidget):
                     p.drawPixmap(QPointF(x, r.top() + 19), sp)
                     x += sp.width() + 1
             p.setOpacity(1 if not ghost else 0.6)
-        if c.kind == "audio" or (c.kind == "video" and c.has_audio and not c.muted):
+        if self.show_waves and (c.kind == "audio" or (c.kind == "video" and c.has_audio and not c.muted)):
             self._paint_wave(p, c, r, W)
         if c.kind == "text":
             f = QFont(c.font, 11); f.setBold(c.bold)
@@ -1021,6 +1049,16 @@ class Timeline(QWidget):
             xa, xb = self.x_of(a), self.x_of(b)
             if xb > self.HEADER and xa < W:
                 p.fillRect(QRectF(xa, self.RULER_H - 3, max(1.0, xb - xa - 1), 3), col)
+        a, b = self.mark_in, self.mark_out
+        if a is not None or b is not None:      # the in/out range: a band along the ruler
+            a = 0.0 if a is None else a
+            b = self.project.duration if b is None else b
+            xa, xb = self.x_of(a), self.x_of(b)
+            p.fillRect(QRectF(xa, 0, max(1.0, xb - xa), self.RULER_H - 3), QColor(90, 150, 230, 55))
+            p.setPen(QPen(QColor(110, 170, 255), 2))
+            for t_, xx in ((self.mark_in, xa), (self.mark_out, xb)):
+                if t_ is not None:
+                    p.drawLine(QPointF(xx, 0), QPointF(xx, self.RULER_H))
         for m in self.project.markers:
             mx = self.x_of(m)
             flag = QPainterPath()
@@ -1087,7 +1125,13 @@ class Timeline(QWidget):
 
     def mousePressEvent(self, e):
         pos = e.position()
-        if e.button() not in (Qt.LeftButton, Qt.RightButton):
+        if e.button() not in (Qt.LeftButton, Qt.RightButton, Qt.MiddleButton):
+            return
+        if e.button() == Qt.MiddleButton and pos.y() >= self.RULER_H and pos.x() >= self.HEADER:
+            self._drag = {"mode": "pan", "p0": pos, "o0": self.offset, "v0": self.voffset}
+            self.setCursor(Qt.ClosedHandCursor)
+            return
+        if e.button() == Qt.MiddleButton:
             return
         if pos.y() < self.RULER_H:
             if pos.x() < self.HEADER:
@@ -1111,6 +1155,14 @@ class Timeline(QWidget):
                     if br.contains(pos):
                         self.trackAction.emit(row["ti"], action)
                         return
+            return
+        if self.tool == "hand" or e.button() == Qt.MiddleButton:
+            self._drag = {"mode": "pan", "p0": pos, "o0": self.offset, "v0": self.voffset}
+            self.setCursor(Qt.ClosedHandCursor)
+            return
+        if self.tool == "zoom":
+            out = e.button() == Qt.RightButton or bool(e.modifiers() & Qt.AltModifier)
+            self.zoom(1 / 1.5 if out else 1.5, pos.x())
             return
         vh = self.vol_hit(pos) if not e.modifiers() else None
         if vh is not None:
@@ -1213,7 +1265,8 @@ class Timeline(QWidget):
             grab_px = pos.x() - self.rect_of(ref).left()
             self._drag = {"mode": "maybe_move", "x0": pos.x(), "y0": pos.y(), "ref": ref,
                           "grab_px": grab_px, "pos": pos, "click_t": self.t_of(pos.x()),
-                          "group": self.selection() if group else None}
+                          "group": self.selection() if group else None,
+                          "dup": bool(mods & Qt.AltModifier) and not group}
         self.update()
 
     def _marker_menu(self, mi):
@@ -1325,6 +1378,11 @@ class Timeline(QWidget):
             self.edited.emit()
             self.update()
             return
+        if d and d["mode"] == "pan":
+            self.offset = d["o0"] - (pos.x() - d["p0"].x())
+            self.voffset = d["v0"] - (pos.y() - d["p0"].y())
+            self._clamp(); self._sync_bar(); self.update()
+            return
         if d and d["mode"] == "tlen":
             key = d["key"]
             mx = self.join_max(key)
@@ -1356,7 +1414,11 @@ class Timeline(QWidget):
             self.setCursor(Qt.SizeHorCursor if (edge or in_ruler or je) else
                            Qt.PointingHandCursor if hov is not None else
                            Qt.OpenHandCursor if over_clip else Qt.ArrowCursor)
-            if self.tool == "blade" and pos.x() > self.HEADER and pos.y() > self.RULER_H:
+            if self.tool in ("hand", "zoom") and pos.x() > self.HEADER and pos.y() > self.RULER_H:
+                self.setCursor(Qt.OpenHandCursor if self.tool == "hand" else Qt.CrossCursor)
+                self.setToolTip("Drag to move around the timeline" if self.tool == "hand" else
+                                "Click to zoom in · Alt-click or right-click to zoom out")
+            elif self.tool == "blade" and pos.x() > self.HEADER and pos.y() > self.RULER_H:
                 self.setCursor(Qt.SplitHCursor if over_clip else Qt.ArrowCursor)
                 self.setToolTip("Click a clip to cut it here" if over_clip else "")
             else:
@@ -1473,6 +1535,10 @@ class Timeline(QWidget):
         if d and d["mode"] == "trim" and self._edit_timer.isActive():
             self._edit_timer.stop()
             self.edited.emit()
+        if d and d["mode"] == "move" and d.get("dup") and d.get("target") is not None:
+            self._dup_release(d)
+            self.update()
+            return
         if d and d["mode"] == "move" and d.get("live"):
             tgt = d.get("target")
             if tgt is not None and tgt["kind"] == "main":
@@ -1501,6 +1567,71 @@ class Timeline(QWidget):
         if d and d["mode"] == "move" and d.get("target"):
             self.move_clip_to(d["ref"], d["target"])
         self.update()
+
+    def _dup_release(self, d):
+        """Alt+drag: the clip goes where it was dropped and a copy stays where it was."""
+        proj = self.project
+        tr = d["ref"][0]
+        src_i = d.get("orig", d["ref"][1])
+        moved = self.clip_of(d["ref"])
+        if moved is None:
+            return
+        copy_ = moved.copy()
+        if tr == -1:
+            if d.get("live"):
+                # it slid along the main track live: the copy fills the place it left
+                cur = d["ref"][1]
+                others = [c for c in proj.clips if c is not moved]
+                start0 = None
+            else:
+                self.aboutToEdit.emit()
+                start0 = proj.starts()[src_i]
+        else:
+            if not d.get("live"):
+                self.aboutToEdit.emit()
+        tgt = d["target"]
+        if tr == -1 and d.get("live"):
+            if tgt["kind"] == "main":
+                others.insert(src_i, copy_)
+                others.insert(cur + 1 if src_i <= cur else cur, moved)
+                proj.clips[:] = others
+            else:
+                proj.clips.pop(cur)
+                proj.clips.insert(src_i, moved)
+                d["ref"] = (-1, src_i)
+                start0 = proj.starts()[src_i]
+                self.move_clip_to(d["ref"], tgt, snapshot=False)
+                self._put_main_copy(copy_, src_i, start0)
+        elif tr == -1:
+            self.move_clip_to(d["ref"], tgt, snapshot=False)
+            self._put_main_copy(copy_, src_i, start0)
+        else:
+            self.move_clip_to(d["ref"], tgt, snapshot=False)
+            lst = proj.tracks[tr].clips
+            lst.append(copy_)
+            lst.sort(key=lambda c: c.start)
+        self.sel = self._ref_of(moved)
+        self.multi = [self.sel] if self.sel else []
+        self.selectionChanged.emit()
+        self.edited.emit()
+
+    def _put_main_copy(self, copy_, i, start0):
+        proj = self.project
+        if self.magnet:
+            proj.clips.insert(min(i, len(proj.clips)), copy_)
+        else:
+            proj.clips.append(copy_)
+            place_main_clip(proj, copy_, start0)
+
+    def _ref_of(self, clip):
+        for k, c in enumerate(self.project.clips):
+            if c is clip:
+                return (-1, k)
+        for ti, t in enumerate(self.project.tracks):
+            for k, c in enumerate(t.clips):
+                if c is clip:
+                    return (ti, k)
+        return None
 
     def move_clip_to(self, ref, target, snapshot=True):
         """Move a clip to: {"kind": "main", "index"} | {"kind": "track", "ti", "time"} | {"kind": "new", "time"}."""

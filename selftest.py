@@ -689,8 +689,83 @@ def run_selftest(app, win, app_module) -> None:
             nf = int(fr[-1]) if fr else 0
             check(abs(nf - round(sp.duration * 30)) <= 1,
                   f"sectioned export has every frame ({nf}, expected {round(sp.duration * 30)})")
+            shortcuts_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
+
+    def shortcuts_test():
+        """The universal shortcut set: no clashes, each key does its job, nothing fires while typing."""
+        from PySide6.QtTest import QTest
+        from PySide6.QtGui import QAction, QKeySequence
+        from PySide6.QtWidgets import QLineEdit
+        seen = {}
+        for a_ in win.findChildren(QAction):
+            for k_ in a_.shortcuts():
+                if k_.toString():
+                    seen.setdefault(k_.toString(), []).append(a_.text())
+        dup = {k_: v_ for k_, v_ in seen.items() if len(v_) > 1}
+        check(not dup, f"no two commands share a shortcut ({dup})")
+        for k_ in ("Ctrl+K", "Ctrl+M", "Ctrl+Shift+Z", "Shift+Del", "J", "K", "L", "I", "O", "H", "Z", "Shift+Z",
+                   "Ctrl+1", "Ctrl+Shift+F", "Ctrl+Shift+0", "Ctrl+`", "Alt+Left", "Up", "Down"):
+            check(QKeySequence(k_).toString() in seen, f"{k_} is bound")
+        saved = (win.project.to_dict(), list(win.undo_stack), list(win.redo_stack), win.dirty)
+        P0 = E.Project()
+        for _ in range(3):
+            P0.clips.append(E.Clip(path=vid, kind="video", src_duration=6.0, has_audio=True, in_point=0.0, out_point=2.0))
+        win._restore(P0.to_dict())
+        P = win.project
+        win.timeline.magnet = True
+        tl = win.timeline
+
+        by_key = {}
+        for a_ in win.findChildren(QAction):
+            for k_ in a_.shortcuts():
+                by_key[k_.toString()] = a_
+
+        def key(seq):
+            # the action bound to that key (the window may not be the active one while the test runs)
+            a_ = by_key[QKeySequence(seq).toString()]
+            if a_.isEnabled():
+                a_.trigger()
+            QApplication.processEvents()
+        win.seek(0.5); key("Down")
+        check(abs(win.t - 2.0) < 1e-3, f"Down jumps to the next edit point ({win.t:.2f})")
+        key("Up"); check(win.t < 1e-3, "Up jumps back to the previous edit point")
+        win.seek(1.0); key("Shift+Right")
+        check(abs(win.t - (1 + 5 / P.fps)) < 1e-3, "Shift+Right moves 5 frames")
+        win.seek(3.0); key("Ctrl+K"); check(len(P.clips) == 4, "Ctrl+K splits at the playhead")
+        key("Ctrl+Z"); key("Ctrl+Shift+Z"); check(len(P.clips) == 4, "Ctrl+Shift+Z redoes")
+        key("Ctrl+Z")
+        win.seek(2.4); key("T")
+        check(abs(P.clips[1].duration - 1.6) < 0.05, f"T trims the nearer end to the playhead ({P.clips[1].duration:.2f})")
+        key("Ctrl+Z")
+        win.seek(1.0); key("I"); win.seek(2.0); key("O")
+        check(tl.mark_in == 1.0 and tl.mark_out == 2.0, "I / O mark in and out")
+        key("Alt+X"); check(tl.mark_in is None and tl.mark_out is None, "Alt+X clears in / out")
+        win.seek(4.0); key("J"); check(getattr(win, "_rev_rate", 0) == 1, "J plays backwards")
+        key("K"); check(not getattr(win, "_rev_rate", 0) and not win.playing, "K stops")
+        key("H"); check(tl.tool == "hand", "H picks the hand tool"); key("V")
+        key("Shift+Z"); check(abs(tl.pps - tl.fit_pps()) < 1e-6, "Shift+Z fits the timeline")
+        h_ = tl.VTRACK_H; key("Ctrl+Up"); check(tl.VTRACK_H > h_, "Ctrl+Up makes tracks taller"); key("Ctrl+Down")
+        key("Ctrl+6"); check(win.side_stack.currentIndex() == win.side_btns["Transitions"][1], "Ctrl+6 opens transitions")
+        key("Ctrl+1")
+        key("Ctrl+Shift+F"); check(win._focus_mode, "Ctrl+Shift+F: fullscreen preview")
+        win.toggle_focus_mode(False); check(win._hsplit.widget(0).isVisible(), "leaving fullscreen brings the panels back")
+        win.timeline.magnet = False
+        tl.sel = (-1, 1); tl.multi = [(-1, 1)]; key("Shift+Del")
+        check(len(P.clips) == 2 and abs(P.duration - 4.0) < 1e-3, f"Shift+Delete ripple deletes ({P.duration:.2f}s)")
+        win.timeline.magnet = True
+        le = QLineEdit(win); le.show(); le.setFocus(); QApplication.processEvents()
+        n_ = len(P.clips)
+        for k_ in (Qt.Key_Space, Qt.Key_S, Qt.Key_J):
+            QTest.keyClick(le, k_)
+        QApplication.processEvents()
+        check(le.text() == " sj" and not win.playing and not getattr(win, "_rev_rate", 0) and len(P.clips) == n_,
+              f"single-key shortcuts don't fire while typing ({le.text()!r})")
+        le.deleteLater()
+        win.timeline.sel = None; win.timeline.multi = []
+        win._restore(saved[0])
+        win.undo_stack[:], win.redo_stack[:], win.dirty = saved[1], saved[2], saved[3]
 
     def make_speech(path, text):
         """Synthesize speech with the OS voice (Windows SAPI / espeak-ng). False if unavailable."""

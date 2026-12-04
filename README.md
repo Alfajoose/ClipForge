@@ -10,7 +10,7 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   fade in/out, brightness/contrast/saturation, black & white, rotate, mirror
 - **Transitions** between clips: crossfade, dissolve, fade to black/white, wipes, slides,
   circle open/close, zoom, pixelize, radial. Drag one from the *Transitions* tab onto a join
-  (while you drag, every join lights up as a place to drop it), or press **T** for a crossfade at the playhead.
+  (while you drag, every join lights up as a place to drop it), or press **Ctrl+Shift+T** for a crossfade at the playhead.
   Cutting a clip never adds a transition. Click a transition's orange tag to change or remove it, or drag its ends to change its length.
   Each transition is a picture card; hover one to watch it play. Every transition, and clip fades, play live in the preview.
   Transitions work on **every video track**, not just the main one: drop one between two clips on an overlay track and
@@ -27,7 +27,7 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   or pick a ready-made style or template), **Stickers**, **Captions** (auto captions, silence removal, .srt), **Transitions** and **Filters**
   (click a look, previewed on your own clip). The **Player** sits in the middle, clip settings in tabs on the right,
   and **Export** with the auto-save time at the top right
-- **Tool row** above the timeline, all icons (hover for the name and shortcut): Select, Split tool, undo / redo,
+- **Tool row** above the timeline, all icons (hover for the name and shortcut): Select, Split tool, Hand, Zoom, undo / redo,
   split, delete left / right, delete, freeze, reverse, mirror, crop, silences, detach audio, marker, record,
   then the switches Magnet, Snap, Link, Hover preview and Smooth 4K (lit up when on) and the timeline zoom
 - **Drag & drop** files from File Explorer onto the media panel (imports them), the timeline (places them where you
@@ -96,7 +96,7 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   Runs offline on your PC (the speech model downloads once, 75–460 MB). File → Export captions as .srt
 - **Remove silences & filler words** (Ctrl+Shift+X): cuts the quiet pauses out of talking clips and, optionally,
   "um" / "uh"; everything after moves up. Adjust how quiet, how long a pause, and how much breathing room to keep
-- **Edit by text** (Ctrl+Shift+E, or Captions → *Edit by text…*): ClipForge writes out what is said; cross out
+- **Edit by text** (Ctrl+Alt+E, or Captions → *Edit by text…*): ClipForge writes out what is said; cross out
   words (select them and press Delete) and click *Cut the video* — the clips, captions and other tracks are cut to
   match. *Mark all um / uh* crosses out the filler words in one go. Offline
 - **Speed ramps** (Edit tab): Speed up, Slow down, Bullet time, Montage, Jump cut — the speed changes smoothly over
@@ -155,24 +155,115 @@ Double-click **`build.bat`**. It creates:
 - `ClipForge-win64.zip`, which you can copy to any Windows 10/11 PC. Python isn't needed there.
 
 ## Keyboard shortcuts
-| Key | Action | Key | Action |
-|---|---|---|---|
-| Space | Play / pause | S | Split at playhead | 
-| ← / → | Frame step | Q / W | Trim start / end to playhead |
-| J / L | −5 s / +5 s | Delete | Delete clip |
-| Home / End | Start / end | Ctrl+D | Duplicate |
-| Ctrl+Z / Ctrl+Y | Undo / redo | Ctrl+← / → | Move clip |
-| Ctrl+E | Export | Ctrl+S | Save project |
-| T | Crossfade at playhead | F1 | All shortcuts |
-| V / B | Select / blade tool | M | Add / remove marker |
-| C | Crop clip | N | Toggle snapping |
-| Ctrl+R | Record voice-over | Ctrl+Shift+V / A | Add video / audio track |
-| Ctrl+Shift+C | Auto captions | Ctrl+Shift+X | Remove silences & filler words |
-| Ctrl+T | Add text | Ctrl+C / X / V | Copy / cut / paste at playhead |
-| Ctrl+Shift+D | Detach audio | Shift+F | Freeze frame |
-| Ctrl+Shift+R | Reverse clip | Ctrl+A | Select all clips |
-| Ctrl+Shift+E | Edit by text | Ctrl+Alt+C / V | Copy / paste effects |
-| Ctrl+Shift+K | Colour scopes | | |
+Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while you are typing in a text or number box.
+
+**General**
+
+| Key | Action |
+|---|---|
+| Ctrl+N | New project |
+| Ctrl+O | Open project |
+| Ctrl+S | Save project |
+| Ctrl+Shift+S | Save as |
+| Ctrl+Shift+W | Close project |
+| Ctrl+I | Import media |
+| Ctrl+Z | Undo |
+| Ctrl+Shift+Z / Ctrl+Y | Redo |
+| Ctrl+M / Ctrl+E | Export video |
+| Ctrl+Alt+S | Save the current frame as an image |
+| Ctrl+R | Record voice-over |
+| F1 | This list |
+
+**Timeline editing**
+
+| Key | Action |
+|---|---|
+| Space | Play / pause |
+| Ctrl+K / S | Split clip at playhead |
+| Delete | Delete selected clip |
+| Shift+Delete | Ripple delete (closes the gap) |
+| Alt+drag | Duplicate a clip as you drag it |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste at the playhead |
+| Ctrl+D | Duplicate clip |
+| Ctrl+A | Select all |
+| Ctrl+Shift+A | Deselect all |
+| Ctrl+L | Link audio and overlays to the clip under them |
+| M | Add / remove marker |
+| N | Toggle snapping |
+| , | Insert the media selected in the Media panel at the playhead |
+| Q / W | Delete left / right of the playhead |
+| Ctrl+← / Ctrl+→ | Move clip earlier / later |
+| Ctrl+Alt+C / Ctrl+Alt+V | Copy / paste effects |
+| Shift+F | Freeze frame |
+| Ctrl+Shift+R | Reverse clip |
+| Ctrl+Shift+D | Detach audio |
+| Ctrl+Shift+T | Crossfade at the cut nearest the playhead |
+| Ctrl+Shift+X | Remove silences & filler words |
+
+**Playback & navigation**
+
+| Key | Action |
+|---|---|
+| J | Play backwards (press again for faster) |
+| K | Pause |
+| L | Play forwards |
+| ← / → | Previous / next frame |
+| Shift+← / Shift+→ | 5 frames back / forward |
+| ↑ / ↓ | Previous / next edit point |
+| Home / End | Beginning / end |
+| I / O | Mark in / out |
+| Alt+X | Clear in / out |
+| Ctrl+Shift+L | Loop playback (between in and out) |
+
+**Tools**
+
+| Key | Action |
+|---|---|
+| V | Select tool |
+| B | Split (blade) tool |
+| T | Trim the nearer end of the clip to the playhead |
+| H | Hand tool (drag to pan) |
+| Z | Zoom tool (click in, Alt-click out) |
+| C | Crop clip |
+
+**Timeline zoom & tracks**
+
+| Key | Action |
+|---|---|
+| + / − | Zoom in / out |
+| Shift+Z | Fit the whole timeline |
+| Alt+Z | Zoom to selection |
+| Ctrl+↑ / Ctrl+↓ | Taller / shorter tracks |
+| Shift+W | Show / hide audio waveforms |
+| Shift+T | Show / hide video thumbnails |
+| Shift+M | Mute the selected clip's track |
+| Shift+H | Hide the selected clip's track |
+| Ctrl+Shift+V | Add video track |
+| Ctrl+Alt+A | Add audio track |
+
+**Text, captions & effects**
+
+| Key | Action |
+|---|---|
+| Ctrl+T | Add text |
+| Ctrl+Shift+C | Auto captions |
+| Ctrl+Alt+E | Edit by text |
+| Ctrl+Alt+T | Text panel |
+| Ctrl+Shift+E | Apply the last look again |
+| Ctrl+5 / Ctrl+6 / Ctrl+7 | Effects / transitions / fonts and titles |
+| K | Add / remove a keyframe on the selected setting (one with a ◇ button) |
+| Shift+K | Remove that keyframe |
+| Alt+← / Alt+→ | Previous / next keyframe of the clip |
+| Ctrl+Shift+K | Colour scopes |
+
+**Workspace**
+
+| Key | Action |
+|---|---|
+| Ctrl+1 / 2 / 3 / 4 | Media / effects / audio / text panel |
+| Ctrl+Shift+F / F11 | Fullscreen preview (Esc to leave) |
+| Ctrl+` | Show / hide the timeline |
+| Ctrl+Shift+0 | Reset layout |
 
 ## Files
 - `clipforge.py` (main window) with `ui_base.py`, `timeline.py`, `preview.py`, `panels.py`, `dialogs.py`: the application

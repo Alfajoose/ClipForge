@@ -17,6 +17,7 @@ import traceback
 
 from ui_base import *  # noqa: F401,F403
 import ui_base as B
+from PySide6.QtWidgets import QLineEdit
 from timeline import *  # noqa: F401,F403
 from preview import *  # noqa: F401,F403
 from panels import *  # noqa: F401,F403
@@ -27,6 +28,32 @@ from dialogs import *  # noqa: F401,F403
 def _on_start_fail(proc, cb):
     """QProcess sends no finished() when the program cannot start at all: call `cb` then instead."""
     proc.errorOccurred.connect(lambda err: cb() if err == QProcess.FailedToStart else None)
+
+class TypingGuard(QObject):
+    """Single-key shortcuts (Space, letters, arrows, Delete…) never fire while you type in a text box or a
+    number field: the key goes to the field. Ctrl/Alt shortcuts and F-keys still work. K and Shift+K on a
+    setting with a keyframe button are meant for that setting, so they go through."""
+    TEXT = (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.ShortcutOverride:
+            fw = QApplication.focusWidget()
+            typing = isinstance(fw, self.TEXT) or (isinstance(fw, QComboBox) and fw.isEditable())
+            if typing and hasattr(fw, "isReadOnly") and fw.isReadOnly():
+                typing = False
+            if typing and not (ev.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)):
+                k = ev.key()
+                if Qt.Key_F1 <= k <= Qt.Key_F35:
+                    return False
+                if k == Qt.Key_K:
+                    win = fw.window()
+                    if hasattr(win, "_focused_key_widget") and win._focused_key_widget() is not None:
+                        ev.ignore()          # don't let the number box swallow it: K is the keyframe key here
+                        return True
+                ev.accept()
+                return True
+        return False
+
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -94,6 +121,7 @@ class MainWindow(QMainWindow):
 
         vsplit = QSplitter(Qt.Vertical)
         top = QSplitter(Qt.Horizontal)
+        self._vsplit, self._hsplit = vsplit, top
 
         # media panel
         left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0)
@@ -273,16 +301,18 @@ class MainWindow(QMainWindow):
         self.tool_actions = {}
         tg = QButtonGroup(self); tg.setExclusive(True)
         for key, icon, label, tip in (("select", "select", "Select", "Select tool: click and drag clips  (V)"),
-                                      ("blade", "blade", "Split tool", "Split tool: click clips to cut them  (B)")):
+                                      ("blade", "blade", "Split tool", "Split tool: click clips to cut them  (B)"),
+                                      ("hand", "hand", "Hand", "Hand tool: drag to move around the timeline  (H)"),
+                                      ("zoom", "zoom_in", "Zoom", "Zoom tool: click to zoom in, Alt-click to zoom out  (Z)")):
             b = tool(icon, label, tip, checkable=True, checked=(key == "select"))
             b.clicked.connect(lambda _=False, k=key: self.set_tool(k))
             tg.addButton(b)
             self.tool_actions[key] = b
         sep()
         tool("undo", "Undo", "Undo  (Ctrl+Z)", self.undo)
-        tool("redo", "Redo", "Redo  (Ctrl+Y)", self.redo)
+        tool("redo", "Redo", "Redo  (Ctrl+Shift+Z)", self.redo)
         sep()
-        tool("split", "Split", "Split at the playhead  (S)", self.split)
+        tool("split", "Split", "Split at the playhead  (Ctrl+K or S)", self.split)
         tool("del_left", "Delete left", "Delete everything left of the playhead in the clip  (Q)", self.trim_start)
         tool("del_right", "Delete right", "Delete everything right of the playhead in the clip  (W)", self.trim_end)
         tool("delete", "Delete", "Delete the selected clip  (Del)", self.delete_clip)
@@ -378,7 +408,7 @@ class MainWindow(QMainWindow):
                                       "QPushButton:hover { background:#ff8547; } QPushButton:pressed { background:#d4531c; }")
         self.export_btn.clicked.connect(self.export)
         self.export_btn.setMinimumWidth(120)
-        self.export_btn.setToolTip("Export the video (Ctrl+E)")
+        self.export_btn.setToolTip("Export the video (Ctrl+M)")
         corner = self._export_corner = QWidget(self); cl = QHBoxLayout(corner); cl.setContentsMargins(0, 3, 8, 3)
         cl.setSpacing(14)
         self.saved_lbl = QLabel("")
@@ -459,7 +489,9 @@ class MainWindow(QMainWindow):
 
         def act(menu, text, slot, shortcut=None):
             a = QAction(text, self)
-            if shortcut:
+            if isinstance(shortcut, (list, tuple)):
+                a.setShortcuts([QKeySequence(k) for k in shortcut])
+            elif shortcut:
                 a.setShortcut(QKeySequence(shortcut))
             a.triggered.connect(slot)
             menu.addAction(a)
@@ -500,14 +532,15 @@ class MainWindow(QMainWindow):
         rec = sub(m, "Recor&d")
         act(rec, "Voice-over…", self.record_voice, "Ctrl+R")
         ex = sub(m, "&Export")
-        when(act(ex, "&Export video…", self.export, "Ctrl+E"), has_clips)
-        when(act(ex, "Save current &frame as image…", self.save_frame, "Ctrl+Shift+F"), has_clips)
+        when(act(ex, "&Export video…", self.export, ["Ctrl+M", "Ctrl+E"]), has_clips)
+        when(act(ex, "Save current &frame as image…", self.save_frame, "Ctrl+Alt+S"), has_clips)
         when(act(ex, "Export captions as subtitles (.srt)…", self.export_srt),
              lambda: any(c.text.strip() for c in self.project.clips) or any(
                  c.kind == "text" for t in self.project.tracks for c in t.clips))
         m.addSeparator()
         when(act(m, "&Save project", self.save_project, "Ctrl+S"), lambda: self.dirty or not self.project_path)
         act(m, "Save project &as…", lambda: self.save_project(True), "Ctrl+Shift+S")
+        act(m, "&Close project", self.new_project, "Ctrl+Shift+W")
         m.addSeparator()
         self._rp_init()
         self.smooth_act = m.addAction("Smooth playback (prepares the preview in the background)")
@@ -522,7 +555,7 @@ class MainWindow(QMainWindow):
         # ---------------- Edit
         m = mb.addMenu("&Edit"); self._watch_menu(m)
         when(act(m, "&Undo", self.undo, "Ctrl+Z"), lambda: bool(self.undo_stack))
-        when(act(m, "&Redo", self.redo, "Ctrl+Y"), lambda: bool(self.redo_stack))
+        when(act(m, "&Redo", self.redo, ["Ctrl+Shift+Z", "Ctrl+Y"]), lambda: bool(self.redo_stack))
         m.addSeparator()
         when(act(m, "Cu&t", self.cut_clips, "Ctrl+X"), has_sel)
         when(act(m, "&Copy", self.copy_clips, "Ctrl+C"), has_sel)
@@ -530,13 +563,15 @@ class MainWindow(QMainWindow):
         when(act(m, "&Duplicate clip", self.duplicate, "Ctrl+D"), one_sel)
         m.addSeparator()
         when(act(m, "De&lete clip", self.delete_clip, "Delete"), has_sel)
+        when(act(m, "Ripple delete (close the gap)", self.ripple_delete, "Shift+Del"), has_sel)
+        when(act(m, "Insert selected media at playhead", self.insert_bin_media, ","), lambda: bool(self._bin_paths()))
         fx = sub(m, "Effects")
         when(act(fx, "Copy e&ffects", self.copy_effects, "Ctrl+Alt+C"), one_sel)
         when(act(fx, "Paste effe&cts", self.paste_effects, "Ctrl+Alt+V"),
              lambda: bool(self._fx_clip) and has_sel())
         m.addSeparator()
         when(act(m, "Select &all clips", lambda: self.timeline.select_all(), "Ctrl+A"), has_clips)
-        when(act(m, "Deselect all", self.deselect_all), has_sel)
+        when(act(m, "Deselect all", self.deselect_all, "Ctrl+Shift+A"), has_sel)
         m.addSeparator()
         act(m, "Add / remove marker", self.toggle_marker, "M")
 
@@ -554,10 +589,11 @@ class MainWindow(QMainWindow):
         tx = sub(m, "Te&xt")
         act(tx, "Add &text", self.add_text, "Ctrl+T")
         when(act(tx, "Auto captions…", self.auto_captions, "Ctrl+Shift+C"), has_clips)
-        when(act(tx, "Edit by text…", self.edit_by_text, "Ctrl+Shift+E"), has_clips)
+        when(act(tx, "Edit by text…", self.edit_by_text, "Ctrl+Alt+E"), has_clips)
         m.addSeparator()
-        when(act(m, "&Split at playhead", self.split, "S"), has_clips)
+        when(act(m, "&Split at playhead", self.split, ["Ctrl+K", "S"]), has_clips)
         tr = sub(m, "T&rim")
+        when(act(tr, "Trim nearest edge to playhead", self.trim_to_playhead, "T"), has_clips)
         when(act(tr, "Trim start to playhead", self.trim_start, "Q"), one_sel)
         when(act(tr, "Trim end to playhead", self.trim_end, "W"), one_sel)
         ar = sub(m, "Arrange")
@@ -565,26 +601,59 @@ class MainWindow(QMainWindow):
         when(act(ar, "Move clip &right", lambda: self.move_clip(1), "Ctrl+Right"), one_sel)
         m.addSeparator()
         tn = sub(m, "Tra&nsitions")
-        when(act(tn, "Add crossfade at playhead", lambda: self.apply_transition_here("fade"), "T"), main_joins)
+        when(act(tn, "Add crossfade at playhead", lambda: self.apply_transition_here("fade"), "Ctrl+Shift+T"), main_joins)
         when(act(tn, "Crossfade between all clips", self.crossfade_all), main_joins)
         when(act(tn, "Remove all transitions", self.remove_all_transitions), main_joins)
         tk = sub(m, "Trac&ks")
         act(tk, "Add video track", lambda: self.add_track("video"), "Ctrl+Shift+V")
-        act(tk, "Add audio track", lambda: self.add_track("audio"), "Ctrl+Shift+A")
+        act(tk, "Add audio track", lambda: self.add_track("audio"), "Ctrl+Alt+A")
+        tk.addSeparator()
+        when(act(tk, "Mute selected clip's track", lambda: self._sel_track_action("mute"), "Shift+M"),
+             lambda: bool(self.timeline.sel and self.timeline.sel[0] >= 0))
+        when(act(tk, "Hide selected clip's track", lambda: self._sel_track_action("hide"), "Shift+H"),
+             lambda: bool(self.timeline.sel and self.timeline.sel[0] >= 0))
+        tk.addSeparator()
+        act(tk, "Taller tracks", lambda: self.timeline.set_track_scale(self.timeline.track_scale + 0.2), "Ctrl+Up")
+        act(tk, "Shorter tracks", lambda: self.timeline.set_track_scale(self.timeline.track_scale - 0.2), "Ctrl+Down")
         m.addSeparator()
         act(m, "Select tool", lambda: self.set_tool("select"), "V")
         act(m, "Split (blade) tool", lambda: self.set_tool("blade"), "B")
+        act(m, "Hand tool (pan the timeline)", lambda: self.set_tool("hand"), "H")
+        act(m, "Zoom tool", lambda: self.set_tool("zoom"), "Z")
         self.snap_act = act(m, "Snapping", lambda: self.snap_btn.toggle(), "N")
         self.snap_act.setCheckable(True)
+        self.link_act = act(m, "Link audio and overlays to clips", lambda: self.link_btn.toggle(), "Ctrl+L")
+        self.link_act.setCheckable(True)
+        m.addSeparator()
+        when(act(m, "Apply last look again", self.apply_last_look, "Ctrl+Shift+E"),
+             lambda: bool(getattr(self, "_last_look", None)))
+        kf = sub(m, "Keyframes")
+        act(kf, "Add / remove keyframe  (K while a setting is selected)", lambda: self.key_k(menu=True))
+        act(kf, "Remove keyframe (focused setting)", lambda: self.key_k(remove=True), "Shift+K")
+        when(act(kf, "Previous keyframe", lambda: self._goto_key(-1), "Alt+Left"), one_sel)
+        when(act(kf, "Next keyframe", lambda: self._goto_key(1), "Alt+Right"), one_sel)
 
         # ---------------- View
         m = mb.addMenu("&View"); self._watch_menu(m)
         act(m, "Play / Pause", self.toggle_play, "Space")
+        pb = sub(m, "&Playback")
+        act(pb, "Play backwards (press again for faster)", self.play_reverse, "J")
+        act(pb, "Pause", self.key_k, "K")
+        act(pb, "Play forwards", self.play_forward, "L")
+        pb.addSeparator()
+        act(pb, "Mark in", lambda: self.set_mark("in"), "I")
+        act(pb, "Mark out", lambda: self.set_mark("out"), "O")
+        when(act(pb, "Clear in / out", lambda: self.set_mark(None), "Alt+X"),
+             lambda: self.timeline.mark_in is not None or self.timeline.mark_out is not None)
+        self.loop_act = act(pb, "Loop playback", self.toggle_loop, "Ctrl+Shift+L")
+        self.loop_act.setCheckable(True)
         act(m, "Previous frame", lambda: self.step(-1), "Left")
         act(m, "Next frame", lambda: self.step(1), "Right")
-        act(m, "Back 5 seconds", lambda: self.seek(self.t - 5), "J")
-        act(m, "Forward 5 seconds", lambda: self.seek(self.t + 5), "L")
+        act(m, "Back 5 frames", lambda: self.step(-5), "Shift+Left")
+        act(m, "Forward 5 frames", lambda: self.step(5), "Shift+Right")
         go = sub(m, "&Go to")
+        act(go, "Previous edit point", lambda: self._goto_edit(-1), "Up")
+        act(go, "Next edit point", lambda: self._goto_edit(1), "Down")
         act(go, "Start", lambda: self.seek(0), "Home")
         act(go, "End", lambda: self.seek(self.project.duration), "End")
         when(act(go, "Previous marker", lambda: self._goto_marker(-1)), lambda: bool(self.project.markers))
@@ -595,9 +664,33 @@ class MainWindow(QMainWindow):
         act(m, "Colour scopes (waveform, vectorscope, histogram)", self.show_scopes, "Ctrl+Shift+K")
         m.addSeparator()
         z = sub(m, "&Zoom timeline")
-        act(z, "Zoom in", lambda: self.timeline.zoom(1.5), "Ctrl+=")
-        act(z, "Zoom out", lambda: self.timeline.zoom(1 / 1.5), "Ctrl+-")
-        act(z, "Zoom to fit", self.timeline.zoom_to_fit, "Ctrl+0")
+        act(z, "Zoom in", lambda: self.timeline.zoom(1.5), ["=", "+", "Ctrl+=", "Ctrl++"])
+        act(z, "Zoom out", lambda: self.timeline.zoom(1 / 1.5), ["-", "Ctrl+-"])
+        act(z, "Fit the whole timeline", self.timeline.zoom_to_fit, ["Shift+Z", "Ctrl+0"])
+        when(act(z, "Zoom to selection", self.zoom_to_selection, "Alt+Z"), has_sel)
+        self.waves_act = act(m, "Show audio waveforms", self._toggle_waves, "Shift+W")
+        self.waves_act.setCheckable(True); self.waves_act.setChecked(True)
+        self.thumbs_act = act(m, "Show video thumbnails", self._toggle_thumbs, "Shift+T")
+        self.thumbs_act.setCheckable(True); self.thumbs_act.setChecked(True)
+        m.addSeparator()
+        pn = sub(m, "P&anels")
+        for key_, name_, label_ in (("Ctrl+1", "Media", "Media"), ("Ctrl+2", "Filters", "Looks / effects"),
+                                    ("Ctrl+3", "Audio", "Audio"), ("Ctrl+4", "Text", "Text"),
+                                    ("Ctrl+5", "Filters", "Effects library"),
+                                    ("Ctrl+6", "Transitions", "Transitions library"),
+                                    ("Ctrl+7", "Text", "Fonts and titles"),
+                                    ("Ctrl+Alt+T", "Text", "Text properties")):
+            act(pn, label_, lambda _=False, n=name_: self.open_panel(n), key_)
+        pn.addSeparator()
+        self.focus_act = act(pn, "Fullscreen preview", self.toggle_focus_mode, ["Ctrl+Shift+F", "F11"])
+        self.focus_act.setCheckable(True)
+        self._esc_act = QAction("Leave fullscreen preview", self)
+        self._esc_act.setShortcut(QKeySequence("Esc")); self._esc_act.setEnabled(False)
+        self._esc_act.triggered.connect(lambda: self.toggle_focus_mode(False))
+        self.addAction(self._esc_act)
+        self.timeline_act = act(pn, "Show timeline", self.toggle_timeline_panel, "Ctrl+`")
+        self.timeline_act.setCheckable(True); self.timeline_act.setChecked(True)
+        act(pn, "Reset layout", self.reset_layout, "Ctrl+Shift+0")
 
         # ---------------- Help
         m = mb.addMenu("&Help")
@@ -630,6 +723,8 @@ class MainWindow(QMainWindow):
                 self.snap_act.setChecked(self.snap_btn.isChecked())
             if hasattr(self, "hover_act"):
                 self.hover_act.setChecked(self.hover_btn.isChecked())
+            if hasattr(self, "link_act"):
+                self.link_act.setChecked(self.link_btn.isChecked())
             if hasattr(self, "smooth_act"):
                 self.smooth_act.setChecked(bool(getattr(self, "_rp_on", False)))
 
@@ -645,6 +740,316 @@ class MainWindow(QMainWindow):
         self.timeline.multi = []
         self._selection_changed()
         self.timeline.update()
+
+    # ---- shortcut commands
+    def _bin_paths(self):
+        b = getattr(self, "bin", None)
+        if b is None:
+            return []
+        return [i.data(Qt.UserRole) for i in b.selectedItems() if i.data(Qt.UserRole) != b.IMPORT_KEY]
+
+    def insert_bin_media(self):
+        """, : put the media selected in the bin into the main track at the playhead (splitting the clip there)."""
+        paths = self._bin_paths()
+        if not paths:
+            self.statusBar().showMessage("Select media in the Media panel first, then press , to insert it", 3500)
+            return
+        P = self.project
+        if not P.clips or self.t >= P.duration - 1e-3:
+            self.add_to_timeline(paths)
+            return
+        idx, start = P.clip_at(self.t)
+        local = self.t - start
+        c = P.clips[idx]
+        if 0.05 < local < c.duration - 0.05:
+            self.timeline.sel = (-1, idx)
+            self.split()
+            idx += 1
+        elif local >= c.duration - 0.05:
+            idx += 1
+        self.add_to_timeline(paths, idx)
+
+    def ripple_delete(self):
+        """Shift+Delete: delete and close the gap, whatever the magnet is set to."""
+        refs = self.timeline.selection()
+        if not refs:
+            self.statusBar().showMessage("Select a clip to ripple delete", 2500)
+            return
+        P = self.project
+        gone = [self.timeline.clip_of(r) for r in refs]
+        gone = [g for g in gone if g is not None]
+        if not gone:
+            return
+        self.snapshot()
+        is_gone = lambda c: any(c is g for g in gone)
+        for tr in P.tracks:
+            out = sorted((c for c in tr.clips if is_gone(c)), key=lambda c: -c.start)
+            for g in out:
+                tr.clips = [c for c in tr.clips if c is not g]
+                end = g.start + g.duration
+                for c in tr.clips:
+                    if c.start >= end - 1e-6:
+                        c.start = max(0.0, c.start - g.duration)
+            tr.clips.sort(key=lambda c: c.start)
+        P.clips[:] = [c for c in P.clips if not is_gone(c)]
+        self.timeline.sel = None
+        self.timeline.multi = []
+        self._refresh_all()
+        self.statusBar().showMessage(f"Ripple deleted {len(gone)} clip(s)", 2000)
+
+    def trim_to_playhead(self):
+        """T: trim whichever end of the clip under the playhead is nearer to it."""
+        sel, c = self._extra_sel_at_playhead()
+        if c is None:
+            if not self.project.clips:
+                return
+            idx, start = self.project.clip_at(self.t)
+            c, local = self.project.clips[idx], self.t - start
+        else:
+            local = self.t - c.start
+        if not (0.05 < local < c.duration - 0.05):
+            self.statusBar().showMessage("Move the playhead inside a clip to trim it", 2500)
+            return
+        if local < c.duration / 2:
+            self.trim_start()
+            self.statusBar().showMessage("Trimmed the start to the playhead", 2000)
+        else:
+            self.trim_end()
+            self.statusBar().showMessage("Trimmed the end to the playhead", 2000)
+
+    def _sel_track_action(self, action):
+        sel = self.timeline.sel
+        if not sel or sel[0] < 0:
+            self.statusBar().showMessage("Select a clip on an extra track first (the main track can't be "
+                                         "muted or hidden)", 3500)
+            return
+        self.on_track_action(sel[0], action)
+
+    def apply_last_look(self):
+        name = getattr(self, "_last_look", None)
+        if not name:
+            self.statusBar().showMessage("Apply a look from the Filters panel first", 3000)
+            return
+        self.apply_look(name)
+
+    def _focused_key_widget(self):
+        kb = getattr(self.props, "kf_btns", {}) or {}
+        w = QApplication.focusWidget()
+        twin = {sl: sp for sp, sl in (getattr(self.props, "sliders", {}) or {}).items()}
+        if w in twin:                     # a slider and its number box share one keyframe button
+            w = twin[w]
+        while w is not None:
+            if w in kb and kb[w].isVisible():
+                return w
+            w = w.parentWidget()
+        return None
+
+    def key_k(self, remove=False, menu=False):
+        """K: add/remove a keyframe on the setting that has focus; anywhere else K pauses."""
+        w = self._focused_key_widget() or (getattr(self, "_last_key_widget", None) if menu else None)
+        if w is not None:
+            self._last_key_widget = w
+            on = self.props.kf_btns[w].isChecked()
+            if remove and not on:
+                return
+            self.props._toggle_key(w)
+            self.statusBar().showMessage("Keyframe removed" if on else "Keyframe added", 1500)
+            return
+        if remove:
+            self.statusBar().showMessage("Click a setting with a ◇ button first, then Shift+K removes its keyframe", 3500)
+            return
+        if menu:
+            self.statusBar().showMessage("Click a setting with a ◇ button first, then press K", 3500)
+            return
+        self.pause()
+
+    def _goto_key(self, d):
+        ref = self.timeline.sel
+        c = self.timeline.clip_of(ref)
+        if c is None:
+            return
+        s0 = self.clip_start(ref)
+        ts = sorted({round(s0 + k[0], 4) for keys in (c.keyframes or {}).values() for k in keys})
+        if not ts:
+            self.statusBar().showMessage("This clip has no keyframes", 2000)
+            return
+        nxt = [t for t in ts if t > self.t + 1e-3] if d > 0 else [t for t in ts if t < self.t - 1e-3]
+        if nxt:
+            self.pause()
+            self.seek(nxt[0] if d > 0 else nxt[-1])
+
+    def _edit_points(self):
+        P = self.project
+        pts = {0.0, round(P.duration, 4)}
+        for s0, c in zip(P.starts(), P.clips):
+            pts.add(round(s0, 4)); pts.add(round(s0 + c.duration, 4))
+        for tr in P.tracks:
+            for c in tr.clips:
+                pts.add(round(c.start, 4)); pts.add(round(c.start + c.duration, 4))
+        return sorted(pts)
+
+    def _goto_edit(self, d):
+        """Up / Down: jump to the previous / next cut or clip edge on any track."""
+        pts = self._edit_points()
+        nxt = [t for t in pts if t > self.t + 1e-3] if d > 0 else [t for t in pts if t < self.t - 1e-3]
+        if nxt:
+            self.pause()
+            self.seek(nxt[0] if d > 0 else nxt[-1])
+
+    def zoom_to_selection(self):
+        refs = self.timeline.selection()
+        spans = []
+        for r in refs:
+            c = self.timeline.clip_of(r)
+            if c is not None:
+                s0 = self.clip_start(r)
+                spans.append((s0, s0 + c.duration))
+        if spans:
+            a, b = min(x for x, _ in spans), max(y for _, y in spans)
+            pad = (b - a) * 0.05
+            self.timeline.zoom_to_range(max(0.0, a - pad), b + pad)
+
+    def _toggle_waves(self):
+        self.timeline.show_waves = not self.timeline.show_waves
+        self.waves_act.setChecked(self.timeline.show_waves)
+        self.timeline.update()
+
+    def _toggle_thumbs(self):
+        self.timeline.show_thumbs = not self.timeline.show_thumbs
+        self.thumbs_act.setChecked(self.timeline.show_thumbs)
+        self.timeline.update()
+
+    # in / out and loop
+    def set_mark(self, which):
+        tl = self.timeline
+        if which is None:
+            tl.mark_in = tl.mark_out = None
+            self.statusBar().showMessage("In and out cleared", 1500)
+        elif which == "in":
+            tl.mark_in = self.t
+            if tl.mark_out is not None and tl.mark_out <= self.t:
+                tl.mark_out = None
+            self.statusBar().showMessage(f"In at {fmt_time(self.t)}", 1500)
+        else:
+            tl.mark_out = self.t
+            if tl.mark_in is not None and tl.mark_in >= self.t:
+                tl.mark_in = None
+            self.statusBar().showMessage(f"Out at {fmt_time(self.t)}", 1500)
+        tl.update()
+
+    def _loop_range(self):
+        tl = self.timeline
+        a = tl.mark_in if tl.mark_in is not None else 0.0
+        b = tl.mark_out if tl.mark_out is not None else self.project.duration
+        b = min(b, self.project.duration)
+        return (a, b) if b - a > 0.05 else (0.0, self.project.duration)
+
+    def toggle_loop(self):
+        self.loop_play = not getattr(self, "loop_play", False)
+        self.loop_act.setChecked(self.loop_play)
+        a, b = self._loop_range()
+        self.statusBar().showMessage(f"Loop playback on: {fmt_time(a)} – {fmt_time(b)}" if self.loop_play
+                                     else "Loop playback off", 2500)
+
+    # J / L
+    def play_reverse(self):
+        if self.project.duration <= 0:
+            return
+        rate = getattr(self, "_rev_rate", 0)
+        if self.playing:
+            self.pause()
+        self._rev_rate = 1 if not rate else min(8, rate * 2)
+        if not hasattr(self, "_rev_timer"):
+            self._rev_timer = QTimer(self, interval=40, timeout=self._rev_tick)
+        self._rev_last = time.monotonic()
+        self._rev_timer.start()
+        self.play_btn.setIcon(make_icon("pause"))
+        self.statusBar().showMessage(f"Playing backwards ×{self._rev_rate}  (K stops, L plays forwards)", 2000)
+
+    def _stop_reverse(self):
+        if getattr(self, "_rev_rate", 0):
+            self._rev_rate = 0
+            self._rev_timer.stop()
+            self.play_btn.setIcon(make_icon("play"))
+
+    def _rev_tick(self):
+        now = time.monotonic()
+        dt, self._rev_last = now - self._rev_last, now
+        t = self.t - dt * self._rev_rate
+        lo = self._loop_range()[0] if getattr(self, "loop_play", False) else 0.0
+        if t <= lo:
+            if getattr(self, "loop_play", False):
+                t = self._loop_range()[1]
+            else:
+                t = 0.0
+                self._stop_reverse()
+        self.t = t
+        self._clock_ref = (now, t)
+        self.render(t, False, exact=False)
+        self._update_time()
+
+    def play_forward(self):
+        self._stop_reverse()
+        if not self.playing:
+            self.play()
+
+    # workspace
+    def open_panel(self, name):
+        if getattr(self, "_focus_mode", False):
+            self.toggle_focus_mode(False)
+        self._hsplit.widget(0).setVisible(True)
+        self.show_side(name)
+
+    def toggle_focus_mode(self, on=None):
+        """Fullscreen preview: hide everything but the player (Esc or Ctrl+Shift+F to come back)."""
+        on = (not getattr(self, "_focus_mode", False)) if on is None else bool(on)
+        if on == getattr(self, "_focus_mode", False):
+            return
+        self._focus_mode = on
+        if on:
+            self._focus_saved = (self._hsplit.sizes(), self._vsplit.sizes(), self.isFullScreen(),
+                                 self.isMaximized(), [self._hsplit.widget(i).isVisible() for i in (0, 2)],
+                                 self._vsplit.widget(1).isVisible())
+            for i in (0, 2):
+                self._hsplit.widget(i).setVisible(False)
+            self._vsplit.widget(1).setVisible(False)
+            self.menuBar().setVisible(False)
+            self.showFullScreen()
+            self.statusBar().showMessage("Fullscreen preview — Esc to go back", 3000)
+        else:
+            hs, vs, was_full, was_max, vis, tl_vis = self._focus_saved
+            for i, v in zip((0, 2), vis):
+                self._hsplit.widget(i).setVisible(v)
+            self._vsplit.widget(1).setVisible(tl_vis)
+            self.menuBar().setVisible(True)
+            if not was_full:
+                self.showMaximized() if was_max else self.showNormal()
+            self._hsplit.setSizes(hs); self._vsplit.setSizes(vs)
+        self.focus_act.setChecked(on)
+        self._esc_act.setEnabled(on)
+
+    def toggle_timeline_panel(self):
+        w = self._vsplit.widget(1)
+        w.setVisible(not w.isVisible())
+        self.timeline_act.setChecked(w.isVisible())
+
+    def reset_layout(self):
+        if getattr(self, "_focus_mode", False):
+            self.toggle_focus_mode(False)
+        for i in range(self._hsplit.count()):
+            self._hsplit.widget(i).setVisible(True)
+        self._vsplit.widget(1).setVisible(True)
+        self.timeline_act.setChecked(True)
+        tot = sum(self._hsplit.sizes()) or 1480
+        self._hsplit.setSizes([int(tot * 360 / 1480), int(tot * 760 / 1480), int(tot * 360 / 1480)])
+        vt = sum(self._vsplit.sizes()) or 830
+        self._vsplit.setSizes([int(vt * 560 / 830), int(vt * 270 / 830)])
+        self.timeline.set_track_scale(1.0)
+        self.timeline.show_waves = self.timeline.show_thumbs = True
+        self.waves_act.setChecked(True); self.thumbs_act.setChecked(True)
+        self.timeline.zoom_to_fit()
+        self.show_side("Media")
+        self.statusBar().showMessage("Layout reset", 2000)
 
     # ---- recent projects
     def _remember_recent(self, path):
@@ -989,6 +1394,8 @@ class MainWindow(QMainWindow):
             return
         self.snapshot()
         c.filter = name
+        if name != "None":
+            self._last_look = name
         self._show_props()
         self._clip_edited()
         self.statusBar().showMessage(f"Look “{name}” applied" if name != "None" else "Look removed", 2500)
@@ -2451,8 +2858,10 @@ class MainWindow(QMainWindow):
             self.tool_actions[tool].setChecked(True)
         self.tool_chip.setVisible(False)
         self.timeline.update()
-        self.statusBar().showMessage("Split tool: click any clip to cut it there (V = back to select)"
-                                     if tool == "blade" else "Select tool", 3000)
+        self.statusBar().showMessage({"blade": "Split tool: click any clip to cut it there (V = back to select)",
+                                      "hand": "Hand tool: drag to move around the timeline (V = back to select)",
+                                      "zoom": "Zoom tool: click to zoom in, Alt-click to zoom out (V = back to select)",
+                                      }.get(tool, "Select tool"), 3000)
 
     def on_blade(self, tr, idx, t):
         self.pause()
@@ -4029,7 +4438,7 @@ class MainWindow(QMainWindow):
         self.seek(self.t + frames / max(1, self.project.fps))
 
     def toggle_play(self):
-        if self.playing:
+        if self.playing or getattr(self, "_rev_rate", 0):
             self.pause()
         else:
             self.play()
@@ -4037,8 +4446,13 @@ class MainWindow(QMainWindow):
     def play(self):
         if self.project.duration <= 0:
             return
+        self._stop_reverse()
         if self.t >= self.project.duration - 0.05:
             self.t = 0.0
+        if getattr(self, "loop_play", False):
+            a, b = self._loop_range()
+            if not (a <= self.t < b - 0.05):
+                self.t = a
         self.playing = True
         self.play_btn.setIcon(make_icon("pause"))
         self._clock_ref = (time.monotonic(), self.t)
@@ -4048,6 +4462,7 @@ class MainWindow(QMainWindow):
         self.tick.start()
 
     def pause(self):
+        self._stop_reverse()
         was = self.playing
         self.playing = False
         self.play_btn.setIcon(make_icon("play"))
@@ -4069,6 +4484,14 @@ class MainWindow(QMainWindow):
         if deck is not None and (idx < 0 or self.project.clips[idx].kind != "image") and deck.pending_pos is not None:
             self._clock_ref = (time.monotonic(), self.t)
             return
+        if getattr(self, "loop_play", False):
+            a, b = self._loop_range()
+            if t >= b:
+                self._clock_ref = (time.monotonic(), a)
+                self.t = a
+                self.render(a, True, exact=True)
+                self._update_time()
+                return
         if t >= self.project.duration:
             self.t = self.project.duration
             self.pause()
@@ -4562,45 +4985,68 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(LOG_PATH))
 
     def show_shortcuts(self):
-        QMessageBox.information(self, "Keyboard shortcuts", """
-Space — Play / pause
-← / → — Previous / next frame
-J / L — Back / forward 5 seconds
-Home / End — Start / end of timeline
-S — Split clip at playhead
-Q / W — Delete left / right of the playhead
-V / B — Select tool / split (blade) tool
-M — Add or remove a marker
-C — Crop clip
-N — Toggle snapping
-Ctrl+R — Record voice-over
-Ctrl+Shift+C — Auto captions
-Ctrl+Shift+X — Remove silences & filler words
-Ctrl+Shift+E — Edit by text
-Ctrl+Shift+K — Colour scopes
-Ctrl+Shift+V / A — Add video / audio track
-Ctrl+T — Add text
-Ctrl+C / Ctrl+X / Ctrl+V — Copy / cut / paste at the playhead
-Ctrl+A — Select all clips (Ctrl/Shift-click to add one)
-Ctrl+Shift+D — Detach audio
-Shift+F — Freeze frame
-Ctrl+Shift+R — Reverse clip
-T — Add a crossfade at the cut nearest the playhead
-Delete — Delete selected clip
-Ctrl+D — Duplicate clip
-Ctrl+Alt+C / Ctrl+Alt+V — Copy / paste effects
-Ctrl+← / Ctrl+→ — Move clip earlier / later
-Ctrl+Z / Ctrl+Y — Undo / redo
-Ctrl+I — Import media
-Ctrl+E — Export video
-Ctrl+S — Save project
-Ctrl+mouse wheel — Zoom timeline
+        """F1: every shortcut, grouped. Single keys don't fire while you type in a text or number box."""
+        from PySide6.QtWidgets import QTextBrowser, QDialogButtonBox
+        html = ["<style>td{padding:2px 10px 2px 0;} td.k{color:#ffb38a;font-family:Consolas,monospace;"
+                "white-space:nowrap;} h3{color:#e9e5dd;margin:12px 0 4px 0;}</style>"]
+        for group, rows in SHORTCUTS:
+            html.append(f"<h3>{group}</h3><table>")
+            for k, what in rows:
+                html.append(f"<tr><td class='k'>{k}</td><td>{what}</td></tr>")
+            html.append("</table>")
+        html.append("<p style='color:#a39d93'>Single-key shortcuts don't fire while you are typing in a text or "
+                    "number box. Ctrl+mouse wheel zooms the timeline; middle-drag pans it.</p>")
+        dlg = QDialog(self); dlg.setWindowTitle("Keyboard shortcuts"); dlg.resize(620, 680)
+        lay = QVBoxLayout(dlg)
+        tb = QTextBrowser(); tb.setHtml("".join(html)); lay.addWidget(tb)
+        bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(dlg.reject); lay.addWidget(bb)
+        dlg.exec()
 
-Timeline: drag clips to reorder, drag the blue edges of the
-selected clip to trim, drag the ruler to scrub. Drag a clip onto another
-track to move it there. Drag over empty space to select several clips.
-Right-click a clip for more actions.
-Click a ⇄ marker between clips to pick a transition.""".strip())
+
+SHORTCUTS = [
+    ("General", [
+        ("Ctrl+N", "New project"), ("Ctrl+O", "Open project"), ("Ctrl+S", "Save project"),
+        ("Ctrl+Shift+S", "Save as"), ("Ctrl+Shift+W", "Close project"), ("Ctrl+I", "Import media"),
+        ("Ctrl+Z", "Undo"), ("Ctrl+Shift+Z / Ctrl+Y", "Redo"), ("Ctrl+M / Ctrl+E", "Export video"),
+        ("Ctrl+Alt+S", "Save the current frame as an image"), ("Ctrl+R", "Record voice-over"), ("F1", "This list")]),
+    ("Timeline editing", [
+        ("Space", "Play / pause"), ("Ctrl+K / S", "Split clip at playhead"), ("Delete", "Delete selected clip"),
+        ("Shift+Delete", "Ripple delete (closes the gap)"), ("Alt+drag", "Duplicate a clip as you drag it"),
+        ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste at the playhead"), ("Ctrl+D", "Duplicate clip"),
+        ("Ctrl+A", "Select all"), ("Ctrl+Shift+A", "Deselect all"),
+        ("Ctrl+L", "Link audio and overlays to the clip under them"), ("M", "Add / remove marker"),
+        ("N", "Toggle snapping"), (",", "Insert the media selected in the Media panel at the playhead"),
+        ("Q / W", "Delete left / right of the playhead"), ("Ctrl+← / Ctrl+→", "Move clip earlier / later"),
+        ("Ctrl+Alt+C / Ctrl+Alt+V", "Copy / paste effects"), ("Shift+F", "Freeze frame"),
+        ("Ctrl+Shift+R", "Reverse clip"), ("Ctrl+Shift+D", "Detach audio"),
+        ("Ctrl+Shift+T", "Crossfade at the cut nearest the playhead"),
+        ("Ctrl+Shift+X", "Remove silences & filler words")]),
+    ("Playback & navigation", [
+        ("J", "Play backwards (press again for faster)"), ("K", "Pause"), ("L", "Play forwards"),
+        ("← / →", "Previous / next frame"), ("Shift+← / Shift+→", "5 frames back / forward"),
+        ("↑ / ↓", "Previous / next edit point"), ("Home / End", "Beginning / end"),
+        ("I / O", "Mark in / out"), ("Alt+X", "Clear in / out"), ("Ctrl+Shift+L", "Loop playback (between in and out)")]),
+    ("Tools", [
+        ("V", "Select tool"), ("B", "Split (blade) tool"), ("T", "Trim the nearer end of the clip to the playhead"),
+        ("H", "Hand tool (drag to pan)"), ("Z", "Zoom tool (click in, Alt-click out)"), ("C", "Crop clip")]),
+    ("Timeline zoom & tracks", [
+        ("+ / −", "Zoom in / out"), ("Shift+Z", "Fit the whole timeline"), ("Alt+Z", "Zoom to selection"),
+        ("Ctrl+↑ / Ctrl+↓", "Taller / shorter tracks"), ("Shift+W", "Show / hide audio waveforms"),
+        ("Shift+T", "Show / hide video thumbnails"), ("Shift+M", "Mute the selected clip's track"),
+        ("Shift+H", "Hide the selected clip's track"), ("Ctrl+Shift+V", "Add video track"),
+        ("Ctrl+Alt+A", "Add audio track")]),
+    ("Text, captions & effects", [
+        ("Ctrl+T", "Add text"), ("Ctrl+Shift+C", "Auto captions"), ("Ctrl+Alt+E", "Edit by text"),
+        ("Ctrl+Alt+T", "Text panel"), ("Ctrl+Shift+E", "Apply the last look again"),
+        ("Ctrl+5 / Ctrl+6 / Ctrl+7", "Effects / transitions / fonts and titles"),
+        ("K", "Add / remove a keyframe on the selected setting (one with a ◇ button)"),
+        ("Shift+K", "Remove that keyframe"), ("Alt+← / Alt+→", "Previous / next keyframe of the clip"),
+        ("Ctrl+Shift+K", "Colour scopes")]),
+    ("Workspace", [
+        ("Ctrl+1 / 2 / 3 / 4", "Media / effects / audio / text panel"),
+        ("Ctrl+Shift+F / F11", "Fullscreen preview (Esc to leave)"), ("Ctrl+`", "Show / hide the timeline"),
+        ("Ctrl+Shift+0", "Reset layout")]),
+]
 
 
 def install_error_handling(app, selftest: bool):
@@ -4661,6 +5107,8 @@ def main():
             pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    app._typing_guard = TypingGuard(app)
+    app.installEventFilter(app._typing_guard)
     install_error_handling(app, selftest)
     log(f"---- {APP_NAME} start  python={sys.version.split()[0]}  frozen={getattr(sys, 'frozen', False)}")
     apply_dark_theme(app)
