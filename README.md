@@ -68,10 +68,10 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   same engine as the export. When it is ready (green strip under the time ruler, *Smooth playback ready* in the
   status bar) playback is smooth however many effects, titles and overlays you stack — and it is exactly what the
   export will look and sound like. After an edit only the pieces that changed are made again (undo brings the old
-  ones back instantly). Pausing or editing switches back to the live preview. Playback menu → *Smooth playback*
+  ones back instantly). Pausing or editing switches back to the live preview. File menu → *Smooth playback*
 - **HDR phone video** (iPhone / Android "HDR", HLG and Dolby Vision / HDR10 PQ) is converted to normal colour, so it
   doesn't look grey and washed out — in the preview, the export and everywhere else
-- **Colour scopes** (Playback → *Colour scopes*, Ctrl+Shift+K): waveform, RGB parade, vectorscope with a skin-tone
+- **Colour scopes** (View → *Colour scopes*, Ctrl+Shift+K): waveform, RGB parade, vectorscope with a skin-tone
   line, and histogram of what the preview shows, updated while you grade and while it plays
 - **Big projects stay quick**: the timeline is drawn from a cache while playing, so hundreds of clips don't slow
   playback down

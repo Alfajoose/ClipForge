@@ -575,6 +575,22 @@ def run_selftest(app, win, app_module) -> None:
         win.run_export(proj, out, "MP4 (H.264)", "Small file", fake, on_finished=guarded_cb(done))
 
     def sectioned_test():
+        # --- menus: grouped File / Edit / Tools / View / Help; greyed while open, shortcuts always live
+        tops_ = [a_.text().replace("&", "") for a_ in win.menuBar().actions()]
+        check(tops_ == ["File", "Edit", "Tools", "View", "Help"], f"menu bar is File, Edit, Tools, View, Help ({tops_})")
+        em_ = next(a_.menu() for a_ in win.menuBar().actions() if a_.text() == "&Edit")
+        win.deselect_all()
+        em_.aboutToShow.emit()
+        del_ = next(a_ for a_ in em_.actions() if a_.text() == "De&lete clip")
+        check(not del_.isEnabled(), "Delete is greyed out with nothing selected")
+        em_.aboutToHide.emit()
+        check(all(a_.isEnabled() for a_, _p in win._menu_rules), "every menu command is back on when the menu closes")
+        win._remember_recent(os.path.join(work, "a.cfproj")); win._remember_recent(os.path.join(work, "b.cfproj"))
+        win._remember_recent(os.path.join(work, "a.cfproj"))
+        win._fill_recent_menu()
+        rec_ = [a_.text() for a_ in win.recent_menu.actions() if not a_.isSeparator()]
+        check(rec_[:2] == ["a.cfproj  (missing)", "b.cfproj  (missing)"], f"Open recent lists the latest first ({rec_})")
+        win.settings.setValue("recent_projects", [])
         # --- dropping a picture above the top track makes a new track there
         tl_ = win.timeline
         tgt_ = tl_._file_target(QPointF(tl_.HEADER + 200, 2), [img])

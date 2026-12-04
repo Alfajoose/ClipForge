@@ -464,7 +464,7 @@ class MainWindow(QMainWindow):
         self.rp_lbl = QLabel("")
         self.rp_lbl.setStyleSheet("color:#8fd18f; padding-right:8px;")
         self.rp_lbl.setToolTip("ClipForge renders your timeline in the background so it plays smoothly, exactly as it "
-                               "will export (Playback menu → Smooth playback)")
+                               "will export (File menu → Smooth playback)")
         self.statusBar().addPermanentWidget(self.rp_lbl)
         self.statusBar().showMessage("Ready — import media to get started (Ctrl+I)")
 
@@ -480,68 +480,48 @@ class MainWindow(QMainWindow):
             self.addAction(a)
             return a
 
-        m = mb.addMenu("&File")
+        # When a menu opens, items that can't do anything right now are greyed out. They are switched back on
+        # when it closes, so their keyboard shortcuts always work (each command explains itself if it can't run).
+        self._menu_rules = []          # (action, predicate)
+
+        def when(a, pred):
+            self._menu_rules.append((a, pred))
+            return a
+
+        def sub(menu, title):
+            sm = menu.addMenu(title)
+            self._watch_menu(sm)
+            return sm
+
+        has_sel = lambda: bool(self.timeline.selection())
+        one_sel = lambda: self.timeline.clip_of(self.timeline.sel) is not None
+        vis_sel = lambda: (lambda c: c is not None and c.kind in ("video", "image"))(self.timeline.clip_of(self.timeline.sel))
+        vid_sel = lambda: (lambda c: c is not None and c.kind == "video")(self.timeline.clip_of(self.timeline.sel))
+        snd_sel = lambda: (lambda c: c is not None and c.kind == "video" and c.has_audio)(
+            self.timeline.clip_of(self.timeline.sel))
+        has_clips = lambda: bool(self.project.clips or any(t.clips for t in self.project.tracks))
+        main_joins = lambda: len(self.project.clips) > 1
+
+        # ---------------- File
+        m = mb.addMenu("&File"); self._watch_menu(m)
         act(m, "&New project", self.new_project, "Ctrl+N")
+        m.addSeparator()
         act(m, "&Open project…", self.open_project, "Ctrl+O")
-        act(m, "&Save project", self.save_project, "Ctrl+S")
-        act(m, "Save project &as…", lambda: self.save_project(True), "Ctrl+Shift+S")
+        self.recent_menu = sub(m, "Open &recent")
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         m.addSeparator()
         act(m, "&Import media…", self.import_dialog, "Ctrl+I")
-        act(m, "&Export video…", self.export, "Ctrl+E")
-        act(m, "Save current &frame as image…", self.save_frame, "Ctrl+Shift+F")
-        act(m, "Export captions as subtitles (.srt)…", self.export_srt)
+        rec = sub(m, "Recor&d")
+        act(rec, "Voice-over…", self.record_voice, "Ctrl+R")
+        ex = sub(m, "&Export")
+        when(act(ex, "&Export video…", self.export, "Ctrl+E"), has_clips)
+        when(act(ex, "Save current &frame as image…", self.save_frame, "Ctrl+Shift+F"), has_clips)
+        when(act(ex, "Export captions as subtitles (.srt)…", self.export_srt),
+             lambda: any(c.text.strip() for c in self.project.clips) or any(
+                 c.kind == "text" for t in self.project.tracks for c in t.clips))
         m.addSeparator()
-        act(m, "E&xit", self.close, "Alt+F4")
-
-        m = mb.addMenu("&Edit")
-        act(m, "&Undo", self.undo, "Ctrl+Z")
-        act(m, "&Redo", self.redo, "Ctrl+Y")
-        m.addSeparator()
-        act(m, "&Split at playhead", self.split, "S")
-        act(m, "&Duplicate clip", self.duplicate, "Ctrl+D")
-        act(m, "De&lete clip", self.delete_clip, "Delete")
-        act(m, "Move clip &left", lambda: self.move_clip(-1), "Ctrl+Left")
-        act(m, "Move clip &right", lambda: self.move_clip(1), "Ctrl+Right")
-        act(m, "Trim start to playhead", self.trim_start, "Q")
-        act(m, "Trim end to playhead", self.trim_end, "W")
-        act(m, "Cu&t", self.cut_clips, "Ctrl+X")
-        act(m, "&Copy", self.copy_clips, "Ctrl+C")
-        act(m, "&Paste at playhead", self.paste_clips, "Ctrl+V")
-        act(m, "Copy e&ffects", self.copy_effects, "Ctrl+Alt+C")
-        act(m, "Paste effe&cts", self.paste_effects, "Ctrl+Alt+V")
-        act(m, "Select &all clips", lambda: self.timeline.select_all(), "Ctrl+A")
-        m.addSeparator()
-        act(m, "Add &text", self.add_text, "Ctrl+T")
-        act(m, "Detach audio", self.detach_audio, "Ctrl+Shift+D")
-        act(m, "Freeze frame", lambda: self.freeze_frame(), "Shift+F")      # (not the menu's "checked" flag as length)
-        act(m, "Reverse clip", self.reverse_clip, "Ctrl+Shift+R")
-        act(m, "Add / remove marker", self.toggle_marker, "M")
-        act(m, "Crop clip…", self.crop_clip, "C")
-        act(m, "Mirror clip", self.mirror_clip)
-        act(m, "Record voice-over…", self.record_voice, "Ctrl+R")
-        act(m, "Auto captions…", self.auto_captions, "Ctrl+Shift+C")
-        act(m, "Remove silences && filler words…", self.remove_silences, "Ctrl+Shift+X")
-        act(m, "Edit by text…", self.edit_by_text, "Ctrl+Shift+E")
-        m.addSeparator()
-        act(m, "Select tool", lambda: self.set_tool("select"), "V")
-        act(m, "Split (blade) tool", lambda: self.set_tool("blade"), "B")
-        act(m, "Toggle snapping", lambda: self.snap_btn.toggle(), "N")
-        m.addSeparator()
-        act(m, "Add video track", lambda: self.add_track("video"), "Ctrl+Shift+V")
-        act(m, "Add audio track", lambda: self.add_track("audio"), "Ctrl+Shift+A")
-        m.addSeparator()
-        act(m, "Add crossfade at playhead", lambda: self.apply_transition_here("fade"), "T")
-        act(m, "Crossfade between all clips", self.crossfade_all)
-        act(m, "Remove all transitions", self.remove_all_transitions)
-
-        m = mb.addMenu("&Playback")
-        act(m, "Play / Pause", self.toggle_play, "Space")
-        act(m, "Previous frame", lambda: self.step(-1), "Left")
-        act(m, "Next frame", lambda: self.step(1), "Right")
-        act(m, "Back 5 seconds", lambda: self.seek(self.t - 5), "J")
-        act(m, "Forward 5 seconds", lambda: self.seek(self.t + 5), "L")
-        act(m, "Go to start", lambda: self.seek(0), "Home")
-        act(m, "Go to end", lambda: self.seek(self.project.duration), "End")
+        when(act(m, "&Save project", self.save_project, "Ctrl+S"), lambda: self.dirty or not self.project_path)
+        act(m, "Save project &as…", lambda: self.save_project(True), "Ctrl+Shift+S")
         m.addSeparator()
         self._rp_init()
         self.smooth_act = m.addAction("Smooth playback (prepares the preview in the background)")
@@ -549,21 +529,187 @@ class MainWindow(QMainWindow):
         self.smooth_act.setToolTip("Renders the timeline in the background so it always plays smoothly, exactly as it "
                                    "will export. The green strip under the time ruler shows what is ready.")
         self.smooth_act.toggled.connect(self.set_smooth_playback)
+        act(m, "Delete smooth playback files", self.clear_rendered_preview)
+        m.addSeparator()
+        act(m, "E&xit", self.close, "Alt+F4")
+
+        # ---------------- Edit
+        m = mb.addMenu("&Edit"); self._watch_menu(m)
+        when(act(m, "&Undo", self.undo, "Ctrl+Z"), lambda: bool(self.undo_stack))
+        when(act(m, "&Redo", self.redo, "Ctrl+Y"), lambda: bool(self.redo_stack))
+        m.addSeparator()
+        when(act(m, "Cu&t", self.cut_clips, "Ctrl+X"), has_sel)
+        when(act(m, "&Copy", self.copy_clips, "Ctrl+C"), has_sel)
+        when(act(m, "&Paste at playhead", self.paste_clips, "Ctrl+V"), lambda: bool(self.clipboard))
+        when(act(m, "&Duplicate clip", self.duplicate, "Ctrl+D"), one_sel)
+        m.addSeparator()
+        when(act(m, "De&lete clip", self.delete_clip, "Delete"), has_sel)
+        fx = sub(m, "Effects")
+        when(act(fx, "Copy e&ffects", self.copy_effects, "Ctrl+Alt+C"), one_sel)
+        when(act(fx, "Paste effe&cts", self.paste_effects, "Ctrl+Alt+V"),
+             lambda: bool(self._fx_clip) and has_sel())
+        m.addSeparator()
+        when(act(m, "Select &all clips", lambda: self.timeline.select_all(), "Ctrl+A"), has_clips)
+        when(act(m, "Deselect all", self.deselect_all), has_sel)
+        m.addSeparator()
+        act(m, "Add / remove marker", self.toggle_marker, "M")
+
+        # ---------------- Tools
+        m = mb.addMenu("&Tools"); self._watch_menu(m)
+        v = sub(m, "&Video")
+        when(act(v, "Crop clip…", self.crop_clip, "C"), vis_sel)
+        when(act(v, "Mirror clip", self.mirror_clip), vis_sel)
+        when(act(v, "Reverse clip", self.reverse_clip, "Ctrl+Shift+R"), vid_sel)
+        when(act(v, "Freeze frame", lambda: self.freeze_frame(), "Shift+F"), has_clips)  # (not the "checked" flag as length)
+        au = sub(m, "&Audio")
+        when(act(au, "Detach audio", self.detach_audio, "Ctrl+Shift+D"), snd_sel)
+        act(au, "Record voice-over…", self.record_voice)
+        when(act(au, "Remove silences && filler words…", self.remove_silences, "Ctrl+Shift+X"), has_clips)
+        tx = sub(m, "Te&xt")
+        act(tx, "Add &text", self.add_text, "Ctrl+T")
+        when(act(tx, "Auto captions…", self.auto_captions, "Ctrl+Shift+C"), has_clips)
+        when(act(tx, "Edit by text…", self.edit_by_text, "Ctrl+Shift+E"), has_clips)
+        m.addSeparator()
+        when(act(m, "&Split at playhead", self.split, "S"), has_clips)
+        tr = sub(m, "T&rim")
+        when(act(tr, "Trim start to playhead", self.trim_start, "Q"), one_sel)
+        when(act(tr, "Trim end to playhead", self.trim_end, "W"), one_sel)
+        ar = sub(m, "Arrange")
+        when(act(ar, "Move clip &left", lambda: self.move_clip(-1), "Ctrl+Left"), one_sel)
+        when(act(ar, "Move clip &right", lambda: self.move_clip(1), "Ctrl+Right"), one_sel)
+        m.addSeparator()
+        tn = sub(m, "Tra&nsitions")
+        when(act(tn, "Add crossfade at playhead", lambda: self.apply_transition_here("fade"), "T"), main_joins)
+        when(act(tn, "Crossfade between all clips", self.crossfade_all), main_joins)
+        when(act(tn, "Remove all transitions", self.remove_all_transitions), main_joins)
+        tk = sub(m, "Trac&ks")
+        act(tk, "Add video track", lambda: self.add_track("video"), "Ctrl+Shift+V")
+        act(tk, "Add audio track", lambda: self.add_track("audio"), "Ctrl+Shift+A")
+        m.addSeparator()
+        act(m, "Select tool", lambda: self.set_tool("select"), "V")
+        act(m, "Split (blade) tool", lambda: self.set_tool("blade"), "B")
+        self.snap_act = act(m, "Snapping", lambda: self.snap_btn.toggle(), "N")
+        self.snap_act.setCheckable(True)
+
+        # ---------------- View
+        m = mb.addMenu("&View"); self._watch_menu(m)
+        act(m, "Play / Pause", self.toggle_play, "Space")
+        act(m, "Previous frame", lambda: self.step(-1), "Left")
+        act(m, "Next frame", lambda: self.step(1), "Right")
+        act(m, "Back 5 seconds", lambda: self.seek(self.t - 5), "J")
+        act(m, "Forward 5 seconds", lambda: self.seek(self.t + 5), "L")
+        go = sub(m, "&Go to")
+        act(go, "Start", lambda: self.seek(0), "Home")
+        act(go, "End", lambda: self.seek(self.project.duration), "End")
+        when(act(go, "Previous marker", lambda: self._goto_marker(-1)), lambda: bool(self.project.markers))
+        when(act(go, "Next marker", lambda: self._goto_marker(1)), lambda: bool(self.project.markers))
+        m.addSeparator()
+        self.hover_act = act(m, "Hover preview", lambda: self.hover_btn.toggle())
+        self.hover_act.setCheckable(True)
         act(m, "Colour scopes (waveform, vectorscope, histogram)", self.show_scopes, "Ctrl+Shift+K")
         m.addSeparator()
-        act(m, "Zoom timeline in", lambda: self.timeline.zoom(1.5), "Ctrl+=")
-        act(m, "Zoom timeline out", lambda: self.timeline.zoom(1 / 1.5), "Ctrl+-")
-        act(m, "Zoom timeline to fit", self.timeline.zoom_to_fit, "Ctrl+0")
+        z = sub(m, "&Zoom timeline")
+        act(z, "Zoom in", lambda: self.timeline.zoom(1.5), "Ctrl+=")
+        act(z, "Zoom out", lambda: self.timeline.zoom(1 / 1.5), "Ctrl+-")
+        act(z, "Zoom to fit", self.timeline.zoom_to_fit, "Ctrl+0")
 
+        # ---------------- Help
         m = mb.addMenu("&Help")
         act(m, "Quick start guide", lambda: self.show_welcome(force=True))
         act(m, "Keyboard shortcuts", self.show_shortcuts, "F1")
+        m.addSeparator()
         act(m, "Check for updates…", lambda: self.check_updates(manual=True))
         act(m, "Open error log", self.open_log)
+        m.addSeparator()
         act(m, "About", lambda: QMessageBox.about(
             self, APP_NAME, f"<b>{APP_NAME} {U.VERSION}</b><br>A simple video editor for Windows.<br>"
                             f"Rendering powered by FFmpeg ({E.find_ffmpeg()}).<br>"
                             f"<a href='{U.RELEASES_PAGE}'>Latest version</a>"))
+
+    def _watch_menu(self, menu):
+        menu.aboutToShow.connect(lambda: self._menu_states(menu, True))
+        menu.aboutToHide.connect(lambda: self._menu_states(menu, False))
+
+    def _menu_states(self, menu, showing):
+        """Grey out what can't run now while the menu is open; switch everything back on when it closes."""
+        mine = set(menu.actions())
+        for a, pred in self._menu_rules:
+            if a in mine:
+                try:
+                    a.setEnabled(bool(pred()) if showing else True)
+                except Exception:
+                    a.setEnabled(True)
+        if showing:
+            if hasattr(self, "snap_act"):
+                self.snap_act.setChecked(self.snap_btn.isChecked())
+            if hasattr(self, "hover_act"):
+                self.hover_act.setChecked(self.hover_btn.isChecked())
+            if hasattr(self, "smooth_act"):
+                self.smooth_act.setChecked(bool(getattr(self, "_rp_on", False)))
+
+    def _goto_marker(self, d):
+        ms = sorted(self.project.markers, key=lambda m: m["t"] if isinstance(m, dict) else m)
+        ts = [m["t"] if isinstance(m, dict) else float(m) for m in ms]
+        nxt = [t for t in ts if t > self.t + 1e-3] if d > 0 else [t for t in ts if t < self.t - 1e-3]
+        if nxt:
+            self.seek(nxt[0] if d > 0 else nxt[-1])
+
+    def deselect_all(self):
+        self.timeline.sel = None
+        self.timeline.multi = []
+        self._selection_changed()
+        self.timeline.update()
+
+    # ---- recent projects
+    def _remember_recent(self, path):
+        if not path:
+            return
+        path = os.path.abspath(path)
+        lst = [p for p in (self.settings.value("recent_projects", []) or []) if isinstance(p, str)]
+        lst = [path] + [p for p in lst if os.path.normcase(p) != os.path.normcase(path)]
+        self.settings.setValue("recent_projects", lst[:10])
+
+    def _fill_recent_menu(self):
+        m = self.recent_menu
+        m.clear()
+        lst = [p for p in (self.settings.value("recent_projects", []) or []) if isinstance(p, str)]
+        if isinstance(self.settings.value("recent_projects", []), str):
+            lst = [self.settings.value("recent_projects")]
+        shown = 0
+        for p in lst:
+            a = m.addAction(os.path.basename(p))
+            a.setToolTip(p); a.setStatusTip(p)
+            if os.path.exists(p):
+                a.triggered.connect(lambda _c=False, p=p: self.open_project(p))
+            else:
+                a.setText(os.path.basename(p) + "  (missing)"); a.setEnabled(False)
+            shown += 1
+        if not shown:
+            a = m.addAction("No recent projects"); a.setEnabled(False)
+        else:
+            m.addSeparator()
+            m.addAction("Clear list", lambda: self.settings.setValue("recent_projects", []))
+
+    def clear_rendered_preview(self):
+        """Delete the smooth-playback files (they are made again as needed while it is on)."""
+        self._rp_init()
+        self._rp_stop_job()
+        if self._rp_using:
+            self._rp_leave()
+        self._rp_segs, self._rp_joined = [], None
+        d = self._rp_dir()
+        freed = 0
+        for f in os.listdir(d):
+            fp = os.path.join(d, f)
+            try:
+                freed += os.path.getsize(fp); os.remove(fp)
+            except OSError:
+                pass
+        self._rp_sig = None
+        self._rp_show()
+        self.statusBar().showMessage(f"Deleted smooth playback files ({freed / 1e6:.0f} MB)", 4000)
+        if self._rp_on:
+            self._rp_plan_timer.start()
 
     # ---------------------------------------------------------------- undo
     def snapshot(self):
@@ -4017,6 +4163,7 @@ class MainWindow(QMainWindow):
         self.pause()
         self.project.__dict__.update(p.__dict__)
         self.project_path = path
+        self._remember_recent(path)
         self.undo_stack.clear(); self.redo_stack.clear()
         self.dirty = False
         self._import_project_media(p, media)
@@ -4044,6 +4191,7 @@ class MainWindow(QMainWindow):
         self.project_path = path
         self.dirty = False
         self._update_title()
+        self._remember_recent(path)
         self.clear_autosave()
         self.statusBar().showMessage(f"Saved {path}", 3000)
         self.saved_lbl.setText("✓  Saved " + time.strftime("%H:%M"))
