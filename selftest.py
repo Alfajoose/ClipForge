@@ -575,6 +575,14 @@ def run_selftest(app, win, app_module) -> None:
         win.run_export(proj, out, "MP4 (H.264)", "Small file", fake, on_finished=guarded_cb(done))
 
     def sectioned_test():
+        # --- dropping a picture above the top track makes a new track there
+        tl_ = win.timeline
+        tgt_ = tl_._file_target(QPointF(tl_.HEADER + 200, 2), [img])
+        check(tgt_ is not None and tgt_[0] == -3 and tl_._drop_top and tl_._top_slot,
+              f"a photo dropped above the top track asks for a new track ({tgt_})")
+        check(tl_._file_target(QPointF(tl_.HEADER + 200, 2), [mus]) is None, "audio can't go above the top track")
+        tl_.dragLeaveEvent(None)
+        check(not tl_._top_slot, "the new-track slot closes when the drag leaves")
         # --- hovering a video card in the media bin skims through it
         bin_ = win.bin
         it_ = bin_.paths.get(os.path.abspath(vid)) or bin_.paths.get(vid)

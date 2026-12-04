@@ -61,6 +61,7 @@ class Timeline(QWidget):
         self.magnet = True         # main track: clips butt up against each other (no gaps)
         self.hover_preview = False
         self._hover_x = None
+        self._top_slot = False   # while a picture is dragged above the top track: room for a new one there
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -185,6 +186,8 @@ class Timeline(QWidget):
     def rows(self):
         """[{kind, ti, y, h}] with y in screen coordinates."""
         out, y = [], self.RULER_H + 4 - self.voffset
+        if self._top_slot:
+            y += self.VTRACK_H + self.GAP
         tracks = self.project.tracks
         for ti in reversed(range(len(tracks))):
             if tracks[ti].kind == "video":
@@ -202,6 +205,27 @@ class Timeline(QWidget):
 
     def row_for(self, ti):
         return next(r for r in self.rows() if r["ti"] == ti)
+
+    def _paint_new_track_slot(self, p, y, W, h):
+        r = QRectF(self.HEADER + 4, y, W - self.HEADER - 8, h)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(255, 216, 79, 22)); p.drawRoundedRect(r, 3, 3)
+        p.setPen(QPen(QColor("#ffd84f"), 2, Qt.DashLine)); p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(r, 3, 3)
+        p.setPen(QColor("#ffd84f")); p.setFont(label_font(11))
+        p.drawText(r.adjusted(0, 0, -14, 0), Qt.AlignVCenter | Qt.AlignRight, "＋ New track")
+
+    def above_top(self, y) -> bool:
+        """Is y above the top row (or on the ruler)? Dropping a picture there makes a new track on top."""
+        rows = self.rows()
+        return y < max(self.RULER_H, rows[0]["y"] - self.GAP / 2)
+
+    def new_top_y(self):
+        return max(self.RULER_H + 2, self.RULER_H + 4 - self.voffset)
+
+    def _set_top_slot(self, on):
+        if on != self._top_slot:
+            self._top_slot = on
+            self.update()
 
     def row_at(self, y):
         for r in self.rows():
@@ -910,13 +934,12 @@ class Timeline(QWidget):
                 gx = d["pos"].x() - d["grab_px"]        # follows the mouse; the dashed slot shows where it lands
             elif tgt["kind"] == "new":
                 gx = self.x_of(tgt["time"])
-                p.setPen(QPen(QColor("#ffd84f"), 2, Qt.DashLine)); p.setBrush(Qt.NoBrush)
-                p.drawRoundedRect(QRectF(self.HEADER + 4, tgt["y"], W - self.HEADER - 8, 40), 2, 2)
-                p.drawText(QRectF(self.HEADER + 12, tgt["y"], 400, 40), Qt.AlignVCenter, "＋ New track")
+                self._paint_new_track_slot(p, tgt["y"] - (2 if tgt.get("top") else 0), W,
+                                           self.VTRACK_H - 4 if tgt.get("top") else 40)
             else:
                 gx = self.x_of(tgt["time"])
             gy = tgt["row"]["y"] + 2 if tgt.get("row") else tgt["y"]
-            gh = (tgt["row"]["h"] - 4) if tgt.get("row") else 36
+            gh = (tgt["row"]["h"] - 4) if tgt.get("row") else (self.VTRACK_H - 8 if tgt.get("top") else 36)
             gr = QRectF(gx, gy, max(2.0, c.duration * self.pps), gh)
             p.save()
             p.setPen(Qt.NoPen)
@@ -950,10 +973,10 @@ class Timeline(QWidget):
                 ry = main
             elif tr == -3:
                 x = self.x_of(val)
-                ry = {"y": rows[-1]["y"] + rows[-1]["h"] + 4, "h": 40}
-                p.setPen(QPen(QColor("#ffd84f"), 2, Qt.DashLine)); p.setBrush(Qt.NoBrush)
-                p.drawRoundedRect(QRectF(self.HEADER + 4, ry["y"], W - self.HEADER - 8, 40), 2, 2)
-                p.drawText(QRectF(self.HEADER + 12, ry["y"], 400, 40), Qt.AlignVCenter, "＋ New track")
+                top_ = getattr(self, "_drop_top", False)
+                ry = {"y": self.new_top_y() + 2 if top_ else rows[-1]["y"] + rows[-1]["h"] + 4,
+                      "h": self.VTRACK_H - 4 if top_ else 40}
+                self._paint_new_track_slot(p, ry["y"], W, ry["h"])
             elif tr == -2:
                 x = self.x_of(0); ry = rows[-1]
             else:
@@ -1247,6 +1270,13 @@ class Timeline(QWidget):
         is_audio = c.kind == "audio"
         left_x = pos.x() - self._drag["grab_px"]
         t0 = max(0.0, (left_x - self.HEADER - 8 + self.offset) / self.pps)
+        if self.above_top(pos.y()) and not is_audio:
+            self._set_top_slot(True)
+            t = self.snap_start(t0, c.duration, exclude=ref)
+            return {"kind": "new", "time": t, "y": self.new_top_y() + 2, "row": None, "top": True}
+        self._set_top_slot(False)
+        row = self.row_at(pos.y())
+        rows = self.rows()
         if row is None:
             below = rows[-1]["y"] + rows[-1]["h"]
             if pos.y() >= below - 2:
@@ -1437,6 +1467,7 @@ class Timeline(QWidget):
     def mouseReleaseEvent(self, e):
         d = self._drag
         self._drag = None
+        self._set_top_slot(False)
         self._snap_x = None
         self.setCursor(Qt.ArrowCursor)
         if d and d["mode"] == "trim" and self._edit_timer.isActive():
@@ -1560,6 +1591,13 @@ class Timeline(QWidget):
         row = self.row_at(pos.y())
         kinds = {E.kind_for(p) for p in paths}
         t = self.t_of(max(pos.x(), self.HEADER))
+        self._drop_top = False
+        if self.above_top(pos.y()) and kinds != {"audio"}:
+            self._drop_top = True            # a new video track on top
+            self._set_top_slot(True)
+            return (-3, t)
+        self._set_top_slot(False)
+        row = self.row_at(pos.y())
         if row is None:
             rows = self.rows()
             if pos.y() >= rows[-1]["y"] + rows[-1]["h"] - 2:
@@ -1599,6 +1637,7 @@ class Timeline(QWidget):
 
     def dragLeaveEvent(self, _e):
         self._drop = None
+        self._set_top_slot(False)
         self._drop_cut = None
         self._tr_drag = False
         self.update()
@@ -1617,6 +1656,7 @@ class Timeline(QWidget):
         paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
         target = self._file_target(e.position(), paths)
         self._drop = None
+        self._set_top_slot(False)
         if target is not None:
             e.setDropAction(Qt.CopyAction); e.accept()
             self.filesDropped.emit(paths, target[0], float(target[1]))
