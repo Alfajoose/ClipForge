@@ -330,6 +330,98 @@ class Timeline(QWidget):
         ts = sorted({round(k[0], 2) for keys in c.keyframes.values() for k in keys})
         return [t for t in ts if -0.001 <= t <= c.duration + 0.001]
 
+    # ---------- waveforms: peak outline + loudness (RMS) core, on a dB scale, clipping in red
+    WAVE_DB = 54.0          # the quietest level shown (dB below full scale)
+
+    @staticmethod
+    def _pixel_levels(pk, idx):
+        """(peak, rms) per pixel from the level array pk (n, 2) and the bin index at each pixel edge."""
+        import numpy as np
+        n = len(pk)
+        lo = np.clip(idx[:-1], 0, n - 1)
+        nxt = np.clip(idx[1:], 0, n)
+        starts = np.append(lo, min(n, int(nxt[-1]) if len(nxt) else n))
+        peak = np.append(pk[:, 0], np.float32(0))
+        sq = np.append(pk[:, 1] ** 2, np.float32(0))
+        pv = np.maximum.reduceat(peak, starts)[:-1]
+        cnt = np.where(starts[1:] > lo, starts[1:] - lo, 1).astype(np.float32)
+        rv = np.sqrt(np.add.reduceat(sq, starts)[:-1] / cnt)
+        return pv.astype(np.float32), rv.astype(np.float32)
+
+    def _db(self, v):
+        import numpy as np
+        return np.clip((20 * np.log10(np.maximum(v, 1e-6)) + self.WAVE_DB) / self.WAVE_DB, 0.0, 1.0)
+
+    def _wave_paths_for(self, ix, pv, rv, gain, base, amp, mirror):
+        """QPainterPaths (peak, loudness) and the x of clipped pixels."""
+        import numpy as np
+        peak = self._db(pv * gain)
+        loud = np.minimum(peak, self._db(rv * gain))
+        clipped = ix[(pv * gain) >= 0.989]
+        out = []
+        for vals in (peak, loud):
+            if mirror:
+                pts = ([QPointF(ix[0], base)] + [QPointF(x, base - v * amp) for x, v in zip(ix, vals)] +
+                       [QPointF(x, base + v * amp) for x, v in zip(ix[::-1], vals[::-1])])
+            else:
+                pts = ([QPointF(ix[0], base)] + [QPointF(x, base - v * amp) for x, v in zip(ix, vals)] +
+                       [QPointF(ix[-1] + 1, base)])
+            path = QPainterPath(); path.addPolygon(QPolygonF(pts)); path.closeSubpath()
+            out.append(path)
+        return out[0], out[1], clipped
+
+    def _draw_wave(self, p, peak_path, loud_path, clipped, col, base, amp, mirror, dx=0.0, dy=0.0):
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(col.red(), col.green(), col.blue(), 105))
+        p.drawPath(peak_path.translated(dx, dy))
+        p.setBrush(QColor(min(255, col.red() + 30), min(255, col.green() + 20), min(255, col.blue() + 30), 235))
+        p.drawPath(loud_path.translated(dx, dy))
+        p.setBrush(Qt.NoBrush)
+        if mirror:
+            p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 70), 1))
+            p.drawLine(QPointF(peak_path.boundingRect().left() + dx, base + dy),
+                       QPointF(peak_path.boundingRect().right() + dx, base + dy))
+        if len(clipped):
+            p.setPen(QPen(QColor(255, 70, 60, 230), 1))
+            for x in clipped:
+                x = float(x) + dx + 0.5
+                if mirror:
+                    p.drawLine(QPointF(x, base + dy - amp), QPointF(x, base + dy - amp + 3))
+                    p.drawLine(QPointF(x, base + dy + amp), QPointF(x, base + dy + amp - 3))
+                else:
+                    p.drawLine(QPointF(x, base + dy - amp), QPointF(x, base + dy - amp + 3))
+
+    def _paint_music_wave(self, p, mr, W):
+        """The background music's waveform (it loops for as long as the video, like the export)."""
+        import numpy as np
+        pk = B.WAVES.get(self.project.music_path)
+        x0 = int(max(mr.left() + 1, self.HEADER)); x1 = int(min(mr.right() - 1, W))
+        if x1 <= x0:
+            return
+        top, bot = mr.top() + 3, mr.bottom() - 3
+        mid, amp = (top + bot) / 2, (bot - top) / 2
+        col = QColor(150, 220, 170)
+        if pk is None:
+            p.setPen(QPen(QColor(196, 236, 204, 70), 1))
+            p.drawLine(QPointF(x0, mid), QPointF(x1, mid))
+            return
+        n = len(pk)
+        xs = np.arange(x0, x1 + 1, dtype=np.float64)
+        idx = ((xs - mr.left()) / self.pps * E.WAVE_RATE).astype(np.int64) % max(1, n)
+        pv, rv = self._pixel_levels(pk, idx)
+        ix = x0 + np.arange(len(pv), dtype=np.float64)
+        pp, lp, cl = self._wave_paths_for(ix, pv, rv, min(2.0, self.project.music_volume * 2), mid, amp, True)
+        self._draw_wave(p, pp, lp, cl, col, mid, amp, True)
+        loop = n / E.WAVE_RATE                       # where the song starts again
+        if loop > 0.5:
+            p.setPen(QPen(QColor(255, 255, 255, 90), 1, Qt.DashLine))
+            k = 1
+            while mr.left() + k * loop * self.pps < x1:
+                x = mr.left() + k * loop * self.pps
+                if x > x0:
+                    p.drawLine(QPointF(x, mr.top() + 2), QPointF(x, mr.bottom() - 2))
+                k += 1
+
     def _paint_wave(self, p, c, r, W):
         """The clip's real waveform: the whole body for audio clips, a strip along the bottom for videos."""
         import numpy as np
@@ -337,65 +429,45 @@ class Timeline(QWidget):
         x0 = int(max(r.left() + 1, self.HEADER)); x1 = int(min(r.right() - 1, W))
         if x1 <= x0:
             return
-        if c.kind == "audio":
+        audio = c.kind == "audio"
+        if audio:
             top, bot = r.top() + 19, r.bottom() - 3
-            col = QColor(196, 236, 204, 190)
+            col = QColor(150, 220, 170)
         else:
-            top, bot = r.bottom() - 17, r.bottom() - 2
-            p.fillRect(QRectF(x0, top, x1 - x0, bot - top), QColor(18, 12, 8, 160))
-            col = QColor(255, 214, 178, 200)
-        mid = (top + bot) / 2 if c.kind == "audio" else bot
-        amp = (bot - top) / 2 if c.kind == "audio" else (bot - top)
+            top, bot = r.bottom() - 18, r.bottom() - 2
+            p.fillRect(QRectF(x0, top, x1 - x0, bot - top), QColor(18, 12, 8, 170))
+            col = QColor(255, 200, 150)
+        base = (top + bot) / 2 if audio else bot
+        amp = (bot - top) / 2 if audio else (bot - top)
         if pk is None:          # still being read: a faint line
             p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 70), 1))
-            p.drawLine(QPointF(x0, mid), QPointF(x1, mid))
+            p.drawLine(QPointF(x0, base), QPointF(x1, base))
             return
-        # the outline only depends on the clip and the zoom: build it once, then just move it around
+        # the shape only depends on the clip and the zoom: build it once, then just move it around
         ox, oy = r.left(), r.top()
         key = (c.path, c.kind, c.in_point, c.speed, c.ramp, c.volume, c.muted, round(self.pps, 5),
                int(round(x0 - ox)), int(round(x1 - ox)), round(top - oy, 1), round(bot - oy, 1), len(pk), id(pk))
-        path = self._wave_paths.get(key)
-        if path is None:
+        hit = self._wave_paths.get(key)
+        if hit is None:
             xs = np.arange(x0, x1 + 1, dtype=np.float64)
             loc = (xs - ox) / self.pps
             if c.ramp != "None":
                 src = np.array([c.src_at(float(t)) for t in loc])
             else:
                 src = c.in_point + loc * max(0.01, c.speed)
-            idx = np.clip((src * E.WAVE_RATE).astype(np.int64), 0, len(pk) - 1)
-            lo = idx[:-1]
-            hi = np.minimum(np.maximum(idx[1:], lo + 1), len(pk))
-            if len(lo):
-                # peak of each pixel's slice of the waveform, all at once
-                order_ok = bool(np.all(np.diff(lo) >= 0))
-                if order_ok:
-                    ext = np.append(np.asarray(pk), np.zeros(1, np.asarray(pk).dtype))
-                    vals = np.maximum.reduceat(ext, np.append(lo, hi[-1]))[:-1]
-                else:
-                    vals = np.array([pk[a_:b_].max() for a_, b_ in zip(lo, hi)])
-                vals = vals.astype(np.float32)
+            idx = (src * E.WAVE_RATE).astype(np.int64)
+            if len(idx) > 1 and np.all(np.diff(idx) >= 0):
+                pv, rv = self._pixel_levels(pk, idx)
             else:
-                vals = np.zeros(0, np.float32)
-            gain = min(1.5, c.volume) if not c.muted else 0.0
-            vals = np.minimum(1.0, np.sqrt(vals) * gain)        # sqrt: quiet parts stay visible
-            lx0, lmid, lbot, lamp = x0 - ox, mid - oy, bot - oy, amp
-            ix = lx0 + np.arange(len(vals))
-            if c.kind == "audio":
-                pts = ([QPointF(lx0, lmid)] + [QPointF(x, lmid - v * lamp) for x, v in zip(ix, vals)] +
-                       [QPointF(x, lmid + v * lamp) for x, v in zip(ix[::-1], vals[::-1])])
-            else:
-                pts = ([QPointF(lx0, lbot)] + [QPointF(x, lbot - v * lamp) for x, v in zip(ix, vals)] +
-                       [QPointF(lx0 + len(vals), lbot)])
-            path = QPainterPath()
-            path.addPolygon(QPolygonF(pts))
-            path.closeSubpath()
+                ii = np.clip(idx[:-1], 0, len(pk) - 1)
+                pv, rv = pk[ii, 0], pk[ii, 1]
+            gain = min(2.0, c.volume) if not c.muted else 0.0
+            ix = (x0 - ox) + np.arange(len(pv), dtype=np.float64)
+            hit = self._wave_paths_for(ix, pv, rv, gain, base - oy, amp, audio)
             if len(self._wave_paths) > 300:
                 self._wave_paths.clear()
-            self._wave_paths[key] = path
-        path = path.translated(ox, oy)
-        p.setPen(Qt.NoPen); p.setBrush(col)
-        p.drawPath(path)
-        p.setBrush(Qt.NoBrush)
+            self._wave_paths[key] = hit
+        self._draw_wave(p, hit[0], hit[1], hit[2], col, base - oy, amp, audio, ox, oy)
 
     def key_hit(self, pos):
         """(ref, clip-start, key time) when pos is on a keyframe ◆, else None."""
@@ -999,12 +1071,22 @@ class Timeline(QWidget):
         # music bed
         mrow = rows[-1]
         if self.project.music_path:
-            mr = QRectF(self.x_of(0), mrow["y"] + 3, max(2.0, self.project.duration * self.pps), mrow["h"] - 6)
+            mdur = self.project.duration
+            if mdur <= 0.01:            # nothing on the timeline yet: show the song itself
+                pk_ = B.WAVES.get(self.project.music_path)
+                mdur = len(pk_) / E.WAVE_RATE if pk_ is not None else 0.0
+            mr = QRectF(self.x_of(0), mrow["y"] + 3, max(2.0, mdur * self.pps), mrow["h"] - 6)
             path = QPainterPath(); path.addRoundedRect(mr, 2, 2)
             p.fillPath(path, CLIP_COLORS["audio"].darker(130))
-            p.setPen(Qt.white)
-            p.drawText(mr.adjusted(8, 0, 0, 0), Qt.AlignVCenter,
-                       f"♪ {os.path.basename(self.project.music_path)}  ({int(self.project.music_volume * 100)}%)")
+            self._paint_music_wave(p, mr, W)
+            label = f"♪ {os.path.basename(self.project.music_path)}  ({int(self.project.music_volume * 100)}%)"
+            lf = QFont(B.UI_FONT, 9, QFont.Bold); p.setFont(lf)
+            lx = max(mr.left() + 6, self.HEADER + 6)          # stays in view when scrolled along
+            lw = QFontMetrics(lf).horizontalAdvance(label) + 12
+            if lx + lw <= mr.right() or mr.width() > lw:
+                p.fillRect(QRectF(lx - 4, mr.top() + 2, lw, 15), QColor(20, 30, 22, 170))
+                p.setPen(Qt.white)
+                p.drawText(QRectF(lx, mr.top() + 2, lw, 15), Qt.AlignVCenter | Qt.AlignLeft, label)
         else:
             p.setPen(QColor(96, 90, 81))
             p.drawText(QRectF(self.x_of(0), mrow["y"], 800, mrow["h"]), Qt.AlignVCenter,

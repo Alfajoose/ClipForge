@@ -422,7 +422,7 @@ class WaveJob(QRunnable):
         pk = None
         try:
             import numpy as np
-            pk = E.audio_peaks(self.path)
+            pk = E.audio_levels(self.path)
             if pk is not None:
                 np.save(self.out, pk)
         except Exception as ex:
@@ -449,7 +449,7 @@ class WaveCache(QObject):
             self.pending.add(path)
             try:
                 st = os.stat(path)
-                key = hashlib.md5(f"{path}|{st.st_size}|{st.st_mtime}".encode("utf-8")).hexdigest()
+                key = hashlib.md5(f"{path}|{st.st_size}|{st.st_mtime}|levels{E.WAVE_RATE}".encode("utf-8")).hexdigest()
             except OSError:
                 return None
             d = os.path.join(LOG_DIR, "waves"); os.makedirs(d, exist_ok=True)
@@ -465,9 +465,8 @@ class WaveCache(QObject):
         return None
 
     def _done(self, path, pk):
-        if pk is not None and len(pk):
-            m = float(pk.max()) or 1.0
-            self.peaks[path] = (pk / max(m, 0.05)).astype("float32")     # each file shown at full height
+        if pk is not None and len(pk) and getattr(pk, "ndim", 1) == 2:
+            self.peaks[path] = pk.astype("float32")      # real levels: [peak, loudness] per step
             self.updated.emit(path)
 
 

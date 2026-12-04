@@ -1100,13 +1100,14 @@ def mask_chain(c, tag: str, full_frame: bool = False) -> list:
             f"[mkq{tag}][mkp{tag}]overlay=x='main_w*{X0}':y='main_h*{Y0}'"]
 
 
-WAVE_RATE = 100          # waveform peaks per second
+WAVE_RATE = 400          # waveform levels per second (sharp when zoomed in)
 
 
-def audio_peaks(path: str):
-    """Loudness peaks of a file's sound, WAVE_RATE per second, 0..1 (numpy float32), or None."""
+def audio_levels(path: str):
+    """The sound's level WAVE_RATE times a second: an (n, 2) float32 array of [peak, RMS loudness], 0..1
+    (1 = full scale), or None. Read at 16 kHz so fast sounds (claps, drums) keep their sharp peaks."""
     import numpy as np
-    sr = 8000
+    sr = 16000
     step = sr // WAVE_RATE
     p = subprocess.Popen([find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-i", os.path.abspath(path),
                           "-vn", "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"],
@@ -1115,20 +1116,25 @@ def audio_peaks(path: str):
     rest = b""
     try:
         while True:
-            buf = p.stdout.read(step * 2 * 4000)
+            buf = p.stdout.read(step * 2 * 8000)
             if not buf:
                 break
             buf = rest + buf
             n = len(buf) // (step * 2) * (step * 2)
             rest = buf[n:]
-            a = np.frombuffer(buf[:n], np.int16).reshape(-1, step)
-            out.append(np.abs(a.astype(np.int32)).max(axis=1).astype(np.float32))
+            a = np.frombuffer(buf[:n], np.int16).reshape(-1, step).astype(np.float32) / 32768.0
+            out.append(np.stack([np.abs(a).max(axis=1), np.sqrt((a * a).mean(axis=1))], axis=1))
     finally:
         p.wait()
     if not out:
         return None
-    pk = np.concatenate(out) / 32768.0
-    return pk.astype(np.float32)
+    return np.concatenate(out).astype(np.float32)
+
+
+def audio_peaks(path: str):
+    """Loudness peaks of a file's sound, WAVE_RATE per second, 0..1 (numpy float32), or None."""
+    lv = audio_levels(path)
+    return None if lv is None else lv[:, 0].copy()
 
 
 def detect_beats(path: str, start: float = 0.0, duration: float = 0.0):

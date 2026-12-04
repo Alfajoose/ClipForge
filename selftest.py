@@ -1563,8 +1563,10 @@ def run_selftest(app, win, app_module) -> None:
                   and abs(kept_ - (3.0 - (sp_[0][1] - sp_[0][0]))) < 0.05,
                   f"edit by text: deleted words become a cut ({sp_}, keeps {kept_:.2f}s)")
             pk_ = E.audio_peaks(click)
-            check(pk_ is not None and abs(len(pk_) - 12 * E.WAVE_RATE) < 10 and pk_.max() > 0.5,
-                  f"audio waveform peaks ({0 if pk_ is None else len(pk_)} values)")
+            lv_ = E.audio_levels(click)
+            check(pk_ is not None and abs(len(pk_) - 12 * E.WAVE_RATE) < E.WAVE_RATE * 0.1 and pk_.max() > 0.5
+                  and lv_ is not None and lv_.shape[1] == 2 and bool((lv_[:, 1] <= lv_[:, 0] + 1e-4).all()),
+                  f"audio waveform levels: peak and loudness ({0 if pk_ is None else len(pk_)} values)")
             sw_ = tempfile.mkdtemp(prefix="cf_stab_")
             so_ = os.path.join(work, "steady.mp4")
             st_ok = True
