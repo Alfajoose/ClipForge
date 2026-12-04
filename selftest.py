@@ -1773,18 +1773,22 @@ def run_selftest(app, win, app_module) -> None:
             if len(win.project.clips) >= 2:
                 win.timeline.sel = (-1, 0); win._selection_changed()
                 mx_ = win.project.max_transition(0)
-                menu_ = win.transition_menu_for((-1, 0))
-                import re as _re
-                lens_ = [float(m_.group(1)) for a_ in menu_.actions()
-                         for m_ in [_re.match(r"(\d+(?:\.\d+)?)\s*s\b", a_.text())] if m_]
+                # clicking a transition tag selects it (no menu); Delete removes just the transition
+                tl_ = win.timeline
                 win.set_transition(0, "fade", 0.5)
-                win.timeline.sel_join = (-1, 0)
+                rects_ = dict(tl_.cut_rects())
+                if (-1, 0) in rects_:
+                    from PySide6.QtTest import QTest
+                    QTest.mouseClick(tl_, Qt.LeftButton, Qt.NoModifier, rects_[(-1, 0)].center().toPoint())
+                check(tl_.sel_join == (-1, 0) and QApplication.activePopupWidget() is None,
+                      "clicking a transition tag selects it without opening a menu")
+                tl_.sel_join = (-1, 0)
                 win.delete_clip()
                 check(win.project.clips[0].transition == "none" and len(win.project.clips) >= 2
-                      and win.timeline.sel_join is None, "Delete on a selected transition tag removes just the transition")
+                      and tl_.sel_join is None, "Delete on a selected transition tag removes just the transition")
                 check(abs(win.props.trans_d.maximum() - max(0.1, round(mx_ - 0.005, 2))) < 1e-6
-                      and lens_ and max(lens_) <= mx_ + 1e-6 and win.props.trans_max.text() != "",
-                      f"transition length is capped at {mx_:.2f}s in the clip settings and the menu")
+                      and win.props.trans_max.text() != "",
+                      f"transition length is capped at {mx_:.2f}s in the clip settings")
             # --- updates
             check(U.is_newer("v1.0.99", "1.0.12") and not U.is_newer("v1.0.12", "1.0.12")
                   and not U.is_newer("v1.0.9", "1.0.12"), "version comparison")

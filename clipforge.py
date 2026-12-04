@@ -4018,36 +4018,6 @@ class MainWindow(QMainWindow):
             return
         self._transition_menu((ti, i))
 
-    def transition_menu_for(self, key) -> QMenu:
-        """The menu for the join `key` ((-1, i) main track, (ti, i) a video track)."""
-        ti, i = key
-        pr = self.project
-        if ti < 0:
-            c, cur, mx = pr.clips[i], pr.transition_length(i), pr.max_transition(i)
-            setter = lambda kind, d=None: self.set_transition(i, kind, d)
-        else:
-            c, cur, mx = pr.tracks[ti].clips[i], pr.track_transition_length(ti, i), pr.max_track_transition(ti, i)
-            setter = lambda kind, d=None: self.set_track_transition(ti, i, kind, d)
-        on = cur > 0 if ti >= 0 else c.transition not in ("", "none")
-        menu = QMenu(self)
-        menu.addSection("Transition")
-        for label, name in E.TRANSITIONS.items():
-            a = menu.addAction(label)
-            a.setCheckable(True)
-            a.setChecked((on and c.transition == name) or (name == "none" and not on))
-            a.triggered.connect(lambda _=False, n=name: setter(n))
-        menu.addSection(f"Length (up to {mx:.1f} s)")
-        kind_now = c.transition if on else "fade"
-        presets = [d for d in (0.5, 1.0, 1.5, 2.0, 3.0) if d <= mx + 1e-6]
-        if not presets or mx - presets[-1] > 0.05:
-            presets.append(round(mx, 2))
-        for d in presets:
-            a = menu.addAction(f"{d:g} s" + ("  (longest)" if abs(d - mx) < 0.01 else ""))
-            a.setCheckable(True)
-            a.setChecked(on and abs(cur - d) < 0.01)
-            a.triggered.connect(lambda _=False, dd=d: setter(kind_now, dd))
-        return menu
-
     def _transition_menu(self, key):
         """Right-click on a transition tag: just Remove (swap one by dropping another on it)."""
         from PySide6.QtGui import QCursor
