@@ -1290,6 +1290,9 @@ def run_selftest(app, win, app_module) -> None:
         c = P.tracks[0].clips[0]
         cw = win.open_curves(None, "x", 0.0)
         app.processEvents()
+        for i in range(cw.plist.count()):          # show every animated setting
+            cw.plist.item(i).setCheckState(Qt.Checked)
+        cw._refresh_graph(); app.processEvents()
         g = cw.graph
         g.selkeys = {(p_, i) for p_ in g.props for i in range(len(g.keys(p_)))}
         n = len(g.selkeys)
