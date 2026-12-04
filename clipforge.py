@@ -4088,13 +4088,19 @@ class MainWindow(QMainWindow):
         """Render with ffmpeg and a progress dialog (or a status-bar bar when `background`).
         A failed GPU encode is retried on the CPU."""
         try:
-            args, workdir = E.build_export_command(proj, out, fmt, quality, encoder=encoder, hevc=hevc,
-                                                   target_mb=target_mb)
+            steps, scratch = E.export_steps(proj, out, fmt, quality, encoder=encoder, hevc=hevc,
+                                            target_mb=target_mb)
         except Exception as ex:
             QMessageBox.critical(self, "Export failed", str(ex)); return
-        log(f"export {fmt} {proj.width}x{proj.height} encoder={encoder or 'cpu'} -> {out}")
+        log(f"export {fmt} {proj.width}x{proj.height} encoder={encoder or 'cpu'} "
+            f"in {len(steps)} step(s) -> {out}")
 
         total = max(proj.duration, 0.01)
+        # progress weights: each section counts its length; joining (copying) counts a tenth of the video
+        weights = [sec for _a, _w, sec in steps]
+        if len(steps) > 1:
+            weights[-1] = total * 0.1
+        wsum = max(sum(weights), 1e-6)
         if background:
             prog = ExportProgress(self)
             self.statusBar().addPermanentWidget(prog)
@@ -4105,33 +4111,22 @@ class MainWindow(QMainWindow):
             prog.setWindowModality(Qt.WindowModal)
             prog.setMinimumDuration(0)
         prog.setValue(0)
-        proc = QProcess(self)
-        proc.setWorkingDirectory(workdir)
         log_lines = []
-        cancelled = {"v": False}
+        state = {"cancelled": False, "step": 0, "done_w": 0.0, "proc": None}
         started = time.monotonic()
 
-        def on_out():
-            for line in bytes(proc.readAllStandardOutput()).decode("utf-8", "replace").splitlines():
-                s = E.parse_progress_seconds(line.strip())
-                if s is not None:
-                    frac = min(1.0, s / total)
-                    prog.setValue(int(frac * 1000))
-                    el = time.monotonic() - started
-                    eta = el / frac - el if frac > 0.02 else 0
-                    prog.setLabelText(f"Rendering {os.path.basename(out)}\n"
-                                      f"{fmt_time(s, False)} / {fmt_time(total, False)}  ·  "
-                                      f"{int(frac * 100)}%" + (f"  ·  ~{int(eta)}s left" if eta else ""))
+        def cleanup():
+            if scratch:
+                shutil.rmtree(scratch, ignore_errors=True)
 
-        def on_err():
-            log_lines.append(bytes(proc.readAllStandardError()).decode("utf-8", "replace"))
-
-        def on_done(code, _status):
-            prog.canceled.disconnect()   # closing a QProgressDialog emits canceled()
+        def finish(code):
+            try: prog.canceled.disconnect()   # closing a QProgressDialog emits canceled()
+            except (RuntimeError, TypeError): pass
             prog.close()
             if background:
                 self._bg_export = None
-            if cancelled["v"]:
+            cleanup()
+            if state["cancelled"]:
                 try: os.remove(out)
                 except OSError: pass
                 self.statusBar().showMessage("Export cancelled", 3000)
@@ -4169,15 +4164,57 @@ class MainWindow(QMainWindow):
                 tail = "".join(log_lines)[-2500:]
                 QMessageBox.critical(self, "Export failed", f"FFmpeg exited with code {code}.\n\n{tail}")
 
-        proc.readyReadStandardOutput.connect(on_out)
-        proc.readyReadStandardError.connect(on_err)
-        proc.finished.connect(on_done)
+        def start_step():
+            n = state["step"]
+            args, workdir, sec = steps[n]
+            proc = QProcess(self)
+            proc.setWorkingDirectory(workdir)
+            state["proc"] = proc
+
+            def on_out():
+                for line in bytes(proc.readAllStandardOutput()).decode("utf-8", "replace").splitlines():
+                    s = E.parse_progress_seconds(line.strip())
+                    if s is None:
+                        continue
+                    frac = min(1.0, (state["done_w"] + weights[n] * min(1.0, s / max(sec, 0.01))) / wsum)
+                    prog.setValue(int(frac * 1000))
+                    el = time.monotonic() - started
+                    eta = el / frac - el if frac > 0.02 else 0
+                    where = min(total, frac * total)
+                    part = ""
+                    if len(steps) > 1:
+                        part = (f"  ·  part {n + 1} of {len(steps) - 1}" if n < len(steps) - 1
+                                else "  ·  joining the parts")
+                    prog.setLabelText(f"Rendering {os.path.basename(out)}\n"
+                                      f"{fmt_time(where, False)} / {fmt_time(total, False)}  ·  "
+                                      f"{int(frac * 100)}%" + part + (f"  ·  ~{int(eta)}s left" if eta else ""))
+
+            def on_err():
+                log_lines.append(bytes(proc.readAllStandardError()).decode("utf-8", "replace"))
+                del log_lines[:-40]
+
+            def on_done(code, _status):
+                state["proc"] = None
+                if code == 0 and not state["cancelled"] and n + 1 < len(steps):
+                    state["done_w"] += weights[n]
+                    state["step"] = n + 1
+                    log_lines.clear()
+                    start_step()
+                    return
+                finish(code)
+
+            proc.readyReadStandardOutput.connect(on_out)
+            proc.readyReadStandardError.connect(on_err)
+            proc.finished.connect(on_done)
+            proc.start(args[0], args[1:])
+
         def on_cancel():
-            cancelled["v"] = True
-            proc.kill()
+            state["cancelled"] = True
+            if state["proc"] is not None:
+                state["proc"].kill()
 
         prog.canceled.connect(on_cancel)
-        proc.start(args[0], args[1:])
+        start_step()
 
     # ---------------------------------------------------------------- updates
     def check_updates(self, manual=False):

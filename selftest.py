@@ -571,8 +571,41 @@ def run_selftest(app, win, app_module) -> None:
             info = E.probe(out) if ok else None
             check(info is not None and abs(info.duration - proj.duration) < 0.6,
                   f"export with keyframes, look, LUT, key, ducking ({info.duration if info else 0:.1f}s)")
-            batch4_test()
+            sectioned_test()
         win.run_export(proj, out, "MP4 (H.264)", "Small file", fake, on_finished=guarded_cb(done))
+
+    def sectioned_test():
+        # --- long timelines export in sections (low memory) and join seamlessly
+        sp = E.Project(width=320, height=180, fps=30, music_path=mus, music_volume=0.5, music_fade_out=2.0,
+                       loudness=-14.0)
+        for i in range(10):
+            sp.clips.append(E.Clip(path=vid, kind="video", src_duration=4.0, out_point=4.0,
+                                   transition="fade" if i % 2 == 0 and i < 9 else "none",
+                                   transition_duration=0.5))
+        ov = E.Track(kind="video", name="Video 2", clips=[])
+        ov.clips.append(E.Clip(path=img, kind="image", src_duration=5.0, out_point=5.0, start=12.0,
+                               pip_scale=0.3, pip_x=0.8, pip_y=0.2))
+        sp.tracks.append(ov)
+        so = os.path.join(work, "sectioned.mp4")
+        steps, scratch = E.export_steps(sp, so + ".probe.mp4", "MP4 (H.264)", "Fast")
+        check(len(steps) >= 4, f"a long timeline exports in sections ({len(steps) - 1} parts)")
+        import shutil
+        shutil.rmtree(scratch, ignore_errors=True)
+
+        def done(ok, enc):
+            info = E.probe(so) if ok else None
+            check(ok and info is not None and abs(info.duration - sp.duration) < 0.1,
+                  f"sectioned export plays for the whole timeline ({info.duration if info else 0:.2f}s, "
+                  f"expected {sp.duration:.2f}s)")
+            import re
+            r = E.run_quiet([ff, "-hide_banner", "-i", so, "-map", "0:v:0", "-f", "null", "-"], timeout=120)
+            fr = re.findall(r"frame=\s*(\d+)", (r.stderr or b"").decode("utf-8", "replace")
+                            if isinstance(r.stderr, bytes) else (r.stderr or ""))
+            nf = int(fr[-1]) if fr else 0
+            check(abs(nf - round(sp.duration * 30)) <= 1,
+                  f"sectioned export has every frame ({nf}, expected {round(sp.duration * 30)})")
+            batch4_test()
+        win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
     def make_speech(path, text):
         """Synthesize speech with the OS voice (Windows SAPI / espeak-ng). False if unavailable."""

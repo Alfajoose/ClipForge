@@ -1854,8 +1854,12 @@ def listen_command(c, src_t: float, out: str, seconds: float = 8.0) -> list:
 def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)",
                          quality: str = "Balanced", workdir: str | None = None,
                          encoder: str = "", hevc: bool = False, target_mb: float = 0.0,
-                         preview: int = 0) -> tuple[list[str], str]:
+                         preview: int = 0, piece: bool = False, video_kbps: int = 0) -> tuple[list[str], str]:
     """Build the ffmpeg argument list. Returns (args, workdir).
+
+    `piece`: render one section of a sectioned export (see export_steps): the final video codec,
+    plain PCM sound and Matroska, so the sections join without re-encoding the picture.
+    `video_kbps` overrides the bitrate worked out from `target_mb` (a section is shorter than the video).
 
     Font and caption text files are copied into `workdir` and ffmpeg runs there,
     so the filter graph never contains Windows drive-letter paths that need escaping.
@@ -2094,7 +2098,8 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
 
     crf = QUALITY.get(quality, 23)
     h26x = "libx264" in (spec["v"] or [])
-    vkbps = video_kbps_for_size(target_mb, total) if target_mb > 0 and not audio_only and not is_gif else 0
+    vkbps = video_kbps or (video_kbps_for_size(target_mb, total) if target_mb > 0 and not audio_only
+                           and not is_gif else 0)
     if not audio_only and not is_gif:
         if encoder and h26x:
             va = gpu_args(encoder, crf)
@@ -2115,6 +2120,14 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
             args += spec["v"]
             args += (["-b:v", f"{vkbps}k"] if vkbps else ["-crf", str(crf + 8)]) + ["-pix_fmt", "yuv420p"]
         args += ["-r", str(FPS)]
+    if piece:
+        for i in range(len(args) - 1, 0, -1):     # the hvc1 tag is set when the sections are joined
+            if args[i - 1] == "-tag:v":
+                del args[i - 1:i + 1]
+                break
+        args += ["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                 "-t", f"{total:.4f}", "-progress", "pipe:1", "-nostats", "-f", "matroska", os.path.abspath(output)]
+        return args, workdir
     if spec["a"] is not None:
         a = list(spec["a"])
         if vkbps and "-b:a" in a:
@@ -2244,6 +2257,68 @@ def segment_project(project, a: float, b: float):
     sub._music_from = a
     sub._music_total = project.duration
     return sub
+
+
+# ---- sectioned export: a long timeline is rendered in sections (each its own small ffmpeg graph, so memory
+# stays low however many clips and transitions there are), then the sections are joined without
+# re-encoding the picture; the sound is encoded once over the whole video (and loudness-matched there).
+EXPORT_SECTION = 10.0
+
+
+def _input_count(project) -> int:
+    return len(project.clips) + sum(len(t.clips) for t in project.tracks)
+
+
+def export_steps(project: Project, output: str, fmt: str = "MP4 (H.264)", quality: str = "Balanced",
+                 encoder: str = "", hevc: bool = False, target_mb: float = 0.0, sections=None):
+    """[(args, workdir, seconds)] ffmpeg runs that make the export, in order, and a scratch folder to delete
+    afterwards (or None). Each run reports `-progress` over its own `seconds`.
+    Short or simple timelines, GIFs and MP3s are one run, as before."""
+    spec = FORMATS[fmt]
+    total = project.duration
+    segs = []
+    if fmt != "GIF" and spec["v"] is not None:
+        if sections is None:
+            sections = total >= 30.0 or _input_count(project) >= 8
+        if sections:
+            segs = preview_segments(project, EXPORT_SECTION)
+    if len(segs) < 2:
+        args, wd = build_export_command(project, output, fmt, quality, encoder=encoder, hevc=hevc,
+                                        target_mb=target_mb)
+        return [(args, wd, total)], None
+    scratch = tempfile.mkdtemp(prefix="clipforge_export_")
+    h26x = "libx264" in (spec["v"] or [])
+    vkbps = video_kbps_for_size(target_mb, total) if target_mb > 0 else 0
+    steps, parts = [], []
+    for n, (a, b) in enumerate(segs):
+        sub = segment_project(project, a, b)
+        part = os.path.join(scratch, f"part{n:04d}.mkv")
+        wd = os.path.join(scratch, f"w{n:04d}")
+        os.makedirs(wd)
+        args, wd = build_export_command(sub, part, fmt, quality, workdir=wd, encoder=encoder, hevc=hevc,
+                                        piece=True, video_kbps=vkbps)
+        steps.append((args, wd, b - a))
+        parts.append(part)
+    listfile = os.path.join(scratch, "parts.txt")
+    with open(listfile, "w", encoding="utf-8") as f:
+        for p in parts:
+            f.write("file '" + os.path.basename(p) + "'\n")
+    args = [find_ffmpeg(), "-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", "parts.txt",
+            "-map", "0:v:0", "-c:v", "copy"]
+    if hevc and h26x:
+        args += ["-tag:v", "hvc1"]
+    if spec["a"] is not None:
+        args += ["-map", "0:a:0"]
+        if project.loudness < -1:
+            args += ["-af", f"loudnorm=I={project.loudness:.1f}:TP=-1.5:LRA=11,"
+                            f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"]
+        a = list(spec["a"])
+        if vkbps and "-b:a" in a:
+            a[a.index("-b:a") + 1] = f"{AUDIO_KBPS_SMALL}k"
+        args += a + ["-ar", "48000"]
+    args += spec["extra"] + ["-t", f"{total:.4f}", "-progress", "pipe:1", "-nostats", os.path.abspath(output)]
+    steps.append((args, scratch, total))
+    return steps, scratch
 
 
 def _file_sig(path: str) -> str:
