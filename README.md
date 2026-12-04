@@ -203,8 +203,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   however many clips and transitions there are (a 20-clip 1080p timeline used 7–9 GB in one pass)
 - Save a still frame as PNG/JPG; save and open projects (`.cfproj`)
 - **Quick start guide** on first launch (and in Help); **automatic updates**: when a new version is out, a bar offers
-  *Update now*, which downloads and runs the new installer for you. The download shows MB, speed and time left; a
-  dropped or stalled connection carries on where it stopped, and so does a download you cancelled
+  *Update now*. The new installer downloads **in the background** while you keep editing (the bar shows MB, speed and
+  time left), then the bar says *Restart to update*. A dropped or stalled connection, or closing ClipForge, carries on
+  where it stopped. Turn it off with *Help → Download updates automatically* (then *Update now* downloads on demand)
 - **Content packs** (File → Content packs…): add looks, transitions, title styles, templates, stickers, fonts
   and export presets by installing a `.cfpack` — double-click it, drop it on the window or use *Install…*.
   Packs are data only (no code), so they're safe to share, and they're ready to use as soon as they're installed.

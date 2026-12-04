@@ -37,13 +37,11 @@ jobs:
           if ((Get-Item assets/models/modnet.onnx).Length -lt 1000000) { throw "model download failed" }
 
       - name: Build ClipForge.exe
-        run: python -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-data tokenizers --icon assets\clipforge.ico --add-data "assets;assets" clipforge.py
+        run: python -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-data tokenizers --exclude-module hf_xet --icon assets\clipforge.ico --add-data "assets;assets" clipforge.py
 
-      - name: Bundle ffmpeg.exe
+      - name: Bundle ffmpeg.exe and slim the app folder
         shell: pwsh
-        run: |
-          $ff = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
-          Copy-Item $ff dist/ClipForge/ffmpeg.exe
+        run: ./.github/slim.ps1 -App dist/ClipForge
 
       - name: End-to-end test inside the packaged exe
         shell: pwsh
@@ -74,9 +72,9 @@ jobs:
           & $iscc /Q "/DMyAppVersion=1.0.${{ github.run_number }}" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
           # the same app labelled as an old version, to test updating over it
-          & $iscc /Q "/DMyAppVersion=1.0.0" "/OOldSetup" "/FClipForge-Setup-old" installer.iss
+          & $iscc /Q "/DMyAppVersion=1.0.0" "/DComp=lzma2/fast" "/OOldSetup" "/FClipForge-Setup-old" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup (old test copy) failed" }
-          Get-ChildItem Output
+          Get-ChildItem Output, OldSetup | ForEach-Object { Write-Host ("{0}: {1:N1} MB" -f $_.Name, ($_.Length / 1MB)) }
 
       - name: Sign the installer
         if: env.HAS_CERT == 'true'

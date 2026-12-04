@@ -16,10 +16,10 @@ if not exist assets\models\modnet.onnx (
   curl --fail --location --retry 2 -o assets\models\modnet.onnx.tmp https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx || (del /q assets\models\modnet.onnx.tmp 2>nul & exit /b 1)
   move /y assets\models\modnet.onnx.tmp assets\models\modnet.onnx >nul || exit /b 1
 )
-%PY% -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-data tokenizers --icon assets\clipforge.ico --add-data "assets;assets" clipforge.py || (pause & exit /b 1)
+%PY% -m PyInstaller --noconfirm --clean --windowed --name ClipForge --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-data tokenizers --exclude-module hf_xet --icon assets\clipforge.ico --add-data "assets;assets" clipforge.py || (pause & exit /b 1)
 
-rem Put ffmpeg.exe next to ClipForge.exe so the app is fully self-contained
-for /f "delims=" %%i in ('%PY% -c "import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())"') do copy /y "%%i" "dist\ClipForge\ffmpeg.exe" >nul
+rem Put ffmpeg.exe next to ClipForge.exe (self-contained) and drop the Qt parts the app never uses
+powershell -NoProfile -ExecutionPolicy Bypass -File .github\slim.ps1 -App dist\ClipForge || (pause & exit /b 1)
 
 powershell -NoProfile -Command "Compress-Archive -Force -Path 'dist\ClipForge' -DestinationPath 'ClipForge-win64.zip'"
 echo.

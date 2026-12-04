@@ -404,11 +404,13 @@ class MainWindow(QMainWindow):
         notes = QPushButton("What's new"); notes.clicked.connect(self._update_notes)
         later = QPushButton("Later"); later.clicked.connect(lambda: self.update_bar.setVisible(False))
         skip = QPushButton("Skip this version"); skip.clicked.connect(self._skip_update)
+        self.update_skip = skip
         for b in (self.update_now, notes, later, skip):
             ub.addWidget(b)
         self.update_bar.setVisible(False)
         root.addWidget(self.update_bar)
         self._update_info = None
+        self._dl = None          # the update download (runs in the background; see _start_update_download)
 
         vsplit = QSplitter(Qt.Vertical)
         top = QSplitter(Qt.Horizontal)
@@ -1032,6 +1034,10 @@ class MainWindow(QMainWindow):
         act(m, "Keyboard shortcuts", self.show_shortcuts, "F1")
         m.addSeparator()
         act(m, "Check for updates…", lambda: self.check_updates(manual=True))
+        self.auto_dl_act = act(m, "Download updates automatically", lambda on: self.settings.setValue(
+            "auto_download_updates", bool(on)))
+        self.auto_dl_act.setCheckable(True)
+        self.auto_dl_act.setChecked(self.settings.value("auto_download_updates", True, type=bool))
         act(m, "Open error log", self.open_log)
         act(m, "Open install folder", self.open_install_folder)
         m.addSeparator()
@@ -6343,6 +6349,9 @@ class MainWindow(QMainWindow):
                 self.update_now.setText("Download" if portable else "Update now")
                 self.update_now.setVisible(sys.platform == "win32" and (portable or bool(info["setup_url"])))
                 self.update_bar.setVisible(True)
+                if (not portable and info["setup_url"] and sys.platform == "win32"
+                        and self.settings.value("auto_download_updates", True, type=bool)):
+                    self._start_update_download()
             elif manual:
                 QMessageBox.information(self, "Check for updates",
                                         f"You have the latest version ({U.VERSION})." if not newer and U.VERSION != "dev"
@@ -6352,7 +6361,62 @@ class MainWindow(QMainWindow):
     def _skip_update(self):
         if self._update_info:
             self.settings.setValue("skip_version", self._update_info["tag"])
+        if self._dl:
+            self._dl["cancel"] = True
         self.update_bar.setVisible(False)
+
+    def _start_update_download(self):
+        """Fetch the new installer in the background while the user keeps editing. The bar shows how far it
+        got; once it's in, it offers Restart to update. The partial file is kept, so a closed app, a dropped
+        connection or a sleeping PC carry on where they stopped."""
+        info = self._update_info
+        if not info or not info.get("setup_url"):
+            return None
+        dl = self._dl
+        if dl and dl["url"] == info["setup_url"] and (dl["th"].is_alive() or dl.get("path")):
+            if not dl["th"].is_alive():
+                QTimer.singleShot(0, self._update_bar_progress)   # done: show "ready" again
+            return dl                                 # already running (or done)
+        import threading
+        import time as _time
+        dl = {"url": info["setup_url"], "version": info["version"], "f": 0.0, "got": 0,
+              "total": int(info.get("setup_size") or 0), "speed": 0.0, "t": _time.monotonic(), "cancel": False}
+
+        def status(got, total, speed):
+            dl["got"], dl["total"], dl["speed"], dl["t"] = got, total, speed, _time.monotonic()
+
+        def work():
+            try:
+                dl["path"] = U.download(dl["url"], lambda f: dl.__setitem__("f", f), lambda: dl["cancel"],
+                                        status=status, size=dl["total"])
+            except Exception as ex:
+                dl["error"] = str(ex)
+            log(f"update download: {dl.get('path') or dl.get('error')}")
+
+        log(f"update download (background): {dl['url']}")
+        dl["th"] = threading.Thread(target=work, daemon=True)
+        self._dl = dl
+        dl["th"].start()
+        QTimer.singleShot(1000, self._update_bar_progress)
+        return dl
+
+    def _update_bar_progress(self):
+        dl, info = self._dl, self._update_info
+        if not dl or not info or dl["url"] != info.get("setup_url"):
+            return
+        head = f"<b>ClipForge {info['version']} is available</b> — you have {U.VERSION}."
+        if dl["th"].is_alive():
+            got = U.describe(dl["got"], dl["total"], dl["speed"]) if dl["got"] else "starting…"
+            self.update_lbl.setText(f"{head} Downloading it in the background: {got}")
+            QTimer.singleShot(1000, self._update_bar_progress)
+        elif dl.get("path"):
+            self.update_lbl.setText(f"<b>ClipForge {info['version']} is ready to install.</b> Restart to update: "
+                                    "it takes a few seconds, and ClipForge opens again by itself.")
+            self.update_now.setText("Restart to update")
+            self.update_bar.setVisible(True)
+        elif not dl["cancel"]:
+            self.update_lbl.setText(f"{head} The background download stopped; Update now carries on from "
+                                    f"{U.describe(dl['got'], 0, 0)}.")
 
     def _update_notes(self):
         from PySide6.QtGui import QDesktopServices
@@ -6365,52 +6429,47 @@ class MainWindow(QMainWindow):
             return self._update_notes()
         if not self._confirm_discard():
             return
-        st = {"f": 0.0, "got": 0, "total": int(info.get("setup_size") or 0), "speed": 0.0}
-        cancel = {"v": False}
-        import threading
         import time as _time
-
-        def status(got, total, speed):
-            st["got"], st["total"], st["speed"], st["t"] = got, total, speed, _time.monotonic()
-
-        def work():
-            try:
-                st["path"] = U.download(info["setup_url"], lambda f: st.__setitem__("f", f), lambda: cancel["v"],
-                                        status=status, size=int(info.get("setup_size") or 0))
-            except Exception as ex:
-                st["error"] = str(ex)
-            log(f"update download: {st.get('path') or st.get('error')}")
-
+        dl = self._dl
+        if not (dl and dl["url"] == info["setup_url"] and (dl["th"].is_alive() or dl.get("path"))):
+            dl = self._start_update_download()       # (again, after an error: it resumes)
+        if dl.get("path"):
+            if not self._run_installer(dl["path"]):
+                QMessageBox.warning(self, "Update", "Could not start the installer.")
+            return
         title = f"Downloading ClipForge {info['version']}…"
         prog = QProgressDialog(title + "\nConnecting to GitHub…", "Cancel", 0, 1000, self)
         prog.setWindowTitle("Update"); prog.setWindowModality(Qt.WindowModal); prog.setMinimumDuration(0)
         prog.setMinimumWidth(420)
-        prog.canceled.connect(lambda: cancel.__setitem__("v", True))
-        log(f"update download: {info['setup_url']}")
-        st["t"] = _time.monotonic()
-        th = threading.Thread(target=work, daemon=True); th.start()
+        cancelled = {"v": False}
+
+        def on_cancel():                  # stop waiting; with auto-download on, the download itself carries on
+            cancelled["v"] = True
+            if not self.settings.value("auto_download_updates", True, type=bool):
+                dl["cancel"] = True
+        prog.canceled.connect(on_cancel)
 
         def poll():
-            prog.setValue(int(st["f"] * 1000))
-            if st["got"]:
-                line = U.describe(st["got"], st["total"], st["speed"])
-                if _time.monotonic() - st["t"] > 4:
+            if cancelled["v"]:
+                return
+            prog.setValue(int(dl["f"] * 1000))
+            quiet = _time.monotonic() - dl["t"]
+            if dl["got"]:
+                line = U.describe(dl["got"], dl["total"], dl["speed"])
+                if quiet > 4:
                     line += "\nThe connection is slow to respond: still trying…"
             else:
-                line = "Connecting to GitHub…" if _time.monotonic() - st["t"] < 8 else \
-                    "Still waiting for GitHub to answer (slow connection?)…"
+                line = "Connecting to GitHub…" if quiet < 8 else "Still waiting for GitHub to answer (slow connection?)…"
             prog.setLabelText(title + "\n" + line)
-            if th.is_alive():
+            if dl["th"].is_alive():
                 QTimer.singleShot(200, poll); return
             prog.close()
-            if cancel["v"]:
-                return
-            if "error" in st:
-                QMessageBox.warning(self, "Update", "Could not download the update:\n" + st["error"]
+            if "error" in dl:
+                QMessageBox.warning(self, "Update", "Could not download the update:\n" + dl["error"]
                                     + "\n\nPress Update now again to carry on, or download it yourself from the"
                                     " releases page.")
                 return
-            if not self._run_installer(st["path"]):
+            if not self._run_installer(dl["path"]):
                 QMessageBox.warning(self, "Update", "Could not start the installer.")
         QTimer.singleShot(150, poll)
 

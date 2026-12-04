@@ -5,6 +5,9 @@
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
 #endif
+#ifndef Comp
+  #define Comp "lzma2/ultra64"   ; smallest download (CI builds its throwaway test copy with /DComp=lzma2/fast)
+#endif
 #define MyAppName "ClipForge"
 #define MyAppExe "ClipForge.exe"
 
@@ -26,7 +29,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=Output
 OutputBaseFilename=ClipForge-Setup-{#MyAppVersion}
-Compression=lzma2/fast
+Compression={#Comp}
+LZMAUseSeparateProcess=yes
+LZMANumBlockThreads=2
 SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=assets\clipforge.ico
