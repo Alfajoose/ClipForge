@@ -1522,8 +1522,9 @@ def run_selftest(app, win, app_module) -> None:
                 win.timeline.sel = (-1, 0); win._selection_changed()
                 mx_ = win.project.max_transition(0)
                 menu_ = win.transition_menu_for((-1, 0))
-                lens_ = [float(a_.text().split(" ")[0]) for a_ in menu_.actions()
-                         if a_.text().endswith("s") or "longest" in a_.text()]
+                import re as _re
+                lens_ = [float(m_.group(1)) for a_ in menu_.actions()
+                         for m_ in [_re.match(r"(\d+(?:\.\d+)?)\s*s\b", a_.text())] if m_]
                 check(abs(win.props.trans_d.maximum() - max(0.1, round(mx_ - 0.005, 2))) < 1e-6
                       and lens_ and max(lens_) <= mx_ + 1e-6 and win.props.trans_max.text() != "",
                       f"transition length is capped at {mx_:.2f}s in the clip settings and the menu")
