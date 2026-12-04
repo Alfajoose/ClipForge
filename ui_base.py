@@ -1144,7 +1144,13 @@ class MediaBin(QListWidget):
             return
         super().paintEvent(e)
 
-    def add_media(self, info: E.MediaInfo):
+    def ordered_paths(self) -> list:
+        """The bin's media in the order they're shown."""
+        return [self.item(i).data(Qt.UserRole) for i in range(self.count())
+                if self.item(i).data(Qt.UserRole) != self.IMPORT_KEY]
+
+    def add_media(self, info: E.MediaInfo, row: int | None = None):
+        """Add a card; row = position among the media (0 = first, right after Import), None = last."""
         if info.path in self.paths:
             return
         it = QListWidgetItem()
@@ -1155,7 +1161,10 @@ class MediaBin(QListWidget):
         self.infos[info.path] = info
         self.paths[info.path] = it          # register before asking for the thumbnail
         self._ensure_import_item()
-        self.addItem(it)
+        if row is None:
+            self.addItem(it)
+        else:
+            self.insertItem(1 + max(0, min(row, len(self.paths) - 1)), it)
         if info.kind != "audio":
             THUMBS.get(info.path)
         self._relayout()

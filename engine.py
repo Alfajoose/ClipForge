@@ -1274,6 +1274,7 @@ class Project:
     duck: str = "off"                               # off | voice | all: lower music under speech
     duck_level: float = 0.3                         # music volume while ducked (fraction)
     loudness: float = 0.0                           # export loudness target in LUFS (0 = off)
+    media: list = field(default_factory=list)       # the media bin, in the order it's shown
 
     def transition_length(self, i: int) -> float:
         """Effective overlap between clip i and clip i+1 (0 for a cut)."""
@@ -1431,7 +1432,7 @@ class Project:
                                 muted=t.get("muted", False), hidden=t.get("hidden", False),
                                 duck=t.get("duck", False)))
         p = cls(clips=clips, tracks=tracks)
-        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness"):
+        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness", "media"):
             if k in d:
                 setattr(p, k, d[k])
         return p

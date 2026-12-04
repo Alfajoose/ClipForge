@@ -311,6 +311,15 @@ def run_selftest(app, win, app_module) -> None:
         check(tl.pps <= lo * 1.05, f"zoom slider min ({tl.pps:.1f})")
         tl.zoom_to_fit()
         check(win.bin.count() == win.bin.media_count() + 1, "media bin has an Import card")
+        # newly imported media goes first (right after Import), is selected, and the order is saved
+        extra = os.path.join(work, "newest.png")
+        E.run_quiet([ff, "-y", "-f", "lavfi", "-i", "color=c=teal:size=320x180", "-frames:v", "1", extra])
+        before = win.bin.ordered_paths()
+        win.import_files([extra])
+        order = win.bin.ordered_paths()
+        check(order == [extra] + before, f"new import goes first in the bin ({[os.path.basename(x) for x in order]})")
+        check([i.data(Qt.UserRole) for i in win.bin.selectedItems()] == [extra], "new import is selected")
+        check(E.Project.from_dict(win.project.to_dict()).media == order, "project remembers the bin order")
         new_features_test()
 
     def new_features_test():

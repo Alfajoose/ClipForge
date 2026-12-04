@@ -1005,19 +1005,20 @@ class MainWindow(QMainWindow):
         E.needs_proxy(info)
         return info
 
-    def import_files(self, paths) -> list[E.MediaInfo]:
+    def import_files(self, paths, front: bool = True) -> list[E.MediaInfo]:
         """Add files to the media bin. Files are read on background threads (several at once) while the window
-        keeps responding; a progress bar with Cancel appears when it takes more than a moment."""
+        keeps responding; a progress bar with Cancel appears when it takes more than a moment.
+        New files go first in the bin (front=True, in the order given) or last (front=False, opening a project)."""
         from concurrent.futures import ThreadPoolExecutor
         if getattr(self, "_importing", False):     # a second drop while one import is running: do it right after
-            QTimer.singleShot(300, lambda: self.import_files(paths))
+            QTimer.singleShot(300, lambda: self.import_files(paths, front))
             return []
         todo, seen = [], set()
         for p in paths:
             p = os.path.abspath(p)
             if not os.path.isdir(p) and p not in seen:
                 seen.add(p); todo.append(p)
-        out, errors = [], []
+        out, errors, added = [], [], []
         new = [p for p in todo if p not in self.media]
         self._importing = True
         dlg = None
@@ -1050,7 +1051,8 @@ class MainWindow(QMainWindow):
                 try:
                     info = f.result()
                     self.media[p] = info
-                    self.bin.add_media(info)
+                    self.bin.add_media(info, len(added) if front else None)
+                    added.append(p)
                     out.append(info)
                 except Exception as ex:
                     errors.append(f"{os.path.basename(p)}: {ex}")
@@ -1059,6 +1061,16 @@ class MainWindow(QMainWindow):
             self._importing = False
             if dlg is not None:
                 dlg.canceled.disconnect(); dlg.close()
+        self.project.media = self.bin.ordered_paths()
+        if added and front:          # show what just came in: selected, scrolled into view
+            self.bin.clearSelection()
+            for p in added:
+                it = self.bin.paths.get(p)
+                if it is not None:
+                    it.setSelected(True)
+            first = self.bin.paths.get(added[0])
+            if first is not None:
+                self.bin.scrollToItem(first)
         if errors:
             QMessageBox.warning(self, "Some files could not be imported", "\n\n".join(errors))
         if out:
@@ -1863,6 +1875,7 @@ class MainWindow(QMainWindow):
         if not P.clips and not any(t.clips for t in P.tracks):
             return
         try:
+            P.media = self.bin.ordered_paths()
             d = P.to_dict()
             d["autosave_of"] = self.project_path or ""
             tmp = self.autosave_path() + ".tmp"
@@ -1909,7 +1922,7 @@ class MainWindow(QMainWindow):
         self.project.__dict__.update(p.__dict__)
         self.project_path = d.get("autosave_of") or None
         media = [c.path for c in p.clips + [c for t in p.tracks for c in t.clips] if c.kind != "text"]
-        self.import_files(sorted({m for m in media if os.path.exists(m) and not self._is_internal(m)}))
+        self._import_project_media(p, media)
         self.undo_stack.clear(); self.redo_stack.clear()
         self.dirty = True
         self.t = 0
@@ -3927,6 +3940,14 @@ class MainWindow(QMainWindow):
         self._refresh_all()
         self.clear_autosave()
 
+    def _import_project_media(self, p, clip_media):
+        """Fill the bin for an opened project in the order it was saved, then any other media its clips use."""
+        order = [m for m in (p.media or []) if isinstance(m, str)]
+        seen = set(order)
+        order += sorted({m for m in clip_media if m not in seen})
+        self.import_files([m for m in dict.fromkeys(order) if os.path.exists(m) and not self._is_internal(m)],
+                          front=False)
+
     def open_project(self, path=None):
         if not self._confirm_discard():
             return
@@ -3946,7 +3967,7 @@ class MainWindow(QMainWindow):
         self.project_path = path
         self.undo_stack.clear(); self.redo_stack.clear()
         self.dirty = False
-        self.import_files(sorted({m for m in media if os.path.exists(m) and not self._is_internal(m)}))
+        self._import_project_media(p, media)
         self.timeline.selected = 0 if p.clips else -1
         self.t = 0
         self._refresh_all()
@@ -3964,6 +3985,7 @@ class MainWindow(QMainWindow):
             if not path.lower().endswith((".cfproj", ".json")):
                 path += ".cfproj"
         try:
+            self.project.media = self.bin.ordered_paths()
             self.project.save(path)
         except Exception as ex:
             QMessageBox.critical(self, "Save failed", str(ex)); return False
