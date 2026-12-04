@@ -968,10 +968,20 @@ class _CardDelegate(QStyledItemDelegate):
             p.setPen(QPen(QColor(0, 0, 0, 150), 4)); p.drawLine(QPointF(x, th.top()), QPointF(x, th.bottom()))
             p.setPen(QPen(QColor(ACCENT), 2)); p.drawLine(QPointF(x, th.top()), QPointF(x, th.bottom()))
         # badges
-        if info and kind != "image":
+        if info and kind != "image" and skim_t is not None:
+            # skimming: a big, easy-to-read time where in the clip the mouse is, centred at the bottom
+            p.setFont(mono_font(max(13.0, min(18.0, th.height() * 0.2)), QFont.Bold))
+            fm = QFontMetrics(p.font())
+            txt = fmt_time(skim_t, False)
+            bw, bh = fm.horizontalAdvance(txt) + 16, fm.height() + 6
+            br = QRectF(th.center().x() - bw / 2, th.bottom() - bh - 5, bw, bh)
+            bp = QPainterPath(); bp.addRoundedRect(br, 3, 3)
+            p.fillPath(bp, QColor(0, 0, 0, 200))
+            p.setPen(Qt.white); p.drawText(br, Qt.AlignCenter, txt)
+        elif info and kind != "image":
             p.setFont(mono_font(11, QFont.Medium))
             fm = QFontMetrics(p.font())
-            txt = fmt_time(skim_t if skim_t is not None else info.duration, False)
+            txt = fmt_time(info.duration, False)
             bw = fm.horizontalAdvance(txt) + 10
             br = QRectF(th.right() - bw - 4, th.bottom() - 20, bw, 16)
             bp = QPainterPath(); bp.addRoundedRect(br, 2, 2)
