@@ -6365,32 +6365,51 @@ class MainWindow(QMainWindow):
             return self._update_notes()
         if not self._confirm_discard():
             return
-        st = {"f": 0.0}
+        st = {"f": 0.0, "got": 0, "total": int(info.get("setup_size") or 0), "speed": 0.0}
         cancel = {"v": False}
         import threading
+        import time as _time
+
+        def status(got, total, speed):
+            st["got"], st["total"], st["speed"], st["t"] = got, total, speed, _time.monotonic()
 
         def work():
             try:
-                st["path"] = U.download(info["setup_url"], lambda f: st.__setitem__("f", f), lambda: cancel["v"])
+                st["path"] = U.download(info["setup_url"], lambda f: st.__setitem__("f", f), lambda: cancel["v"],
+                                        status=status, size=int(info.get("setup_size") or 0))
             except Exception as ex:
                 st["error"] = str(ex)
+            log(f"update download: {st.get('path') or st.get('error')}")
 
-        prog = QProgressDialog(f"Downloading ClipForge {info['version']}…", "Cancel", 0, 100, self)
+        title = f"Downloading ClipForge {info['version']}…"
+        prog = QProgressDialog(title + "\nConnecting to GitHub…", "Cancel", 0, 1000, self)
         prog.setWindowTitle("Update"); prog.setWindowModality(Qt.WindowModal); prog.setMinimumDuration(0)
+        prog.setMinimumWidth(420)
         prog.canceled.connect(lambda: cancel.__setitem__("v", True))
+        log(f"update download: {info['setup_url']}")
+        st["t"] = _time.monotonic()
         th = threading.Thread(target=work, daemon=True); th.start()
 
         def poll():
-            prog.setValue(int(st["f"] * 100))
+            prog.setValue(int(st["f"] * 1000))
+            if st["got"]:
+                line = U.describe(st["got"], st["total"], st["speed"])
+                if _time.monotonic() - st["t"] > 4:
+                    line += "\nThe connection is slow to respond: still trying…"
+            else:
+                line = "Connecting to GitHub…" if _time.monotonic() - st["t"] < 8 else \
+                    "Still waiting for GitHub to answer (slow connection?)…"
+            prog.setLabelText(title + "\n" + line)
             if th.is_alive():
-                QTimer.singleShot(150, poll); return
+                QTimer.singleShot(200, poll); return
             prog.close()
             if cancel["v"]:
                 return
             if "error" in st:
                 QMessageBox.warning(self, "Update", "Could not download the update:\n" + st["error"]
-                                    + "\n\nYou can download it yourself from the releases page.")
-                return self._update_notes()
+                                    + "\n\nPress Update now again to carry on, or download it yourself from the"
+                                    " releases page.")
+                return
             if not self._run_installer(st["path"]):
                 QMessageBox.warning(self, "Update", "Could not start the installer.")
         QTimer.singleShot(150, poll)

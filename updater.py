@@ -55,26 +55,105 @@ def check_latest(timeout: float = 8.0) -> dict | None:
             "setup_size": int(setup.get("size") or 0) if setup else 0}
 
 
-def download(url: str, progress=lambda f: None, cancel=lambda: False) -> str:
-    """Download the installer to a temp folder and return its path."""
-    d = tempfile.mkdtemp(prefix="clipforge_update_")
-    out = os.path.join(d, os.path.basename(url.split("?")[0]) or "ClipForge-Setup.exe")
-    req = urllib.request.Request(url, headers={"User-Agent": "ClipForge-update-check"})
-    with urllib.request.urlopen(req, timeout=30) as r, open(out, "wb") as f:
-        total = int(r.headers.get("Content-Length") or 0)
-        got = 0
-        while True:
-            if cancel():
-                raise InterruptedError("cancelled")
-            chunk = r.read(1 << 16)
-            if not chunk:
+def updates_dir() -> str:
+    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    d = os.path.join(base, "ClipForge", "updates")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _fmt_mb(n: float) -> str:
+    return f"{n / 1e6:.1f} MB" if n < 1e9 else f"{n / 1e9:.2f} GB"
+
+
+def describe(got: int, total: int, speed: float) -> str:
+    """'12.3 of 228.4 MB · 1.4 MB/s · about 3 min left'"""
+    s = f"{_fmt_mb(got)} of {_fmt_mb(total)}" if total else _fmt_mb(got)
+    if speed > 0:
+        s += f" · {speed / 1e6:.2f} MB/s" if speed >= 1e5 else f" · {speed / 1e3:.0f} KB/s"
+        if total and got < total:
+            left = (total - got) / speed
+            s += (f" · about {left:.0f} s left" if left < 90 else f" · about {left / 60:.0f} min left")
+    return s
+
+
+def download(url: str, progress=lambda f: None, cancel=lambda: False, status=lambda got, total, speed: None,
+             size: int = 0, tries: int = 6, stall: float = 25.0) -> str:
+    """Download the installer to ClipForge's updates folder and return its path.
+
+    A dropped or stalled connection is picked up where it stopped (HTTP Range), up to `tries` times, and a
+    download that was interrupted earlier (the app closed, the PC slept) is resumed next time. `status` gets
+    (bytes so far, total bytes, bytes/s) for a readable progress line."""
+    import socket
+    import time
+    name = os.path.basename(url.split("?")[0]) or "ClipForge-Setup.exe"
+    out = os.path.join(updates_dir(), name)
+    part = out + ".part"
+    # old installers lying around: only keep this one
+    for f in os.listdir(updates_dir()):
+        if f not in (name, name + ".part"):
+            try:
+                os.remove(os.path.join(updates_dir(), f))
+            except OSError:
+                pass
+    if size and os.path.exists(out) and os.path.getsize(out) == size:
+        progress(1.0); status(size, size, 0)
+        return out
+    total = size
+    last_err = None
+    t0 = time.monotonic()
+    start_bytes = os.path.getsize(part) if os.path.exists(part) else 0
+    for attempt in range(tries):
+        if cancel():
+            raise InterruptedError("cancelled")
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        if total and have >= total:
+            break
+        headers = {"User-Agent": "ClipForge-update-check"}
+        if have:
+            headers["Range"] = f"bytes={have}-"
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=stall) as r:
+                if have and r.status != 206:          # the server ignored the Range: start over
+                    have = 0
+                length = int(r.headers.get("Content-Length") or 0)
+                if length:
+                    total = have + length
+                with open(part, "ab" if have else "wb") as f:
+                    got = have
+                    progress(got / total if total else 0.0)
+                    status(got, total, 0)
+                    while True:
+                        if cancel():
+                            raise InterruptedError("cancelled")
+                        chunk = r.read(1 << 16)       # raises socket.timeout after `stall` s of nothing
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        el = time.monotonic() - t0
+                        speed = (got - start_bytes) / el if el > 0.5 else 0
+                        if total:
+                            progress(got / total)
+                        status(got, total, speed)
+            if not total or os.path.getsize(part) >= total:
                 break
-            f.write(chunk)
-            got += len(chunk)
-            if total:
-                progress(got / total)
-    if total and got < total:
-        raise IOError("The download was cut off. Please try again.")
+            last_err = IOError("the connection closed early")
+        except InterruptedError:
+            raise
+        except (OSError, socket.timeout) as ex:   # URLError, reset, timeout…: try again from where it stopped
+            last_err = ex
+            if attempt + 1 < tries:
+                for _ in range(int(2 + 2 * attempt) * 4):   # wait a bit, but stay cancellable
+                    if cancel():
+                        raise InterruptedError("cancelled")
+                    time.sleep(0.25)
+    have = os.path.getsize(part) if os.path.exists(part) else 0
+    if not have or (total and have < total):
+        why = f" ({last_err})" if last_err else ""
+        raise IOError(f"The download kept stopping{why}. It will carry on from {_fmt_mb(have)} if you try again.")
+    os.replace(part, out)
     return out
 
 

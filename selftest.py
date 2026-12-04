@@ -2288,6 +2288,8 @@ def run_selftest(app, win, app_module) -> None:
             # --- updates
             check(U.is_newer("v1.0.99", "1.0.12") and not U.is_newer("v1.0.12", "1.0.12")
                   and not U.is_newer("v1.0.9", "1.0.12"), "version comparison")
+            check(U.describe(12_300_000, 228_400_000, 1_400_000) == "12.3 MB of 228.4 MB · 1.40 MB/s · about 3 min left"
+                  and U.describe(0, 0, 0) == "0.0 MB", "update download shows MB, speed and time left")
             if getattr(sys, "frozen", False):        # the packaged app: the update download really works
                 try:
                     li_ = U.check_latest()
