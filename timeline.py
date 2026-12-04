@@ -29,6 +29,9 @@ class Timeline(QWidget):
     markersChanged = Signal()
     contextRequested = Signal(object)         # clip ref (or None) under a right-click
     joinMenuRequested = Signal(object)        # right-click on a transition tag: its join key
+    musicMenuRequested = Signal()             # right-click / double-click on the background music
+    headerToggled = Signal(str)               # main / music header button: "sound_mute" | "main_hide" | ...
+    musicVolumeChanged = Signal()             # the Music row's volume slider moved (project already changed)
     keyMenuRequested = Signal(object, float)
     lockedClicked = Signal(int)               # a click landed on a clip of a locked track  # right-click on a keyframe ◆: (clip ref, key time in clip)
 
@@ -37,7 +40,7 @@ class Timeline(QWidget):
     MAIN_H = 84
     VTRACK_H = 66
     ATRACK_H = 58
-    MUSIC_H = 40
+    MUSIC_H = 54
     GAP = 4
     EDGE = 7
     SNAP_PX = 9
@@ -93,7 +96,7 @@ class Timeline(QWidget):
     @property
     def sel(self):
         r = self._sel
-        return None if r and 0 <= r[0] < len(self.project.tracks) and self.project.tracks[r[0]].locked else r
+        return None if self.is_locked(r) else r
 
     @sel.setter
     def sel(self, ref):
@@ -138,7 +141,11 @@ class Timeline(QWidget):
         return refs
 
     def is_locked(self, ref):
-        return bool(ref) and 0 <= ref[0] < len(self.project.tracks) and self.project.tracks[ref[0]].locked
+        if not ref:
+            return False
+        if ref[0] == -1:
+            return bool(self.project.main_locked)
+        return 0 <= ref[0] < len(self.project.tracks) and self.project.tracks[ref[0]].locked
 
     def group_of(self, ref):
         """Every clip ref in the same group as ref (just [ref] when it isn't grouped)."""
@@ -400,24 +407,42 @@ class Timeline(QWidget):
             return
         top, bot = mr.top() + 3, mr.bottom() - 3
         mid, amp = (top + bot) / 2, (bot - top) / 2
-        col = QColor(150, 220, 170)
+        pj = self.project
+        col = QColor(120, 120, 120) if pj.music_muted else QColor(150, 220, 170)
         if pk is None:
             p.setPen(QPen(QColor(196, 236, 204, 70), 1))
             p.drawLine(QPointF(x0, mid), QPointF(x1, mid))
             return
         n = len(pk)
         xs = np.arange(x0, x1 + 1, dtype=np.float64)
-        idx = ((xs - mr.left()) / self.pps * E.WAVE_RATE).astype(np.int64) % max(1, n)
+        off = max(0.0, pj.music_offset)
+        ts = (xs - mr.left()) / self.pps
+        idx = ((ts + off) * E.WAVE_RATE).astype(np.int64) % max(1, n)
         pv, rv = self._pixel_levels(pk, idx)
+        ts = ts[:len(pv)]
+        env = np.ones(len(pv))                       # fades shape the picture of the sound too
+        if pj.music_fade_in > 1e-3:
+            env *= np.clip(ts / pj.music_fade_in, 0, 1)
+        if pj.music_fade_out > 1e-3 and pj.duration > 0:
+            env *= np.clip((pj.duration - ts) / pj.music_fade_out, 0, 1)
+        pv = pv * env; rv = rv * env
         ix = x0 + np.arange(len(pv), dtype=np.float64)
         pp, lp, cl = self._wave_paths_for(ix, pv, rv, min(2.0, self.project.music_volume * 2), mid, amp, True)
         self._draw_wave(p, pp, lp, cl, col, mid, amp, True)
+        # fade ramps, drawn like a clip's fade handles
+        p.setPen(QPen(QColor(255, 255, 255, 170), 1.3))
+        if pj.music_fade_in > 1e-3:
+            p.drawLine(QPointF(mr.left(), mr.bottom() - 2), QPointF(mr.left() + pj.music_fade_in * self.pps, mr.top() + 2))
+        if pj.music_fade_out > 1e-3 and pj.duration > 0:
+            xe = mr.left() + pj.duration * self.pps
+            p.drawLine(QPointF(xe - pj.music_fade_out * self.pps, mr.top() + 2), QPointF(xe, mr.bottom() - 2))
         loop = n / E.WAVE_RATE                       # where the song starts again
         if loop > 0.5:
             p.setPen(QPen(QColor(255, 255, 255, 90), 1, Qt.DashLine))
-            k = 1
-            while mr.left() + k * loop * self.pps < x1:
-                x = mr.left() + k * loop * self.pps
+            first = loop - (off % loop)
+            k = 0
+            while mr.left() + (first + k * loop) * self.pps < x1:
+                x = mr.left() + (first + k * loop) * self.pps
                 if x > x0:
                     p.drawLine(QPointF(x, mr.top() + 2), QPointF(x, mr.bottom() - 2))
                 k += 1
@@ -591,8 +616,76 @@ class Timeline(QWidget):
         else:
             self.trackTransitionRequested.emit(key[0], key[1], kind)
 
+    def music_slider_rect(self, row):
+        """The background-music volume slider in the Music row header (0–150%)."""
+        bh = 24
+        y = row["y"] + row["h"] - bh - 5
+        return QRectF(8 + bh + 8, y, self.HEADER - 8 - bh - 8 - 10, bh)
+
+    def _sound(self, row):
+        """(volume, muted) of the row whose header has a sound slider: the music or the main track."""
+        p = self.project
+        return (p.music_volume, p.music_muted) if row["kind"] == "music" else (p.main_volume, p.main_muted)
+
+    def _set_sound(self, row, vol=None, muted=None):
+        p = self.project
+        pre = "music" if row["kind"] == "music" else "main"
+        if vol is not None:
+            setattr(p, pre + "_volume", vol)
+        if muted is not None:
+            setattr(p, pre + "_muted", muted)
+
+    def has_sound_slider(self, row):
+        return (row["kind"] == "main" and bool(self.project.clips)) or \
+               (row["kind"] == "music" and bool(self.project.music_path))
+
+    def header_toggle(self, row, action):
+        """A button in the main / music header: sound on-off, show-hide, lock."""
+        p = self.project
+        self.aboutToEdit.emit()
+        if action == "sound_mute":
+            self._set_sound(row, muted=not self._sound(row)[1])
+        elif action == "main_hide":
+            p.main_hidden = not p.main_hidden
+        elif action == "main_lock":
+            p.main_locked = not p.main_locked
+            if p.main_locked:             # nothing on a locked track stays selected
+                self.multi = [r for r in self.multi if r[0] != -1]
+                if self._sel and self._sel[0] == -1:
+                    self._sel = None
+                self.selectionChanged.emit()
+        elif action == "music_lock":
+            p.music_locked = not p.music_locked
+        self.edited.emit(); self.update()
+        self.headerToggled.emit(action)
+
+    def music_vol_at(self, x, row):
+        sr = self.music_slider_rect(row)
+        f = (x - sr.left() - 5) / max(1.0, sr.width() - 10)
+        v = round(max(0.0, min(1.5, f * 1.5)), 2)
+        return 1.0 if abs(v - 1.0) < 0.04 else v
+
     def header_buttons(self, row):
         """Clickable buttons in a track header: [(action, rect, label, active)]."""
+        if row["kind"] in ("music", "main"):
+            p = self.project
+            bw = bh = 24
+            out = []
+            if row["kind"] == "main":
+                y, x = row["y"] + 3, self.HEADER - 2 * bw - 9   # eye / lock top right, sound along the bottom
+                out.append(("main_hide", QRectF(x, y, bw, bh), "eye_off" if p.main_hidden else "hover",
+                            not p.main_hidden))
+                out.append(("main_lock", QRectF(x + bw + 3, y, bw, bh), "lock" if p.main_locked else "unlock",
+                            p.main_locked))
+            if not self.has_sound_slider(row):
+                return out
+            y = row["y"] + row["h"] - bh - 5
+            m = self._sound(row)[1]
+            out.append(("sound_mute", QRectF(8, y, bw, bh), "silence" if m else "volume", not m))
+            if row["kind"] == "music":
+                out.append(("music_lock", QRectF(self.HEADER - bw - 6, row["y"] + 3, bw, bh),
+                            "lock" if p.music_locked else "unlock", p.music_locked))
+            return out
         if row["kind"] not in ("video", "audio"):
             return []
         tr = self.project.tracks[row["ti"]]
@@ -982,8 +1075,12 @@ class Timeline(QWidget):
             tr = self.project.tracks[ref[0]] if ref[0] >= 0 else None
             if tr is not None and (tr.hidden or tr.muted and tr.kind == "audio"):
                 p.fillRect(rect, QColor(23, 20, 18, 150))
+            elif tr is None and self.project.main_hidden:
+                p.fillRect(rect, QColor(23, 20, 18, 150))
         for r in rows:                 # locked tracks: hatched over, clips can't be touched
-            if r["kind"] in ("video", "audio") and self.project.tracks[r["ti"]].locked:
+            if (r["kind"] in ("video", "audio") and self.project.tracks[r["ti"]].locked) or \
+                    (r["kind"] == "main" and self.project.main_locked) or \
+                    (r["kind"] == "music" and self.project.music_locked and self.project.music_path):
                 p.fillRect(QRectF(self.HEADER, r["y"], W, r["h"]), QBrush(QColor(255, 255, 255, 26), Qt.BDiagPattern))
 
         # transition markers on the main track
@@ -1079,7 +1176,8 @@ class Timeline(QWidget):
             path = QPainterPath(); path.addRoundedRect(mr, 2, 2)
             p.fillPath(path, CLIP_COLORS["audio"].darker(130))
             self._paint_music_wave(p, mr, W)
-            label = f"♪ {os.path.basename(self.project.music_path)}  ({int(self.project.music_volume * 100)}%)"
+            label = f"♪ {os.path.basename(self.project.music_path)}  (" + \
+                ("muted" if self.project.music_muted else f"{int(round(self.project.music_volume * 100))}%") + ")"
             lf = QFont(B.UI_FONT, 9, QFont.Bold); p.setFont(lf)
             lx = max(mr.left() + 6, self.HEADER + 6)          # stays in view when scrolled along
             lw = QFontMetrics(lf).horizontalAdvance(label) + 12
@@ -1087,6 +1185,8 @@ class Timeline(QWidget):
                 p.fillRect(QRectF(lx - 4, mr.top() + 2, lw, 15), QColor(20, 30, 22, 170))
                 p.setPen(Qt.white)
                 p.drawText(QRectF(lx, mr.top() + 2, lw, 15), Qt.AlignVCenter | Qt.AlignLeft, label)
+            if self.project.music_locked:
+                p.fillRect(QRectF(self.HEADER, mrow["y"], W, mrow["h"]), QBrush(QColor(255, 255, 255, 26), Qt.BDiagPattern))
         else:
             p.setPen(QColor(96, 90, 81))
             p.drawText(QRectF(self.x_of(0), mrow["y"], 800, mrow["h"]), Qt.AlignVCenter,
@@ -1221,8 +1321,15 @@ class Timeline(QWidget):
             p.fillRect(QRectF(2, r["y"], 2, r["h"]), accent)
             if r["kind"] == "main":
                 name, sub = "Video 1", "main track"
+                if self.project.clips:
+                    sub = "sound muted" if self.project.main_muted else \
+                        f"sound {int(round(self.project.main_volume * 100))}%"
             elif r["kind"] == "music":
-                name, sub = "Music", "background"
+                name = "Music"
+                sub = "" if self.project.music_path else "background"
+                if self.project.music_path:
+                    name = "Music  " + ("muted" if self.project.music_muted
+                                        else f"{int(round(self.project.music_volume * 100))}%")
             else:
                 tr = self.project.tracks[r["ti"]]
                 name, sub = tr.name or ("Video" if tr.kind == "video" else "Audio"), ""
@@ -1233,8 +1340,11 @@ class Timeline(QWidget):
             if sub:
                 p.setPen(QColor(126, 119, 108)); p.setFont(QFont(B.UI_FONT, 8))
                 p.drawText(QRectF(12, r["y"] + 22, self.HEADER - 18, 16), Qt.AlignLeft | Qt.AlignVCenter, sub)
+            if r["kind"] in ("music", "main") and self.has_sound_slider(r):
+                self._paint_music_slider(p, r)
             for action, br, label, active in self.header_buttons(r):
-                off = (not active and action in ("hide", "mute")) or (active and action == "lock")  # shown in the accent
+                off = (not active and action in ("hide", "mute", "sound_mute", "main_hide")) \
+                    or (active and action in ("main_lock", "music_lock")) or (active and action == "lock")  # shown in the accent
                 p.setPen(QPen(QColor(ACCENT), 1) if off else Qt.NoPen)
                 p.setBrush(QColor(58, 34, 22) if off else QColor(52, 48, 43))
                 p.drawRoundedRect(br.adjusted(0.5, 0.5, -0.5, -0.5), 2, 2)
@@ -1250,6 +1360,24 @@ class Timeline(QWidget):
         p.drawText(ar, Qt.AlignCenter, "＋ Add track")
         p.setPen(QColor(21, 18, 17))
         p.drawLine(QPointF(self.HEADER - 1, 0), QPointF(self.HEADER - 1, H))
+
+    def _paint_music_slider(self, p, row):
+        sr = self.music_slider_rect(row)
+        cy = sr.center().y()
+        x0, x1 = sr.left() + 5, sr.right() - 5
+        v, muted = self._sound(row)
+        hx = x0 + (x1 - x0) * min(1.5, v) / 1.5
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(24, 22, 20))
+        p.drawRoundedRect(QRectF(x0, cy - 2.5, x1 - x0, 5), 2.5, 2.5)
+        p.setBrush(QColor(110, 110, 110) if muted else CLIP_COLORS["audio"].lighter(140))
+        p.drawRoundedRect(QRectF(x0, cy - 2.5, hx - x0, 5), 2.5, 2.5)
+        ux = x0 + (x1 - x0) / 1.5                     # where 100% is
+        p.setPen(QPen(QColor(255, 255, 255, 90), 1))
+        p.drawLine(QPointF(ux, cy - 6), QPointF(ux, cy + 6))
+        p.setPen(QPen(QColor(20, 18, 16), 1))
+        p.setBrush(QColor(236, 232, 224))
+        p.drawEllipse(QPointF(hx, cy), 6.5, 6.5)
 
     # ---------- mouse
     def _hit_edge(self, pos):
@@ -1291,6 +1419,26 @@ class Timeline(QWidget):
             return
         if pos.x() < self.HEADER:
             row = self.row_at(pos.y())
+            if row and row["kind"] in ("main", "music"):
+                if e.button() == Qt.RightButton:
+                    if row["kind"] == "music" and self.project.music_path:
+                        self.musicMenuRequested.emit()
+                    return
+                for action, br, _l, _a in self.header_buttons(row):
+                    if br.contains(pos):
+                        self.header_toggle(row, action)
+                        return
+                if not self.has_sound_slider(row):
+                    return
+                if row["kind"] == "music" and self.project.music_locked:
+                    self.lockedClicked.emit(-2)
+                    return
+                if self.music_slider_rect(row).adjusted(-4, -4, 4, 4).contains(pos):
+                    self.aboutToEdit.emit()
+                    self._set_sound(row, vol=self.music_vol_at(pos.x(), row), muted=False)
+                    self._drag = {"mode": "mvol", "row": row}
+                    self.musicVolumeChanged.emit(); self.update()
+                return
             if row and row["kind"] in ("video", "audio"):
                 for action, br, _l, _a in self.header_buttons(row):
                     if br.contains(pos):
@@ -1397,6 +1545,10 @@ class Timeline(QWidget):
             self.keyMenuRequested.emit(kref, kt)
             return
         if e.button() == Qt.RightButton:
+            mrow = self.row_at(pos.y())
+            if ref is None and mrow and mrow["kind"] == "music" and self.project.music_path:
+                self.musicMenuRequested.emit()
+                return
             if ref is not None and ref not in self.selection():
                 self._select(ref)
             self.update()
@@ -1456,6 +1608,12 @@ class Timeline(QWidget):
         pos = e.position()
         if e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
             return              # a quick second Ctrl/Shift-click already toggled on press
+        mrow = self.row_at(pos.y()) if pos.y() > self.RULER_H else None
+        if mrow and mrow["kind"] == "music" and self.project.music_path and (
+                pos.x() >= self.HEADER or not self.music_slider_rect(mrow).adjusted(-4, -4, 4, 4).contains(pos)):
+            if not any(br.contains(pos) for _a, br, _l, _x in self.header_buttons(mrow)):
+                self.musicMenuRequested.emit()
+                return
         if pos.x() < self.HEADER and pos.y() > self.RULER_H:
             row = self.row_at(pos.y())
             if row and row["kind"] in ("video", "audio"):
@@ -1503,6 +1661,8 @@ class Timeline(QWidget):
                 t = self.snap_start(t0, c.duration, exclude=ref)
                 return {"kind": "main_free", "time": t, "row": row}
             self._snap_x = None
+            if self.project.main_locked:
+                return None
             return {"kind": "main", "index": self.insert_index_at(pos.x()), "row": row}
         if row["kind"] == "music":
             return None
@@ -1515,6 +1675,10 @@ class Timeline(QWidget):
     def mouseMoveEvent(self, e):
         pos = e.position()
         d = self._drag
+        if d and d["mode"] == "mvol":
+            self._set_sound(d["row"], vol=self.music_vol_at(pos.x(), d["row"]))
+            self.musicVolumeChanged.emit(); self.update()
+            return
         if d and d["mode"] == "vol":
             g = self._vol_geom()
             if g is None:
@@ -1693,6 +1857,9 @@ class Timeline(QWidget):
         self._set_top_slot(False)
         self._snap_x = None
         self.setCursor(Qt.ArrowCursor)
+        if d and d["mode"] == "mvol":
+            self.edited.emit()
+            return
         if d and d["mode"] == "trim" and self._edit_timer.isActive():
             self._edit_timer.stop()
             self.edited.emit()
@@ -1897,9 +2064,11 @@ class Timeline(QWidget):
                 return (-3, t)
             return None
         if row["kind"] == "main":
-            return (-2, 0.0) if kinds == {"audio"} else (-1, float(self.insert_index_at(pos.x())))
+            if kinds == {"audio"}:
+                return None if self.project.music_locked else (-2, 0.0)
+            return None if self.project.main_locked else (-1, float(self.insert_index_at(pos.x())))
         if row["kind"] == "music":
-            return (-2, 0.0)
+            return None if self.project.music_locked else (-2, 0.0)
         tr = self.project.tracks[row["ti"]]
         if tr.locked:
             return None

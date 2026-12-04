@@ -744,6 +744,9 @@ class MainWindow(QMainWindow):
         self.timeline.contextRequested.connect(self.clip_menu)
         self.timeline.joinMenuRequested.connect(self._transition_menu)
         self.timeline.keyMenuRequested.connect(self.key_menu)
+        self.timeline.musicMenuRequested.connect(self.music_edit_menu)
+        self.timeline.musicVolumeChanged.connect(self._on_header_sound)
+        self.timeline.headerToggled.connect(self._on_header_toggled)
         self.clipboard = []
         self._fx_clip = None
         self._cut_job, self._cut_queue = None, []
@@ -1161,7 +1164,10 @@ class MainWindow(QMainWindow):
 
     def _on_locked_click(self, ti):
         self._lock_hint = ti
-        if 0 <= ti < len(self.project.tracks):
+        if ti in (-1, -2):
+            self.statusBar().showMessage(("The main track" if ti == -1 else "The background music") +
+                                         " is locked — click the lock in its header to unlock it", 4000)
+        elif 0 <= ti < len(self.project.tracks):
             self.statusBar().showMessage(f"“{self.project.tracks[ti].name}” is locked — click the lock in its header "
                                          "or press Ctrl+Shift+K to unlock it", 4000)
 
@@ -2428,8 +2434,151 @@ class MainWindow(QMainWindow):
 
     def _music_vol(self, v):
         self.project.music_volume = v / 100.0
+        self.project.music_muted = False
         self.dirty = True
         self.timeline.update()
+        self.render_music(self.t, self.playing)
+
+    def _on_header_sound(self):
+        """A volume slider in the Music / Video 1 header moved: hear it now, keep the toolbar slider in step."""
+        self.music_vol.blockSignals(True)
+        self.music_vol.setValue(int(round(self.project.music_volume * 100)))
+        self.music_vol.blockSignals(False)
+        self.dirty = True
+        self.render(self.t, self.playing)
+
+    def _on_header_toggled(self, action):
+        p = self.project
+        msg = {"sound_mute": None,
+               "main_hide": "Main track hidden (black) — its sound still plays" if p.main_hidden else "Main track shown",
+               "main_lock": "Main track locked — its clips can't be moved, trimmed or deleted" if p.main_locked
+               else "Main track unlocked",
+               "music_lock": "Background music locked" if p.music_locked else "Background music unlocked"}.get(action)
+        if msg:
+            self.statusBar().showMessage(msg, 3500)
+
+    # ---- background music editing
+    def music_edit_menu(self):
+        """Right-click / double-click on the background music: everything you can change about it."""
+        p = self.project
+        if not p.music_path:
+            self.choose_music()
+            return
+        m = QMenu(self)
+        head = m.addAction(f"♪ {os.path.basename(p.music_path)}"); head.setEnabled(False)
+        m.addSeparator()
+        if p.music_locked:
+            m.addAction(make_icon("unlock"), "Unlock the music", lambda: self._music_set(music_locked=False))
+            m.exec(QCursor.pos())
+            return
+        vm = m.addMenu(make_icon("volume"), f"Volume ({'muted' if p.music_muted else str(int(round(p.music_volume * 100))) + '%'})")
+        vw = QWidget(); vh = QHBoxLayout(vw); vh.setContentsMargins(12, 6, 12, 6)
+        sl = QSlider(Qt.Horizontal); sl.setRange(0, 150); sl.setFixedWidth(180)
+        sl.setValue(int(round(p.music_volume * 100)))
+        lab = QLabel(f"{sl.value()}%"); lab.setFixedWidth(40)
+        def moved(v):
+            lab.setText(f"{v}%")
+            p.music_volume = v / 100.0; p.music_muted = False
+            self._on_header_sound(); self.timeline.update()
+        sl.sliderPressed.connect(self.snapshot)
+        sl.valueChanged.connect(moved)
+        vh.addWidget(sl); vh.addWidget(lab)
+        wa = QWidgetAction(vm); wa.setDefaultWidget(vw); vm.addAction(wa)
+        vm.addSeparator()
+        for pct in (25, 50, 75, 100, 125, 150):
+            a = vm.addAction(f"{pct}%"); a.setCheckable(True)
+            a.setChecked(abs(p.music_volume * 100 - pct) < 0.5)
+            a.triggered.connect(lambda _=False, v=pct: self._music_set(music_volume=v / 100.0, music_muted=False))
+        m.addAction(make_icon("volume" if p.music_muted else "silence"),
+                    "Unmute" if p.music_muted else "Mute",
+                    lambda: self._music_set(music_muted=not p.music_muted))
+        m.addSeparator()
+        m.addAction(f"Start the song at… (now {self._fmt_secs(p.music_offset)})", self._music_start_at)
+        fi = m.addMenu(f"Fade in ({self._fmt_secs(p.music_fade_in) if p.music_fade_in else 'off'})")
+        fo = m.addMenu(f"Fade out at the end ({self._fmt_secs(p.music_fade_out) if p.music_fade_out else 'off'})")
+        for menu, key in ((fi, "music_fade_in"), (fo, "music_fade_out")):
+            for sec in (0, 1, 2, 3, 5, 8):
+                a = menu.addAction("Off" if sec == 0 else f"{sec} s"); a.setCheckable(True)
+                a.setChecked(abs(getattr(p, key) - sec) < 0.05)
+                a.triggered.connect(lambda _=False, k=key, v=sec: self._music_set(**{k: float(v)}))
+        duck = m.addAction("Lower the music while people talk (auto-ducking)")
+        duck.setCheckable(True); duck.setChecked(p.duck != "off")
+        duck.triggered.connect(lambda on: self.set_duck(mode=("voice" if on else "off")))
+        m.addSeparator()
+        m.addAction(make_icon("split"), "Edit like a clip (cut, trim, move)…", self.music_to_track)
+        m.addAction(make_icon("music"), "Replace music…", self.choose_music)
+        m.addAction(make_icon("lock"), "Lock the music", lambda: self._music_set(music_locked=True))
+        m.addAction(make_icon("close"), "Remove background music", self.remove_music)
+        m.exec(QCursor.pos())
+
+    @staticmethod
+    def _fmt_secs(s):
+        s = max(0.0, float(s))
+        return f"{int(s // 60)}:{s % 60:04.1f}" if s >= 60 else f"{s:.1f} s"
+
+    def _music_set(self, **kw):
+        self.snapshot()
+        for k, v in kw.items():
+            setattr(self.project, k, v)
+        self.dirty = True
+        self._refresh_all()
+        self.timeline.update()
+        self.reload_preview()
+
+    def _music_start_at(self):
+        p = self.project
+        pk = B.WAVES.get(p.music_path)
+        song = len(pk) / E.WAVE_RATE if pk is not None and len(pk) else 0.0
+        if song <= 0:
+            try:
+                song = float(E.probe(p.music_path).duration or 0.0)
+            except Exception:
+                song = 0.0
+        v, ok = QInputDialog.getDouble(self, "Start the song at",
+                                       "Skip this many seconds of the song (for example a long intro):",
+                                       p.music_offset, 0.0, max(0.0, float(song or 600.0) - 0.5), 1)
+        if ok:
+            self._music_set(music_offset=v)
+
+    def music_to_track(self):
+        """Turn the background music into ordinary audio clip(s) on an audio track, so it can be cut, trimmed,
+        moved and given a volume line like any other clip. Loops become separate clips."""
+        p = self.project
+        if not p.music_path:
+            return
+        info = None
+        try:
+            info = E.probe(p.music_path)
+        except Exception:
+            info = None
+        pk = B.WAVES.get(p.music_path)
+        song = float(getattr(info, "duration", 0.0) or 0.0) or (len(pk) / E.WAVE_RATE if pk is not None else 0.0)
+        if song <= 0.1:
+            QMessageBox.warning(self, "Background music", "Couldn't read the length of the song.")
+            return
+        self.snapshot()
+        total = p.duration if p.duration > 0.05 else song - p.music_offset
+        clips, t, src = [], 0.0, max(0.0, min(p.music_offset, song - 0.1))
+        while t < total - 1e-3 and len(clips) < 200:
+            ln = min(song - src, total - t)
+            clips.append(E.Clip(path=p.music_path, kind="audio", src_duration=song, has_audio=True,
+                                in_point=src, out_point=src + ln, volume=min(1.5, p.music_volume),
+                                start=t))
+            t += ln; src = 0.0
+        if clips:
+            clips[0].fade_in = min(p.music_fade_in, clips[0].duration / 2)
+            clips[-1].fade_out = min(p.music_fade_out, clips[-1].duration / 2)
+        n = sum(1 for tr in p.tracks if tr.kind == "audio") + 1
+        tr = E.Track(kind="audio", name="Music" if n == 1 else f"Music {n}", clips=clips,
+                     muted=p.music_muted, duck=p.duck != "off")
+        p.tracks.append(tr)
+        p.music_path = ""
+        self.dirty = True
+        self._refresh_all()
+        self.reload_preview()
+        self.timeline.ensure_row_visible(len(p.tracks) - 1)
+        self.statusBar().showMessage(f"The music is now on the “{tr.name}” track — split it (S), trim its ends, "
+                                     "drag it, or drag its volume line", 6000)
 
     # ---------------------------------------------------------------- text, clipboard, clip tools
     def _app_dir(self, sub=""):
@@ -4508,9 +4657,9 @@ class MainWindow(QMainWindow):
         # visuals + audio levels
         starts = dict(active)
         def vol(c, i):
-            if c.muted or c.still:
+            if c.muted or c.still or proj.main_muted:
                 return 0.0
-            return max(0.0, min(1.0, E.kf_value(c, "volume", t - starts[i], c.volume)))
+            return max(0.0, min(1.0, E.kf_value(c, "volume", t - starts[i], c.volume) * proj.main_volume))
         if len(active) == 2:
             (i0, _s0), (i1, s1) = active
             d = proj.transition_length(i0)
@@ -4534,6 +4683,8 @@ class MainWindow(QMainWindow):
                 ct = decks[i % 2].container
                 ct.setOpacity(ct.opacity() * f)
                 decks[i % 2].audio.setVolume(decks[i % 2].audio.volume() * f)
+            if proj.main_hidden:                              # hidden main track: black, sound still plays
+                decks[i % 2].container.setOpacity(0.0)
         self.render_tracks(t, playing, exact)
         self.render_music(t, playing)
         if playing:
@@ -4847,7 +4998,8 @@ class MainWindow(QMainWindow):
         """Background music bed in the preview (looped, with ducking and the end fade)."""
         proj = self.project
         mp = self.music_player
-        if not proj.music_path or not os.path.isfile(proj.music_path) or t >= proj.duration:
+        if (not proj.music_path or not os.path.isfile(proj.music_path) or t >= proj.duration
+                or proj.music_muted):
             if mp.playbackState() == QMediaPlayer.PlayingState:
                 mp.pause()
             self.music_out.setVolume(0)
@@ -4856,8 +5008,11 @@ class MainWindow(QMainWindow):
         if mp.source() != url:
             mp.setSource(url)
         mdur = mp.duration() / 1000.0
-        pos = t % mdur if mdur > 0.5 else t
+        tm = t + max(0.0, proj.music_offset)
+        pos = tm % mdur if mdur > 0.5 else tm
         vol = proj.music_volume * E.duck_gain(proj, t)
+        if proj.music_fade_in > 1e-3:
+            vol *= max(0.0, min(1.0, t / proj.music_fade_in))
         if proj.music_fade_out > 0:
             vol *= max(0.0, min(1.0, (proj.duration - t) / proj.music_fade_out))
         self.music_out.setVolume(max(0.0, min(1.0, vol)))

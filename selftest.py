@@ -694,6 +694,7 @@ def run_selftest(app, win, app_module) -> None:
             angle_test()
             adjust_test()
             moving_test()
+            sound_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1142,6 +1143,78 @@ def run_selftest(app, win, app_module) -> None:
                   f"the pack gallery shows what the pack adds ({dlg_.gallery.count()} cards, {sorted(kinds_)})")
         finally:
             dlg_.close(); dlg_.deleteLater()
+
+    def sound_test():
+        """Sound controls: Music / Video 1 header sliders, mute, hide, lock; music start, fades, edit-as-clip."""
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import QPoint
+        import numpy as np
+        P = win.project
+        tl = win.timeline
+        P.clips.clear(); P.tracks.clear(); P.markers.clear(); P.duck = "off"
+        win.add_to_timeline([vid])
+        P.music_path, P.music_volume = mus, 0.5
+        win._refresh_all(); tl.update(); app.processEvents()
+        rows = {r["kind"]: r for r in tl.rows()}
+        mrow, vrow = rows["music"], rows["main"]
+        acts = lambda r: [a for a, *_ in tl.header_buttons(r)]
+        check("sound_mute" in acts(mrow) and "music_lock" in acts(mrow)
+              and {"main_hide", "main_lock", "sound_mute"} <= set(acts(vrow)),
+              f"Music and Video 1 headers have sound / view / lock buttons ({acts(mrow)}, {acts(vrow)})")
+        sr = tl.music_slider_rect(mrow)
+        y = int(sr.center().y())
+        QTest.mousePress(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(sr.left() + 5), y))
+        QTest.mouseMove(tl, QPoint(int(sr.right() - 5), y))
+        QTest.mouseRelease(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(sr.right() - 5), y))
+        app.processEvents()
+        check(abs(P.music_volume - 1.5) < 0.02 and win.music_vol.value() == 150,
+              f"dragging the Music header slider sets the music volume ({P.music_volume}, toolbar {win.music_vol.value()})")
+        vr = tl.music_slider_rect(vrow)
+        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(vr.left() + 5 + (vr.width() - 10) / 3), int(vr.center().y())))
+        check(abs(P.main_volume - 0.5) < 0.03, f"the Video 1 header slider sets the main track's sound ({P.main_volume})")
+        btn = {a: br for a, br, *_ in tl.header_buttons(mrow)}
+        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, btn["sound_mute"].center().toPoint())
+        vb = {a: br for a, br, *_ in tl.header_buttons(vrow)}
+        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, vb["sound_mute"].center().toPoint())
+        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, vb["main_hide"].center().toPoint())
+        check(P.music_muted and P.main_muted and P.main_hidden, "mute music, mute and hide Video 1 from their headers")
+        args, wd = E.build_export_command(P, os.path.join(work, "snd.mp4"), "MP4 (H.264)", "Fast")
+        j = " ".join(args)
+        check(mus not in args and "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill" in j,
+              "the export leaves out muted music and blacks out the hidden main track")
+        win.undo(); win.undo(); win.undo()
+        P = win.project
+        check(not P.music_muted and not P.main_muted and not P.main_hidden, "header toggles can be undone")
+        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, vb["main_lock"].center().toPoint())
+        tl.sel = (-1, 0)
+        check(P.main_locked and tl.sel is None and tl.is_locked((-1, 0)), "a locked main track can't be selected")
+        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, vb["main_lock"].center().toPoint())
+        check(not P.main_locked, "unlock the main track")
+        # music start point, fade in, main track volume in the export
+        win._music_set(music_offset=2.0, music_fade_in=1.0, music_volume=1.0, main_volume=0.5)
+        P = win.project
+        args, wd = E.build_export_command(P, os.path.join(work, "snd.mp4"), "MP4 (H.264)", "Fast")
+        j = " ".join(args)
+        check("atrim=start=2.0000" in j and "/1.0000))':eval=frame" in j and "volume=0.500" in j,
+              "the export starts the song later, fades it in and lowers the main track")
+        sub = E.segment_project(P, 1.0, 3.0)
+        check(sub.music_offset == 2.0 and sub.main_volume == P.main_volume, "preview pieces keep the music settings")
+        P2 = E.Project.from_dict(P.to_dict())
+        check(P2.music_offset == 2.0 and P2.music_fade_in == 1.0 and abs(P2.main_volume - P.main_volume) < 1e-6,
+              "music settings are saved with the project")
+        # the music, as clips you can cut and trim
+        dur = P.duration
+        win.music_to_track()
+        tr = P.tracks[-1] if P.tracks else None
+        ok_ = (tr is not None and tr.kind == "audio" and not P.music_path and tr.clips
+               and abs(tr.clips[0].in_point - 2.0) < 1e-3 and abs(sum(c.duration for c in tr.clips) - dur) < 0.05
+               and tr.clips[0].fade_in > 0)
+        check(ok_, f"“Edit like a clip” puts the music on an audio track "
+                   f"({[(round(c.in_point, 2), round(c.duration, 2)) for c in tr.clips] if tr else None}, {dur:.2f})")
+        win.undo()
+        P = win.project
+        check(P.music_path == mus and not any(t.name.startswith("Music") for t in P.tracks), "and it can be undone")
+        P.main_volume, P.music_offset, P.music_fade_in = 1.0, 0.0, 0.0
 
     def batch4_test():
         """Auto captions, silence / filler removal, audio clean-up, loudness, volume line."""

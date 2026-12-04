@@ -1416,6 +1416,14 @@ class Project:
     music_path: str = ""
     music_volume: float = 0.5
     music_fade_out: float = 2.0
+    music_fade_in: float = 0.0                      # seconds the music takes to come in at the start
+    music_offset: float = 0.0                       # start the song this many seconds in (skip an intro)
+    music_muted: bool = False
+    main_volume: float = 1.0                        # the main video track's sound, on top of each clip's volume
+    main_muted: bool = False
+    main_hidden: bool = False                       # the main track's picture is hidden (black under the overlays)
+    main_locked: bool = False
+    music_locked: bool = False
     width: int = 1920
     height: int = 1080
     fps: int = 30
@@ -1582,7 +1590,7 @@ class Project:
                                 muted=t.get("muted", False), hidden=t.get("hidden", False),
                                 duck=t.get("duck", False), locked=t.get("locked", False)))
         p = cls(clips=clips, tracks=tracks)
-        for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness", "media"):
+        for k in ("music_path", "music_volume", "music_fade_out", "music_fade_in", "music_offset", "music_muted", "main_volume", "main_muted", "main_hidden", "main_locked", "music_locked", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness", "media"):
             if k in d:
                 setattr(p, k, d[k])
         return p
@@ -2154,7 +2162,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
             _add_input(args, c, FPS, W, H, hwdec=bool(encoder))
             filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=False,
                                         bg=project.bg_fill) + f"[v{i}]")
-            ach = _audio_chain(k, c)
+            ach = None if project.main_muted else _audio_chain(k, c, volume_mult=project.main_volume)
             if ach:
                 filters.append(ach + f"[a{i}]")
             else:
@@ -2214,6 +2222,9 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
 
     # ---------------- extra tracks: overlays and audio
     base_v = "[vcat]"
+    if project.main_hidden:                # hidden main track: its picture goes black, the tracks above still show
+        filters.append("[vcat]drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill[vcath]")
+        base_v = "[vcath]"
     mix = ["[acat]"]
     for ti, tr in enumerate(project.tracks):
         # clips joined by transitions: each becomes a full-frame transparent layer, blended with xfade
@@ -2301,15 +2312,19 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
                     mix.append(f"[{tag}a]")
             k += 1
 
-    if project.music_path and os.path.isfile(project.music_path):
+    if project.music_path and os.path.isfile(project.music_path) and not getattr(project, "music_muted", False):
         args += ["-stream_loop", "-1", "-i", os.path.abspath(project.music_path)]
         mfrom = getattr(project, "_music_from", 0.0)
         mtotal = getattr(project, "_music_total", total)
         m = [f"[{k}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
              f"volume={project.music_volume:.3f}"]
-        if mfrom > 1e-4:                   # a piece of the timeline: the music carries on from there
-            m.append(f"atrim=start={mfrom:.4f},asetpts=PTS-STARTPTS")
+        moff = max(0.0, getattr(project, "music_offset", 0.0))
+        if mfrom + moff > 1e-4:            # skip the intro, and/or a piece of the timeline: the music carries on from there
+            m.append(f"atrim=start={mfrom + moff:.4f},asetpts=PTS-STARTPTS")
         m.append(f"atrim=duration={total:.4f}")
+        fi = max(0.0, getattr(project, "music_fade_in", 0.0))
+        if fi > 1e-3 and mfrom < fi:
+            m.append(f"volume='min(1,max(0,({mfrom:.4f}+t)/{fi:.4f}))':eval=frame")
         dk = duck_expr(project)
         if dk:
             m.append(f"volume='{dk}':eval=frame")
@@ -2513,6 +2528,9 @@ def segment_project(project, a: float, b: float):
     eps = 0.5 / max(1, int(project.fps))     # a sliver under half a frame belongs to the neighbouring piece
     sub = Project(width=project.width, height=project.height, fps=project.fps, music_path=project.music_path,
                   music_volume=project.music_volume, music_fade_out=project.music_fade_out,
+                  music_fade_in=project.music_fade_in, music_offset=project.music_offset,
+                  music_muted=project.music_muted, main_volume=project.main_volume,
+                  main_muted=project.main_muted, main_hidden=project.main_hidden,
                   bg_fill=project.bg_fill, duck=project.duck, duck_level=project.duck_level, loudness=0.0)
     st = project.starts()
     prev = None

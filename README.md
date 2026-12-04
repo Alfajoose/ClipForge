@@ -23,7 +23,11 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   exact number boxes next to them
 - **Scrubbing**: seek bar under the preview, drag the red playhead or the ruler
 - **Titles/captions** with size, color, position and background box (live in the preview)
-- **Background music** track with volume control and automatic fade-out
+- **Background music** track with volume control and automatic fade-out. The **Music** row header has a mute
+  button, a volume slider (0–150 %) and a lock. **Right-click or double-click the music** to edit it: volume,
+  mute, *Start the song at…* (skip an intro), fade in, fade out, auto-ducking, replace, remove — or
+  **Edit like a clip**, which moves the song onto an audio track so you can split, trim, move it and draw its volume line
+- **Video 1 (main track) header**: show/hide (eye), lock, mute and a sound volume slider, like the other tracks
 - **Canvas presets**: 1080p, 720p, 4K, vertical 9:16 (TikTok/Reels/Shorts), square, 4:5
 - **Layout**: category tabs at the top left — **Media**, **Audio** (music, voice-over, ducking), **Text** (add a title
   or pick a ready-made style or template), **Stickers**, **Captions** (auto captions, silence removal, .srt), **Transitions** and **Filters**
