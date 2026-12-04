@@ -4490,11 +4490,34 @@ class MainWindow(QMainWindow):
         while ClipForge is running), then starts the new version."""
         install_log = os.path.join(os.path.dirname(LOG_PATH), "update-install.log")
         log(f"running installer {path} (its log: {install_log})")
-        ok = QProcess.startDetached(path, ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={install_log}"])
+        # nothing of ours may keep a file in the install folder open: stop background work, then end every
+        # helper process we started (FFmpeg from the app's own folder would block the update)
+        try:
+            self.pause()
+            self._rp_init(); self._rp_stop_job()
+            for p in self.findChildren(QProcess):
+                if p.state() != QProcess.NotRunning:
+                    p.kill(); p.waitForFinished(1500)
+            for d in list(self.preview.decks) + list(self.preview.extra.values()):
+                d.release()
+        except Exception as ex:
+            log(f"update: stopping background work: {ex}")
+        try:
+            n = U.end_child_processes()
+            if n:
+                log(f"update: ended {n} helper process(es)")
+        except Exception as ex:
+            log(f"update: could not end helper processes: {ex}")
+        ok = QProcess.startDetached(path, ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/FORCECLOSEAPPLICATIONS",
+                                           "/LOGCLOSEAPPLICATIONS", f"/LOG={install_log}"])
         if isinstance(ok, tuple):
             ok = ok[0]
         if not ok:
             return False
+        # remembered so the next start can tell whether the update went in
+        self.settings.setValue("update_pending", (self._update_info or {}).get("version", "") or "?")
+        self.settings.setValue("update_log", install_log)
+        self.settings.sync()
         self.dirty = False
         self.clear_autosave()
         self.pause()
@@ -4503,6 +4526,42 @@ class MainWindow(QMainWindow):
         threading.Timer(4.0, lambda: os._exit(0)).start()
         QApplication.quit()
         return True
+
+    def check_update_result(self):
+        """After Update now: did the new version go in? If not, say so (instead of nothing happening)."""
+        want = self.settings.value("update_pending", "") or ""
+        if not want:
+            return
+        self.settings.remove("update_pending")
+        if want == "?":                     # started without a known target (CI's update test)
+            return
+        if not U.is_newer(want):          # running that version (or newer): it worked
+            log(f"update to {want} installed")
+            self.statusBar().showMessage(f"Updated to ClipForge {U.VERSION}", 6000)
+            return
+        ilog = self.settings.value("update_log", "") or ""
+        tail = ""
+        try:
+            with open(ilog, encoding="utf-8", errors="replace") as f:
+                lines = [l.rstrip() for l in f if l.strip()]
+            bad = [l for l in lines if any(k in l.lower() for k in ("error", "failed", "abort", "in use", "denied"))]
+            tail = "\n".join((bad or lines)[-6:])
+        except OSError:
+            pass
+        log(f"update to {want} did not install; installer log tail:\n{tail}")
+        box = QMessageBox(QMessageBox.Warning, "Update",
+                          f"The update to ClipForge {want} did not finish — you still have {U.VERSION}.\n\n"
+                          "You can run the installer yourself from the releases page."
+                          + (f"\n\nThe installer said:\n{tail}" if tail else ""), parent=self)
+        page_b = box.addButton("Open releases page", QMessageBox.AcceptRole)
+        log_b = box.addButton("Show installer log", QMessageBox.ActionRole) if ilog and os.path.exists(ilog) else None
+        box.addButton(QMessageBox.Close)
+        box.exec()
+        from PySide6.QtGui import QDesktopServices
+        if box.clickedButton() is page_b:
+            QDesktopServices.openUrl(QUrl(U.RELEASES_PAGE))
+        elif log_b is not None and box.clickedButton() is log_b:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(ilog))
 
     # ---------------------------------------------------------------- first run
     def show_welcome(self, force=False):
@@ -4637,8 +4696,19 @@ def main():
     if "--selftest-update" in sys.argv:          # CI: run a setup exactly like "Update now" does
         i = sys.argv.index("--selftest-update")
         setup = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+        # like real use: an FFmpeg helper from the app's own folder is busy when Update now is pressed
+        try:
+            import subprocess
+            busy = subprocess.Popen([E.find_ffmpeg(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                     "testsrc2=size=320x240:rate=30", "-t", "600", "-f", "null", "-"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=E._NO_WINDOW)
+            log(f"update test: busy helper {E.find_ffmpeg()} (pid {busy.pid})")
+        except Exception as ex:
+            log(f"update test: could not start a busy helper: {ex}")
         QTimer.singleShot(1500, lambda: win._run_installer(setup) or log("update test: installer did not start"))
         return app.exec()
+    QTimer.singleShot(300, win.check_update_result)
     QTimer.singleShot(400, win.offer_restore)
     QTimer.singleShot(700, win.show_welcome)
     QTimer.singleShot(6000, win.check_updates)

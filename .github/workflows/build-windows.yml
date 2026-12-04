@@ -117,6 +117,8 @@ jobs:
           }
           $ilog = Join-Path $env:LOCALAPPDATA "ClipForge/update-install.log"
           if (Test-Path $ilog) { Get-Content $ilog -Tail 25 }
+          $alog = Join-Path $env:LOCALAPPDATA "ClipForge/clipforge.log"
+          if (Test-Path $alog) { Select-String -Path $alog -Pattern "update" | Select-Object -Last 10 | ForEach-Object { $_.Line } }
           if ($v -ne $want) { throw "After updating, the installed version is '$v', not $want" }
           if (!$running) { throw "ClipForge did not start again after the update" }
           Write-Host "update OK: 1.0.0 -> $v, ClipForge restarted (pid $($running[0].Id))"
