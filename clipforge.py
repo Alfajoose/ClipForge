@@ -992,11 +992,23 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         act(m, "Check for updates…", lambda: self.check_updates(manual=True))
         act(m, "Open error log", self.open_log)
+        act(m, "Open install folder", self.open_install_folder)
         m.addSeparator()
         act(m, "About", lambda: QMessageBox.about(
             self, APP_NAME, f"<b>{APP_NAME} {U.VERSION}</b><br>A simple video editor for Windows.<br>"
+                            f"Installed in: {self.install_folder()}"
+                            f"{'' if U.installed() else ' (unzipped copy, not installed)'}<br>"
                             f"Rendering powered by FFmpeg ({E.find_ffmpeg()}).<br>"
                             f"<a href='{U.RELEASES_PAGE}'>Latest version</a>"))
+
+    @staticmethod
+    def install_folder() -> str:
+        """The folder ClipForge runs from (where the installer put it)."""
+        return os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+
+    def open_install_folder(self):
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.install_folder()))
 
     def _watch_menu(self, menu):
         menu.aboutToShow.connect(lambda: self._menu_states(menu, True))
