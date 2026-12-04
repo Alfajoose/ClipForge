@@ -35,7 +35,78 @@ CAPTION_STYLES = {
     "Orange emphasis": ("#ff9c45", 0.07, 0.78, 5, False, "pop", 1, True),
     "Boxed": ("#ffffff", 0.05, 0.86, 0, True, "fade", 0, False),
     "Word by word (TikTok)": ("#ffffff", 0.085, 0.70, 6, False, "pop", 2, True),
+    # word-by-word looks (the extras are in CAPTION_EXTRAS)
+    "Karaoke yellow": ("#ffffff", 0.07, 0.78, 5, False, "pop", 4, True),
+    "Highlight box": ("#ffffff", 0.075, 0.75, 4, False, "pop", 3, True),
+    "Word pop": ("#ffffff", 0.08, 0.72, 6, False, "none", 4, True),
+    "Bouncy": ("#ffffff", 0.075, 0.75, 5, False, "pop", 3, True),
+    "Karaoke fill": ("#ffffff", 0.065, 0.80, 4, False, "fade", 5, False),
+    "Neon pulse": ("#aaffcf", 0.07, 0.78, 4, False, "pop", 2, True),
+    "Big & loud": ("#ffffff", 0.09, 0.70, 7, False, "pop", 2, True),
+    "Minimal karaoke": ("#ffffff", 0.05, 0.87, 2, False, "fade", 0, False),
 }
+# word effect, highlight colour, loop, exit, emphasise keywords
+CAPTION_EXTRAS = {
+    "Karaoke yellow": ("karaoke", "#ffd84a", "none", "auto", False),
+    "Highlight box": ("pill", "#22c55e", "none", "pop", False),
+    "Word pop": ("pop", "#ffd84a", "none", "fade", True),
+    "Bouncy": ("bounce", "#4ade80", "none", "auto", False),
+    "Karaoke fill": ("fill", "#38bdf8", "none", "auto", False),
+    "Neon pulse": ("karaoke", "#ff4fd8", "pulse", "auto", False),
+    "Big & loud": ("bounce", "#ff3b3b", "none", "pop", True),
+    "Minimal karaoke": ("karaoke", "#9ae6ff", "none", "auto", False),
+}
+
+# keyword -> emoji (matched on the bare lower-case word or its start)
+EMOJI_WORDS = {
+    "money": "💰", "cash": "💰", "dollar": "💰", "dollars": "💰", "rich": "💰", "paid": "💰", "price": "💰",
+    "fire": "🔥", "hot": "🔥", "amazing": "🔥", "awesome": "🔥", "insane": "🤯", "crazy": "🤯", "mind": "🤯",
+    "wow": "😮", "funny": "😂", "laugh": "😂", "lol": "😂", "joke": "😂", "love": "❤️", "heart": "❤️",
+    "win": "🏆", "winner": "🏆", "best": "🏆", "champion": "🏆", "idea": "💡", "ideas": "💡", "think": "🤔",
+    "question": "🤔", "why": "🤔", "fast": "⚡", "quick": "⚡", "power": "⚡", "energy": "⚡", "time": "⏰",
+    "today": "📅", "tomorrow": "📅", "happy": "😄", "smile": "😄", "sad": "😢", "cry": "😢", "start": "🚀",
+    "launch": "🚀", "grow": "📈", "growth": "📈", "up": "📈", "food": "🍕", "eat": "🍕", "hungry": "🍕",
+    "music": "🎵", "song": "🎵", "sing": "🎵", "game": "🎮", "games": "🎮", "phone": "📱", "camera": "📷",
+    "photo": "📷", "video": "🎬", "film": "🎬", "movie": "🎬", "book": "📚", "learn": "📚", "school": "📚",
+    "work": "💼", "job": "💼", "business": "💼", "home": "🏠", "house": "🏠", "car": "🚗", "travel": "✈️",
+    "world": "🌍", "earth": "🌍", "sun": "☀️", "summer": "☀️", "rain": "🌧️", "cold": "🥶", "cool": "😎",
+    "secret": "🤫", "warning": "⚠️", "danger": "⚠️", "stop": "🛑", "yes": "✅", "correct": "✅", "no": "❌",
+    "wrong": "❌", "never": "❌", "goal": "🎯", "target": "🎯", "party": "🎉", "celebrate": "🎉", "gift": "🎁",
+    "dog": "🐶", "cat": "🐱", "strong": "💪", "gym": "💪", "sleep": "😴", "tired": "😴", "look": "👀", "see": "👀",
+}
+
+_STOP = set("the a an and or but so to of in on at for with from this that these those it its is are was were be "
+            "been being have has had do does did you your yours we our i me my he she they them their his her "
+            "what which who whom will would can could should just really very there here then than about into "
+            "because because".split())
+
+
+def emphasis_index(text: str):
+    """The word to emphasise in a caption (index), or None: a number / money, else the longest word with
+    5+ letters that isn't a filler."""
+    words = text.split()
+    best, score = None, 0
+    for i, w in enumerate(words):
+        b = _bare(w)
+        if not b or b in _STOP or b in FILLERS:
+            continue
+        sc = 0
+        if any(ch.isdigit() for ch in w) or "$" in w or "%" in w:
+            sc = 100
+        elif len(b) >= 5:
+            sc = len(b)
+        if sc > score:
+            best, score = i, sc
+    return best
+
+
+def emoji_for(text: str):
+    """An emoji that fits the caption (from its keywords), or None."""
+    for w in text.split():
+        b = _bare(w)
+        if b in EMOJI_WORDS:
+            return EMOJI_WORDS[b]
+    return None
 
 
 class Cancelled(Exception):
@@ -231,14 +302,18 @@ def _bare(word: str) -> str:
 
 
 def make_captions(words, max_chars: int = 32, max_dur: float = 4.0, max_gap: float = 0.7,
-                  per_caption: int = 0, upper: bool = False) -> list:
-    """Group words into captions [(start, end, text)]. per_caption>0 = that many words each."""
-    caps, cur = [], []
+                  per_caption: int = 0, upper: bool = False, with_words: bool = False) -> list:
+    """Group words into captions [(start, end, text)]. per_caption>0 = that many words each.
+    with_words: (start, end, text, [[word start, word end] relative to the caption, one per word])."""
+    caps, cur, wts = [], [], []
 
     def flush():
         if cur:
-            text = " ".join(w[2] for w in cur)
+            parts = [w[2].strip() for w in cur if w[2].strip()]
+            text = " ".join(parts)
             caps.append([cur[0][0], cur[-1][1], text.upper() if upper else text])
+            wts.append([[round(w[0] - cur[0][0], 3), round(w[1] - cur[0][0], 3)] for w in cur if w[2].strip()
+                        for _ in range(len(w[2].split()))])
             cur.clear()
     for w in words:
         if per_caption and _bare(w[2]) in FILLERS:
@@ -258,6 +333,8 @@ def make_captions(words, max_chars: int = 32, max_dur: float = 4.0, max_gap: flo
         c[1] = max(c[1], min(nxt, c[1] + 0.5), c[0] + 0.4)
         if i + 1 < len(caps):
             c[1] = min(c[1], nxt)
+    if with_words:
+        return [tuple(c) + (w,) for c, w in zip(caps, wts)]
     return [tuple(c) for c in caps]
 
 

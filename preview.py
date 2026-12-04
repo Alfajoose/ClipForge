@@ -159,7 +159,9 @@ class Deck:
         self.tshadow = QGraphicsPathItem(self.tgroup); self.tshadow.setPen(Qt.NoPen)
         self.tshadow.setBrush(QColor(0, 0, 0, 140))
         self.toutline = QGraphicsPathItem(self.tgroup); self.toutline.setBrush(Qt.NoBrush)
+        self.tpill = QGraphicsPathItem(self.tgroup); self.tpill.setPen(Qt.NoPen)     # word captions: box
         self.tfill = QGraphicsPathItem(self.tgroup); self.tfill.setPen(Qt.NoPen)
+        self.thl = QGraphicsPathItem(self.tgroup); self.thl.setPen(Qt.NoPen)         # ... highlighted words
         self.tgroup.setVisible(False)
         self.player = QMediaPlayer(preview)
         self.audio = QAudioOutput(preview)
@@ -287,50 +289,71 @@ class Deck:
         return QColor(int(o[0]), int(o[1]), int(o[2]), col.alpha())
 
     def text_frame(self, c: E.Clip, local: float):
-        """Draw a text clip at `local` seconds into it, matching the export's animation."""
+        """Draw a text clip at `local` seconds into it, with the export's own animation expressions."""
         from PySide6.QtGui import QFontMetricsF
         W, H = self.preview.W, self.preview.H
         dur = max(0.01, c.duration)
-        A = min(0.5, dur / 3)
-        alpha, size, dy = 1.0, float(c.text_size) * E.kf_value(c, "scale", local, 1.0), 0.0
+        G = E.text_group_exprs(c, dur)
+        ev = lambda e: E.expr_fn(e)(local)
+        alpha = ev(G["alpha"])
+        dx, dy, gsc = W * ev(G["dx"]), H * ev(G["dy"]), ev(G["sc"])
+        size = float(c.text_size) * E.kf_value(c, "scale", local, 1.0) * gsc
         text = c.text if c.text.strip() else " "
-        anim = c.text_anim
-        dx = 0.0
-        if (anim in ("fade", "slide", "pop", "type") or anim in E.MOTION_PRESETS) and A > 0:
-            alpha = local / A if local < A else ((dur - local) / A if local > dur - A else 1.0)
-        if anim in E.MOTION_PRESETS and A > 0:
-            mdx, mdy, msc, curve = E.MOTION_PRESETS[anim]
-            r = 1 - E.motion_progress(curve, min(1.0, max(0.0, local / A)))
-            dx, dy = W * mdx * r, H * mdy * r
-            size = max(4.0, size * (1 + msc * r))
-        if anim == "slide" and A > 0:
-            dy = H * 0.06 * max(0.0, 1 - local / A)
-        if anim == "pop" and A > 0:
-            size *= 0.6 + 0.4 * min(1.0, max(0.0, local / A))
-        if anim == "type":
+        if c.text_anim == "type":
             A2 = min(1.2, dur / 2)
             n = len(text)
             text = text[:max(1, min(n, int(max(0.0, local) / A2 * n) + 1))] if A2 > 0 else text
             alpha = 1.0
-        font = QFont(c.font); font.setBold(c.bold); font.setPixelSize(max(4, int(size)))
-        fm = QFontMetricsF(font)
-        lines = text.split("\n")
-        lh = fm.height()
-        maxw = max(fm.horizontalAdvance(ln) for ln in lines)
-        total = lh * len(lines)
         cx, cy = W * E.kf_value(c, "x", local, c.pip_x) + dx, H * E.kf_value(c, "y", local, c.pip_y) + dy
-        path = QPainterPath()
-        for i, ln in enumerate(lines):
-            path.addText(cx - maxw / 2, cy - total / 2 + i * lh + fm.ascent(), font, ln)
         g = self._graded
+        path, hl, pill, deco = QPainterPath(), QPainterPath(), QPainterPath(), QPainterPath()
+        if E.is_word_caption(c):
+            ff = E.find_font_file(c.font, c.bold)
+            lay = E.word_layout(c, E.font_metrics(ff) if ff else None)
+            S = E.kf_value(c, "scale", local, 1.0) * gsc
+            base = float(c.text_size)
+            for d in lay:
+                st = E.word_state_exprs(c, d)
+                if ev(st["alpha"]) < 0.5:
+                    continue
+                wsz = max(2.0, base * d["k"] * S * ev(st["sc"]))
+                font = QFont(c.font); font.setBold(c.bold); font.setPixelSize(max(2, int(round(wsz))))
+                fm = QFontMetricsF(font)
+                wx = cx + d["cx"] * S - fm.horizontalAdvance(d["w"]) / 2
+                by = cy + (d["by"] + ev(st["lift"]) * base) * S
+                wp = QPainterPath(); wp.addText(wx, by, font, d["w"])
+                on = ev(st["hl"]) > 0.5
+                if on and c.cap_fx == "pill":
+                    bw = max(4, int(base * 0.16))
+                    pill.addRect(wp.boundingRect().adjusted(-bw, -bw, bw, bw))
+                    (hl if d["emph"] else path).addPath(wp)
+                    continue
+                deco.addPath(wp)
+                (hl if (on or d["emph"]) else path).addPath(wp)
+            maxw = total = 0.0
+            box = deco.boundingRect().united(pill.boundingRect())
+        else:
+            font = QFont(c.font); font.setBold(c.bold); font.setPixelSize(max(4, int(size)))
+            fm = QFontMetricsF(font)
+            lines = text.split("\n")
+            lh = fm.height()
+            maxw = max(fm.horizontalAdvance(ln) for ln in lines)
+            total = lh * len(lines)
+            for i, ln in enumerate(lines):
+                path.addText(cx - maxw / 2, cy - total / 2 + i * lh + fm.ascent(), font, ln)
+            deco = path
+            box = QRectF(cx - maxw / 2, cy - total / 2, maxw, total)
+        word_hl = c.hl_color if E.is_word_caption(c) else c.text_color
         self.tfill.setPath(path); self.tfill.setBrush(g(QColor(c.text_color)))
-        self.toutline.setPath(path)
+        self.thl.setPath(hl); self.thl.setBrush(g(QColor(word_hl)))
+        self.tpill.setPath(pill); self.tpill.setBrush(g(QColor(c.hl_color)))
+        self.toutline.setPath(deco)
         self.toutline.setPen(QPen(g(QColor(0, 0, 0, 217)), max(0, c.outline) * 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         self.tshadow.setBrush(g(QColor(0, 0, 0, 140)))
         self.tbox.setBrush(g(QColor(0, 0, 0, 128)))
         self.toutline.setVisible(c.outline > 0)
-        self.tshadow.setPath(path.translated(4, 4)); self.tshadow.setVisible(c.shadow)
-        self.tbox.setRect(cx - maxw / 2 - 18, cy - total / 2 - 18, maxw + 36, total + 36)
+        self.tshadow.setPath(deco.translated(4, 4)); self.tshadow.setVisible(c.shadow)
+        self.tbox.setRect(box.adjusted(-18, -18, 18, 18))
         self.tbox.setVisible(c.text_box)
         px, py = W * E.kf_value(c, "x", local, c.pip_x), H * E.kf_value(c, "y", local, c.pip_y)
         self.tgroup.setTransform(QTransform().translate(px, py)

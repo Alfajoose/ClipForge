@@ -145,8 +145,18 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   (it also decodes the source videos on the graphics card);
   if it fails, ClipForge retries on the CPU by itself
 - **Auto captions** (CC button, Ctrl+Shift+C): ClipForge listens to the speech and writes timed captions on a
-  *Captions* track, in 4 styles (Classic, Bold yellow, Boxed, Word-by-word TikTok style), 20+ languages.
-  Runs offline on your PC (the speech model downloads once, 75–460 MB). File → Export captions as .srt
+  *Captions* track, 20+ languages. Pick from **15 looks** shown as cards. Runs offline on your PC (the speech
+  model downloads once, 75–460 MB). File → Export captions as .srt
+- **Animated captions, word by word**: captions remember when each word is said, so the words can move with the
+  voice. *Word effects*: **Karaoke** (the spoken word lights up), **Karaoke fill** (spoken words stay lit), **Word
+  pop** (each word pops in as it's said), **Highlight box** (a coloured box behind the spoken word) and **Bounce**
+  (the spoken word jumps up). Looks built on them: Karaoke yellow, Highlight box, Word pop, Bouncy, Karaoke fill,
+  Neon pulse, Big & loud and Minimal karaoke. **Keyword emphasis** makes one key word per caption bigger and in the
+  highlight colour; **emoji** (💰 🔥 💡 😂 …) pop in above captions with matching keywords, on an *Emoji* track
+- **Restyle all captions** (Tools → Text, Ctrl+Alt+R): change every caption at once — look, font, size, position,
+  text and highlight colours, entrance, exit, loop, word effect, keyword emphasis and emoji
+- **Exit and loop animations for any title** (Text tab): *Exit* — fade, slide down, pop out, zoom out, fly up;
+  *While on screen* — bounce, pulse, shake, float. The preview and the export run the very same animation formulas
 - **Remove silences & filler words** (Ctrl+Shift+X): cuts the quiet pauses out of talking clips and, optionally,
   "um" / "uh"; everything after moves up. Adjust how quiet, how long a pause, and how much breathing room to keep
 - **Edit by text** (Ctrl+Alt+E, or Captions → *Edit by text…*): ClipForge writes out what is said; cross out
@@ -313,6 +323,7 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 |---|---|
 | Ctrl+T | Add text |
 | Ctrl+Shift+C | Auto captions |
+| Ctrl+Alt+R | Restyle all captions |
 | Ctrl+Alt+E | Edit by text |
 | Ctrl+Alt+T | Text panel |
 | Ctrl+Shift+E | Apply the last look again |

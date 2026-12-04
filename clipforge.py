@@ -915,6 +915,7 @@ class MainWindow(QMainWindow):
         tx = sub(m, "Te&xt")
         act(tx, "Add &text", self.add_text, "Ctrl+T")
         when(act(tx, "Auto captions…", self.auto_captions, "Ctrl+Shift+C"), has_clips)
+        act(tx, "Restyle all captions…", self.restyle_captions, "Ctrl+Alt+R")
         when(act(tx, "Edit by text…", self.edit_by_text, "Ctrl+Alt+E"), has_clips)
         m.addSeparator()
         when(act(m, "&Split at playhead", self.split, ["Ctrl+K", "S"]), has_clips)
@@ -3414,6 +3415,7 @@ class MainWindow(QMainWindow):
             return
         style, lang, model = dlg.values()
         self.settings.setValue("caption_style", style)
+        self.settings.setValue("caption_emoji", "true" if dlg.emoji.isChecked() else "false")
         self.make_captions(style, lang, model)
 
     def make_captions(self, style, lang, model):
@@ -3431,16 +3433,18 @@ class MainWindow(QMainWindow):
             return S.transcribe(samples, model, lang, progress, cancel)
         return self.run_bg("Auto captions", work, lambda r: self.place_captions(r[0], style, r[1]))
 
-    def place_captions(self, words, style, lang=""):
+    def place_captions(self, words, style, lang="", emoji=None):
         col, size, ypos, outline, box, anim, per, upper = S.CAPTION_STYLES.get(
             style, next(iter(S.CAPTION_STYLES.values())))
         W, H = self.project.width, self.project.height
         px = max(16, int(min(W, H) * size))
         max_chars = max(10, int(W * 0.88 / (px * 0.56)))
-        caps = S.make_captions(words, max_chars=max_chars, per_caption=per, upper=upper)
+        caps = S.make_captions(words, max_chars=max_chars, per_caption=per, upper=upper, with_words=True)
         if not caps:
             QMessageBox.information(self, "Auto captions", "No speech was found in the timeline's audio.")
             return
+        if emoji is None:
+            emoji = self.settings.value("caption_emoji", "false") == "true"
         self.snapshot()
         tracks = self.project.tracks
         ti = next((i for i, t in enumerate(tracks) if t.kind == "video" and t.name == "Captions"), None)
@@ -3449,18 +3453,136 @@ class MainWindow(QMainWindow):
             tracks[ti].name = "Captions"
         else:
             tracks[ti].clips.clear()
-        for a, b, text in caps:
+        for a, b, text, wt in caps:
             c = E.Clip.text_clip(text, max(0.2, b - a))
             c.start = a
-            c.text_color, c.text_size, c.pip_y = col, px, ypos
-            c.outline, c.text_box, c.text_anim = outline, box, anim
-            c.shadow, c.bold = not box, True
+            c.word_times = wt
+            self._style_caption(c, style)
             tracks[ti].clips.append(c)
+        self._caption_emoji(emoji)
         self.dirty = True
         self._refresh_all()
         self.statusBar().showMessage(
             f"Added {len(caps)} captions" + (f" ({lang})" if lang else "") +
-            " on the “Captions” track — click one to fix a word or restyle it", 6000)
+            " on the “Captions” track — click one to fix a word, or Text → Restyle all captions", 6000)
+
+    def _style_caption(self, c, style):
+        """Give caption c a caption look (colours, size, position, animation, word effect, emphasis)."""
+        col, size, ypos, outline, box, anim, _per, upper = S.CAPTION_STYLES.get(
+            style, next(iter(S.CAPTION_STYLES.values())))
+        fx, hl, loop, out, emph = S.CAPTION_EXTRAS.get(style, ("", "#ffd84a", "none", "auto", False))
+        W, H = self.project.width, self.project.height
+        c.text_color, c.text_size, c.pip_y = col, max(16, int(min(W, H) * size)), ypos
+        c.outline, c.text_box, c.text_anim = outline, box, anim
+        c.shadow, c.bold = not box, True
+        c.cap_fx, c.hl_color, c.text_loop, c.text_out = fx, hl, loop, out
+        if upper and c.text != c.text.upper():
+            c.text = c.text.upper()
+        self._caption_emph(c, emph)
+
+    @staticmethod
+    def _caption_emph(c, on):
+        i = S.emphasis_index(c.text) if on else None
+        c.emph = [i] if i is not None else []
+
+    def _caption_clips(self):
+        tr = [t for t in self.project.tracks if t.kind == "video" and t.name == "Captions"]
+        return [c for t in tr for c in t.clips if c.kind == "text"]
+
+    # ---- emoji next to captions
+    def _emoji_png(self, ch: str) -> str:
+        """A picture of one emoji (rendered once with the system's colour emoji font)."""
+        d = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "ClipForge", "emoji")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "_".join(f"{ord(x):x}" for x in ch) + ".png")
+        if not os.path.exists(p):
+            from PySide6.QtGui import QImage
+            im = QImage(256, 256, QImage.Format_ARGB32_Premultiplied); im.fill(Qt.transparent)
+            qp = QPainter(im)
+            qp.setRenderHint(QPainter.Antialiasing); qp.setRenderHint(QPainter.TextAntialiasing)
+            f = QFont(); f.setFamilies(["Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Segoe UI Symbol"])
+            f.setPixelSize(200); qp.setFont(f)
+            qp.drawText(QRectF(0, 0, 256, 256), Qt.AlignCenter, ch)
+            qp.end()
+            im.save(p)
+        return p
+
+    def _caption_emoji(self, on: bool):
+        """Put (or take away) an emoji above every caption that has a keyword, on an "Emoji" track."""
+        tracks = self.project.tracks
+        ti = next((i for i, t in enumerate(tracks) if t.kind == "video" and t.name == "Emoji"), None)
+        if ti is not None:
+            tracks[ti].clips.clear()
+        if not on:
+            if ti is not None:
+                del tracks[ti]
+            return 0
+        made = []
+        W, H = self.project.width, self.project.height
+        for c in self._caption_clips():
+            ch = S.emoji_for(c.text)
+            if not ch:
+                continue
+            path = self._emoji_png(ch)
+            sc = min(0.4, 1.5 * c.text_size / max(1, min(W, H)))
+            e = E.Clip(path=path, kind="image", src_duration=3600.0, has_audio=False, in_point=0.0,
+                       out_point=c.duration, src_w=256, src_h=256)
+            e.start, e.pip_scale, e.pip_x = c.start, sc, c.pip_x
+            e.pip_y = max(0.05, c.pip_y - (1.35 * c.text_size) / H)
+            e.keyframes = {"scale": [[0.0, round(sc * 0.3, 4)], [0.18, round(sc * 1.15, 4)], [0.3, round(sc, 4)]]}
+            made.append(e)
+        if made:
+            if ti is None:
+                ti = self.add_track("video", snapshot=False)
+                tracks[ti].name = "Emoji"
+            tracks[ti].clips = sorted(made, key=lambda x: x.start)
+        elif ti is not None:
+            del tracks[ti]
+        return len(made)
+
+    def restyle_captions(self):
+        caps = self._caption_clips()
+        if not caps:
+            QMessageBox.information(self, APP_NAME, "There are no captions yet — use Auto captions (CC) first.")
+            return None
+        dlg = CaptionRestyleDialog(self, len(caps))
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        return self.apply_caption_restyle(dlg.values())
+
+    def apply_caption_restyle(self, v):
+        caps = self._caption_clips()
+        if not caps:
+            return 0
+        self.snapshot()
+        if v.get("look"):
+            self.settings.setValue("caption_style", v["look"])
+        for c in caps:
+            if v.get("look"):
+                self._style_caption(c, v["look"])
+            if v.get("font"):
+                c.font = v["font"]
+            if v.get("size") and abs(v["size"] - 1.0) > 1e-3:
+                c.text_size = max(8, int(round(c.text_size * v["size"])))
+            if v.get("y") is not None:
+                c.pip_y = v["y"]
+            if v.get("color"):
+                c.text_color = v["color"]
+            if v.get("hl"):
+                c.hl_color = v["hl"]
+            for key, field_ in (("anim", "text_anim"), ("out", "text_out"), ("loop", "text_loop"), ("fx", "cap_fx")):
+                if v.get(key) is not None:
+                    setattr(c, field_, v[key])
+            if v.get("emph") is not None:
+                self._caption_emph(c, v["emph"])
+        if v.get("emoji") is not None:
+            self._caption_emoji(v["emoji"])
+        elif any(t.name == "Emoji" for t in self.project.tracks):
+            self._caption_emoji(True)          # keep the emoji with their (moved / resized) captions
+        self.dirty = True
+        self._refresh_all()
+        self.statusBar().showMessage(f"{len(caps)} caption(s) restyled — Ctrl+Z undoes it", 4000)
+        return len(caps)
 
     def caption_list(self):
         """[(start, end, text)] from the Captions track (or every text clip)."""
@@ -6288,7 +6410,7 @@ SHORTCUTS = [
         ("Ctrl+Shift+K", "Lock the selected clip's track (press again to unlock)"), ("Ctrl+Shift+V", "Add video track"),
         ("Ctrl+Alt+A", "Add audio track")]),
     ("Text, captions & effects", [
-        ("Ctrl+T", "Add text"), ("Ctrl+Shift+C", "Auto captions"), ("Ctrl+Alt+E", "Edit by text"),
+        ("Ctrl+T", "Add text"), ("Ctrl+Shift+C", "Auto captions"), ("Ctrl+Alt+R", "Restyle all captions"), ("Ctrl+Alt+E", "Edit by text"),
         ("Ctrl+Alt+T", "Text panel"), ("Ctrl+Shift+E", "Apply the last look again"),
         ("Ctrl+5 / Ctrl+6 / Ctrl+7", "Effects / transitions / fonts and titles"),
         ("K", "Add / remove a keyframe on the selected setting (one with a ◇ button)"),

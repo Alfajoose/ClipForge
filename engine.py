@@ -1379,6 +1379,14 @@ class Clip:
     outline: int = 3
     shadow: bool = True
     text_anim: str = "fade"           # none | fade | slide | pop | type
+    text_out: str = "auto"            # exit: auto (matches the entrance) | none | fade | slide | pop | zoom | fly
+    text_loop: str = "none"           # while on screen: none | bounce | pulse | shake | float
+    # word-by-word captions: each word's [start, end] in the clip (from auto captions), the word effect,
+    # its highlight colour and the emphasised words (indices: bigger, in the highlight colour)
+    word_times: list = field(default_factory=list)
+    cap_fx: str = ""                  # "" | karaoke | fill | pop | pill | bounce
+    hl_color: str = "#ffd84a"
+    emph: list = field(default_factory=list)
     reversed_from: str = ""           # original file when this clip plays a reversed copy
     group: str = ""                   # clips with the same group id select and move together (Ctrl+G)
     stab_from: str = ""               # original file when this clip plays a stabilized copy
@@ -1885,28 +1893,280 @@ def _add_input(args: list, c: Clip, fps: int, W: int = 1920, H: int = 1080, hwde
 def _text_expr(c: Clip, dur: float, centred: bool = False):
     """(alpha, x, y, fontsize) drawtext expressions for a text clip's animation.
     centred: draw around the middle of the layer (a turned title is moved to its place afterwards)."""
-    A = min(0.5, dur / 3)
-    x = "w*0.5-text_w/2" if centred else f"w*({kf_expr(c, 'x', c.pip_x)})-text_w/2"
-    y = "h*0.5-text_h/2" if centred else f"h*({kf_expr(c, 'y', c.pip_y)})-text_h/2"
-    alpha, size = "1", str(int(c.text_size))
+    G = text_group_exprs(c, dur)
+    x = "w*0.5" if centred else f"w*({kf_expr(c, 'x', c.pip_x)})"
+    y = "h*0.5" if centred else f"h*({kf_expr(c, 'y', c.pip_y)})"
+    x += f"+w*({G['dx']})-text_w/2"
+    y += f"+h*({G['dy']})-text_h/2"
+    size = str(int(c.text_size))
     if has_kf(c, "scale"):
         size = f"{int(c.text_size)}*({kf_expr(c, 'scale', 1.0)})"
-    anim = c.text_anim
-    if (anim in ("fade", "slide", "pop") or anim in MOTION_PRESETS) and A > 0:
-        alpha = f"if(lt(t,{A:.3f}),t/{A:.3f},if(gt(t,{dur - A:.3f}),max(0,({dur:.3f}-t)/{A:.3f}),1))"
-    if anim == "slide" and A > 0:
-        y += f"+h*0.06*max(0,1-t/{A:.3f})"
-    if anim == "pop" and A > 0:
-        size = f"({size})*(0.6+0.4*min(1,t/{A:.3f}))"
-    if anim in MOTION_PRESETS and A > 0:
-        mdx, mdy, msc, curve = MOTION_PRESETS[anim]
-        r = f"(1-({_motion_expr(curve, f'min(1,max(0,t/{A:.6f}))')}))"
-        x += f"+w*({mdx})*{r}"
-        y += f"+h*({mdy})*{r}"
-        size = f"max(4,({size})*(1+({msc})*{r}))"
+    if G["sc"] != "1":
+        size = f"max(4,({size})*({G['sc']}))"
+    alpha = G["alpha"]
     if has_kf(c, "opacity"):
         alpha = f"({alpha})*min(1,max(0,{kf_expr(c, 'opacity', c.opacity)}))"
     return alpha, x, y, size
+
+
+# =========================================================================== caption / title animation
+import struct as _struct
+import functools as _functools
+
+
+class FontMetrics:
+    """Advance widths straight from a TrueType / OpenType file (cmap + hmtx), so the export can lay words
+    out exactly where drawtext will draw them. No Qt, no Pillow."""
+
+    def __init__(self, path: str):
+        with open(path, "rb") as fh:
+            data = fh.read()
+        off = 0
+        if data[:4] == b"ttcf":                       # a collection: use its first font
+            off = _struct.unpack(">I", data[12:16])[0]
+        n = _struct.unpack(">H", data[off + 4:off + 6])[0]
+        tables = {}
+        for i in range(n):
+            rec = data[off + 12 + 16 * i: off + 28 + 16 * i]
+            tag, _cs, toff, tlen = _struct.unpack(">4sIII", rec)
+            tables[tag.decode("latin-1")] = (toff, tlen)
+        head = tables["head"][0]
+        self.upem = _struct.unpack(">H", data[head + 18:head + 20])[0]
+        hh = tables["hhea"][0]
+        self.ascender, self.descender, self.line_gap = _struct.unpack(">hhh", data[hh + 4:hh + 10])
+        n_hm = _struct.unpack(">H", data[hh + 34:hh + 36])[0]
+        hm = tables["hmtx"][0]
+        self.adv = [_struct.unpack(">H", data[hm + 4 * i:hm + 4 * i + 2])[0] for i in range(n_hm)]
+        self.cmap = self._cmap(data, tables["cmap"][0])
+
+    @staticmethod
+    def _cmap(data, base):
+        n = _struct.unpack(">H", data[base + 2:base + 4])[0]
+        best = None
+        for i in range(n):
+            pid, eid, so = _struct.unpack(">HHI", data[base + 4 + 8 * i: base + 12 + 8 * i])
+            fmt = _struct.unpack(">H", data[base + so: base + so + 2])[0]
+            rank = {12: 2, 4: 1}.get(fmt, 0) if (pid == 3 or pid == 0) else 0
+            if rank and (best is None or rank > best[0]):
+                best = (rank, base + so, fmt)
+        out = {}
+        if best is None:
+            return out
+        _r, t, fmt = best
+        if fmt == 4:
+            segx2 = _struct.unpack(">H", data[t + 6:t + 8])[0]
+            seg = segx2 // 2
+            ends = _struct.unpack(f">{seg}H", data[t + 14:t + 14 + segx2])
+            starts = _struct.unpack(f">{seg}H", data[t + 16 + segx2:t + 16 + 2 * segx2])
+            deltas = _struct.unpack(f">{seg}h", data[t + 16 + 2 * segx2:t + 16 + 3 * segx2])
+            ro_pos = t + 16 + 3 * segx2
+            ros = _struct.unpack(f">{seg}H", data[ro_pos:ro_pos + segx2])
+            for s in range(seg):
+                for ch in range(starts[s], min(ends[s], 0xFFFE) + 1):
+                    if ros[s] == 0:
+                        g = (ch + deltas[s]) & 0xFFFF
+                    else:
+                        p = ro_pos + 2 * s + ros[s] + 2 * (ch - starts[s])
+                        g = _struct.unpack(">H", data[p:p + 2])[0]
+                        if g:
+                            g = (g + deltas[s]) & 0xFFFF
+                    if g:
+                        out[ch] = g
+        else:          # format 12
+            ng = _struct.unpack(">I", data[t + 12:t + 16])[0]
+            for i in range(ng):
+                a, b, g0 = _struct.unpack(">III", data[t + 16 + 12 * i:t + 28 + 12 * i])
+                for ch in range(a, min(b, a + 70000) + 1):
+                    out[ch] = g0 + ch - a
+        return out
+
+    def advance(self, text: str, size: float) -> float:
+        tot = 0
+        for ch in text:
+            g = self.cmap.get(ord(ch), 0)
+            tot += self.adv[min(g, len(self.adv) - 1)]
+        return tot * size / self.upem
+
+    def ascent(self, size: float) -> float:
+        return self.ascender * size / self.upem
+
+
+@_functools.lru_cache(maxsize=16)
+def font_metrics(path: str):
+    try:
+        return FontMetrics(path)
+    except Exception:
+        return None
+
+
+TEXT_OUTS = {"Automatic (matches the entrance)": "auto", "None (just ends)": "none", "Fade out": "fade",
+             "Slide down": "slide", "Pop out": "pop", "Zoom out": "zoom", "Fly up": "fly"}
+TEXT_LOOPS = {"None": "none", "Bounce": "bounce", "Pulse": "pulse", "Shake": "shake", "Float": "float"}
+CAPTION_FX = {"None": "", "Karaoke (the spoken word lights up)": "karaoke",
+              "Karaoke fill (spoken words stay lit)": "fill", "Word pop (words pop in as they're said)": "pop",
+              "Highlight box behind the spoken word": "pill", "Bounce the spoken word": "bounce"}
+EMPH_SCALE = 1.2
+
+
+def _clamp01(e: str) -> str:
+    return f"min(1,max(0,{e}))"
+
+
+def text_group_exprs(c, dur: float) -> dict:
+    """The whole title's animation as expressions of t (seconds into the clip): alpha, dx / dy (fractions of
+    the frame) and a size factor — entrance, exit and loop. Only if/lt/gt/min/max/pow/sin/cos/abs and t,
+    so the preview evaluates exactly the same thing (expr_fn)."""
+    A = min(0.5, dur / 3)
+    anim = c.text_anim
+    entr = anim in ("fade", "slide", "pop") or anim in MOTION_PRESETS
+    ain, dx, dy, sc = "1", [], [], []
+    if entr and A > 0:
+        ain = f"if(lt(t,{A:.4f}),t/{A:.4f},1)"
+    if anim == "slide" and A > 0:
+        dy.append(f"0.06*max(0,1-t/{A:.4f})")
+    if anim == "pop" and A > 0:
+        sc.append(f"(0.6+0.4*min(1,t/{A:.4f}))")
+    if anim in MOTION_PRESETS and A > 0:
+        mdx, mdy, msc, curve = MOTION_PRESETS[anim]
+        r = f"(1-({_motion_expr(curve, _clamp01(f't/{A:.6f}'))}))"
+        if mdx:
+            dx.append(f"({mdx})*{r}")
+        if mdy:
+            dy.append(f"({mdy})*{r}")
+        if msc:
+            sc.append(f"(1+({msc})*{r})")
+    out = getattr(c, "text_out", "auto") or "auto"
+    aout = "1"
+    if out == "auto":
+        if entr and A > 0:
+            aout = f"if(gt(t,{dur - A:.4f}),max(0,({dur:.4f}-t)/{A:.4f}),1)"
+    elif out != "none":
+        E_ = max(0.05, min(0.35, dur / 3))
+        q = _clamp01(f"(t-{dur - E_:.4f})/{E_:.4f}")
+        aout = f"(1-{q})"
+        if out == "slide":
+            dy.append(f"0.06*pow({q},2)")
+        elif out == "fly":
+            dy.append(f"(-0.12)*pow({q},2)")
+        elif out == "pop":
+            sc.append(f"(1-0.45*{q})")
+        elif out == "zoom":
+            sc.append(f"(1+0.5*{q})")
+    loop = getattr(c, "text_loop", "none") or "none"
+    if loop == "bounce":
+        dy.append("(-0.012)*abs(sin(t*6.91150383790))")
+    elif loop == "pulse":
+        sc.append("(1+0.06*(0.5-0.5*cos(t*9.42477796077)))")
+    elif loop == "shake":
+        dx.append("0.004*sin(t*69.1150383790)")
+        dy.append("0.003*sin(t*43.9822971503)")
+    elif loop == "float":
+        dy.append("(-0.012)*sin(t*3.14159265359)")
+    return {"alpha": f"({ain})*({aout})", "dx": "+".join(dx) or "0", "dy": "+".join(dy) or "0",
+            "sc": "*".join(sc) or "1"}
+
+
+_EXPR_NS = {"iF": lambda a, b, c: b if a else c, "lt": lambda a, b: float(a < b), "gt": lambda a, b: float(a > b),
+            "lte": lambda a, b: float(a <= b), "gte": lambda a, b: float(a >= b),
+            "between": lambda x, a, b: float(a <= x <= b), "nOt": lambda a: float(not a),
+            "min": min, "max": max, "pow": lambda a, b: a ** b, "abs": abs, "__builtins__": {}}
+
+
+@_functools.lru_cache(maxsize=4096)
+def _expr_code(expr: str):
+    import re
+    py = re.sub(r"\bif\(", "iF(", expr)
+    py = re.sub(r"\bnot\(", "nOt(", py)
+    return compile(py, "<expr>", "eval")
+
+
+def expr_fn(expr: str):
+    """A Python function of t for one of our ffmpeg expressions (the preview uses this, so it can't drift)."""
+    code = _expr_code(expr)
+    import math as _m
+    ns = dict(_EXPR_NS, sin=_m.sin, cos=_m.cos, PI=_m.pi)
+    return lambda t: float(eval(code, ns, {"t": t}))
+
+
+def caption_words(c) -> list:
+    """[(word, start, end, line)] for a word-by-word caption (evenly spread when there are no word times)."""
+    lines = (c.text or "").split("\n")
+    words = [(w, j) for j, ln in enumerate(lines) for w in ln.split()]
+    n = len(words)
+    if not n:
+        return []
+    d = max(0.01, c.duration)
+    wt = c.word_times if c.word_times and len(c.word_times) == n else None
+    out = []
+    for i, (w, j) in enumerate(words):
+        if wt:
+            a, b = float(wt[i][0]), float(wt[i][1])
+        else:
+            a, b = d * i / n, d * (i + 1) / n
+        out.append((w, a, b, j))
+    return out
+
+
+def is_word_caption(c) -> bool:
+    return c.kind == "text" and bool(c.cap_fx or c.emph) and c.text_anim != "type" and bool(c.text.split())
+
+
+def word_layout(c, fm) -> list:
+    """Each word's place at the clip's base size: dicts with the word, its centre x and baseline y relative to
+    the caption's centre (pixels), its size factor and times. fm: FontMetrics of the font (None = estimate)."""
+    base = float(c.text_size)
+    ws = caption_words(c)
+    if not ws:
+        return []
+    emph = set(int(i) for i in (c.emph or []))
+    adv = (lambda s, sz: fm.advance(s, sz)) if fm else (lambda s, sz: 0.56 * sz * len(s))
+    asc = fm.ascent(base) if fm else 0.95 * base
+    nl = max(j for _w, _a, _b, j in ws) + 1
+    LH = 1.25 * base
+    top = -nl * LH / 2
+    out = []
+    for j in range(nl):
+        idx = [i for i, w in enumerate(ws) if w[3] == j]
+        if not idx:
+            continue
+        f = [EMPH_SCALE if i in emph else 1.0 for i in idx]
+        widths = [adv(ws[i][0], base * k) for i, k in zip(idx, f)]
+        gap = adv(" ", base)
+        total = sum(widths) + gap * (len(idx) - 1)
+        x = -total / 2
+        bl = top + j * LH + asc + (LH - base * 1.2) / 2
+        for i, k, wd in zip(idx, f, widths):
+            out.append({"i": i, "w": ws[i][0], "cx": x + wd / 2, "by": bl, "k": k, "t0": ws[i][1], "t1": ws[i][2],
+                        "emph": i in emph})
+            x += wd + gap
+    out.sort(key=lambda d: d["i"])
+    for n_, d in enumerate(out):        # a word stays "current" until the next one starts
+        d["tend"] = out[n_ + 1]["t0"] if n_ + 1 < len(out) else max(c.duration, d["t1"]) + 1
+    return out
+
+
+def word_state_exprs(c, d) -> dict:
+    """A word's own animation, as expressions of t: hl (1 = highlight colour), alpha, scale and lift (a share
+    of the text size)."""
+    fx = c.cap_fx
+    t0, te = d["t0"], max(d["t0"] + 0.02, d["tend"] - 0.001)
+    active = f"between(t,{t0:.4f},{te:.4f})"
+    hl, alpha, sc, lift = "0", "1", "1", "0"
+    if fx in ("karaoke", "pill", "bounce", "pop"):
+        hl = active
+    elif fx == "fill":
+        hl = f"gte(t,{t0:.4f})"
+    if fx == "pop":
+        p = _clamp01(f"(t-{t0:.4f})/0.18")
+        alpha = _clamp01(f"(t-{t0:.4f})/0.06")
+        sc = f"(0.55+0.45*({_motion_expr('bounce', p)}))"
+    if fx == "bounce":
+        k = f"{_clamp01(f'(t-{t0:.4f})/0.08')}*{_clamp01(f'({te:.4f}-t)/0.08')}"
+        sc = f"(1+0.2*{k})"
+        lift = f"(-0.08*{k})"
+    if d.get("emph"):
+        hl = "1" if fx != "pill" else hl
+    return {"hl": hl, "alpha": alpha, "sc": sc, "lift": lift}
 
 
 def _text_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: str, overlay: bool) -> str:
@@ -1939,6 +2199,8 @@ def _text_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: s
                 t0, t1 = A * j / steps, (A * (j + 1) / steps if j < steps - 1 else dur + 1)
                 v.append(_drawtext(c, fname, txt, tx, ty, tsz, op)
                          + f":enable='gte(t,{t0:.6f})*lt(t,{t1:.6f})'")
+        elif is_word_caption(c):
+            v.extend(_word_drawtexts(c, k, fname, font, workdir, dur, turned))
         else:
             txt = f"text{k}.txt"
             with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:
@@ -1966,14 +2228,55 @@ def _text_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: s
     return ",".join(v)
 
 
-def _drawtext(c: Clip, fname, txt, x, y, size, alpha) -> str:
+def _word_drawtexts(c: Clip, k: int, fname: str, font_path: str, workdir: str, dur: float, turned: bool) -> list:
+    """A word-by-word caption: one drawtext per word (two where it switches colour), all moving together."""
+    lay = word_layout(c, font_metrics(font_path) if font_path else None)
+    G = text_group_exprs(c, dur)
+    X = "w*0.5" if turned else f"w*({kf_expr(c, 'x', c.pip_x)})"
+    Y = "h*0.5" if turned else f"h*({kf_expr(c, 'y', c.pip_y)})"
+    S = f"({kf_expr(c, 'scale', 1.0)})" if has_kf(c, "scale") else "1"
+    SG = f"({S})*({G['sc']})"
+    ga = G["alpha"]
+    if has_kf(c, "opacity"):
+        ga = f"({ga})*min(1,max(0,{kf_expr(c, 'opacity', c.opacity)}))"
+    base = float(c.text_size)
+    out = []
+    for d in lay:
+        st = word_state_exprs(c, d)
+        txt = f"text{k}_w{d['i']}.txt"
+        with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:
+            fh.write(d["w"])
+        size = f"max(2,{base * d['k']:.3f}*{SG}*({st['sc']}))"
+        x = f"{X}+w*({G['dx']})+({d['cx']:.3f})*{SG}-text_w/2"
+        y = f"{Y}+h*({G['dy']})+({d['by']:.3f}+({st['lift']})*{base:.3f})*{SG}-max_glyph_a"
+        alpha = f"({ga})*({st['alpha']})"
+        norm = c.hl_color if d["emph"] else c.text_color
+        pill = c.cap_fx == "pill"
+        if st["hl"] == "0":
+            out.append(_drawtext(c, fname, txt, x, y, size, alpha, color=norm))
+        elif st["hl"] == "1":
+            out.append(_drawtext(c, fname, txt, x, y, size, alpha, color=c.hl_color))
+        else:
+            out.append(_drawtext(c, fname, txt, x, y, size, alpha, color=norm) + f":enable='not({st['hl']})'")
+            if pill:
+                bw = max(4, int(base * 0.16))
+                out.append(_drawtext(c, fname, txt, x, y, size, alpha, color=norm, outline=False, shadow=False,
+                                     box=(c.hl_color, bw)) + f":enable='{st['hl']}'")
+            else:
+                out.append(_drawtext(c, fname, txt, x, y, size, alpha, color=c.hl_color) + f":enable='{st['hl']}'")
+    return out
+
+
+def _drawtext(c: Clip, fname, txt, x, y, size, alpha, color=None, outline=True, shadow=True, box=None) -> str:
     dt = (f"drawtext=fontfile={fname}:textfile={txt}:expansion=none:fontsize='{size}'"
-          f":fontcolor={_hex_to_ff(c.text_color)}:x='{x}':y='{y}':alpha='{alpha}'")
-    if c.outline > 0:
+          f":fontcolor={_hex_to_ff(color or c.text_color)}:x='{x}':y='{y}':alpha='{alpha}'")
+    if c.outline > 0 and outline:
         dt += f":borderw={int(c.outline)}:bordercolor=black@0.85"
-    if c.shadow:
+    if c.shadow and shadow:
         dt += ":shadowx=4:shadowy=4:shadowcolor=black@0.55"
-    if c.text_box:
+    if box is not None:
+        dt += f":box=1:boxcolor={_hex_to_ff(box[0])}:boxborderw={int(box[1])}"
+    elif c.text_box:
         dt += ":box=1:boxcolor=black@0.5:boxborderw=18"
     return dt
 

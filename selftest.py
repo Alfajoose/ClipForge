@@ -698,6 +698,7 @@ def run_selftest(app, win, app_module) -> None:
             curves_test()
             anim_test()
             creator_test()
+            caption_anim_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1411,6 +1412,130 @@ def run_selftest(app, win, app_module) -> None:
         win.make_slideshow(o)
         check(abs(P.main_duration - 20.0) < 0.1, f"a slideshow fitted to the song is as long as it ({P.main_duration:.2f} s)")
         win.undo(); win.undo()
+
+    def caption_anim_test():
+        """Caption animations: shared expressions match ffmpeg, word-by-word captions (karaoke, box, pop)
+        in the export and the preview, looks, keyword emphasis, emoji, restyle all."""
+        import numpy as np
+        import copy as _copy
+        import speech as S
+        from dialogs import CaptionsDialog
+        # 1) the preview's evaluator gives what ffmpeg computes, for every entrance / exit / loop / word effect
+        exprs = []
+        for anim in ("fade", "slide", "pop", "move_top_bounce", "scale_grow_bounce"):
+            for out in E.TEXT_OUTS.values():
+                for loop in E.TEXT_LOOPS.values():
+                    c_ = E.Clip.text_clip("one two three", 2.0)
+                    c_.text_anim, c_.text_out, c_.text_loop = anim, out, loop
+                    g_ = E.text_group_exprs(c_, 2.0)
+                    exprs += [g_["alpha"], g_["dx"], g_["dy"], g_["sc"]]
+        c_ = E.Clip.text_clip("one two three", 2.0)
+        for fx in ("karaoke", "fill", "pop", "pill", "bounce"):
+            c_.cap_fx = fx
+            for d_ in E.word_layout(c_, None):
+                exprs += list(E.word_state_exprs(c_, d_).values())
+        exprs = sorted(set(e for e in exprs if e not in ("0", "1")))
+        worst, bad = 0.0, ""
+        for i in range(0, len(exprs), 8):
+            chunk = exprs[i:i + 8]
+            src = "|".join(chunk)
+            r = E.run_quiet([ff, "-v", "error", "-f", "lavfi", "-i", f"aevalsrc='{src}':s=20:d=2",
+                             "-f", "f64le", "-"], timeout=60)
+            v = np.frombuffer(r.stdout or b"", np.float64)
+            if r.returncode != 0 or len(v) < 40 * len(chunk):
+                worst, bad = 9.0, (r.stderr or "")[-200:]; break
+            v = v.reshape(-1, len(chunk))
+            for j, e in enumerate(chunk):
+                fn = E.expr_fn(e)
+                err = max(abs(v[n, j] - fn(n / 20)) for n in range(40))
+                if err > worst:
+                    worst, bad = err, e
+        check(worst < 1e-4, f"{len(exprs)} caption animation expressions: preview == export (max error {worst:.1e} {bad[:60]})")
+        # 2) word-by-word captions in the export, matching the layout and the preview
+        bg_ = os.path.join(work, "cap_bg.png")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=0x202020:s=640x360", "-frames:v", "1", bg_])
+        def frame_at(path, t_):
+            b_ = E.run_quiet([ff, "-v", "error", "-ss", f"{t_}", "-i", path, "-frames:v", "1", "-f", "rawvideo",
+                              "-pix_fmt", "rgb24", "-"], timeout=60).stdout or b""
+            return np.frombuffer(b_, np.uint8).reshape(360, 640, 3).astype(int) if len(b_) == 640 * 360 * 3 else None
+        green = lambda im: np.nonzero((im[:, :, 1] > 180) & (im[:, :, 0] < 90) & (im[:, :, 2] < 90))[1]
+        got = {}
+        for fx in ("karaoke", "pill", "pop"):
+            P_ = E.Project(width=640, height=360, fps=30)
+            P_.clips = [E.Clip(path=bg_, kind="image", src_duration=3600, has_audio=False, out_point=3.0)]
+            c_ = E.Clip.text_clip("one two three", 3.0)
+            c_.text_size, c_.pip_y, c_.cap_fx, c_.text_anim = 48, 0.5, fx, "none"
+            c_.hl_color, c_.text_color, c_.word_times = "#00ff00", "#ffffff", [[0, 1], [1, 2], [2, 3]]
+            P_.tracks = [E.Track(kind="video", clips=[c_])]
+            out_ = os.path.join(work, f"cap_{fx}.mp4")
+            a_, w_ = E.build_export_command(P_, out_, "MP4 (H.264)", "Fast")
+            rr = E.run_quiet(a_, cwd=w_, timeout=120)
+            xs = []
+            for t_ in (0.5, 1.5, 2.5):
+                im = frame_at(out_, t_) if rr.returncode == 0 else None
+                g_ = green(im) if im is not None else []
+                xs.append(float(np.mean(g_)) if len(g_) else -1)
+            got[fx] = (xs, c_, frame_at(out_, 0.5) if rr.returncode == 0 else None)
+        fm_ = E.font_metrics(E.find_font_file("Arial", True) or "")
+        lay = E.word_layout(got["karaoke"][1], fm_)
+        want = [320 + d_["cx"] for d_ in lay]
+        xs = got["karaoke"][0]
+        check(all(abs(a - b) < 8 for a, b in zip(xs, want)),
+              f"karaoke: the spoken word lights up where the layout puts it ({[round(x) for x in xs]} vs {[round(x) for x in want]})")
+        check(all(abs(a - b) < 8 for a, b in zip(got["pill"][0], want)), f"highlight box follows the spoken word ({got['pill'][0]})")
+        im0 = got["pop"][2]
+        white = int(((im0.min(axis=2) > 200)).sum()) if im0 is not None else -1
+        check(white == 0 and got["pop"][0][0] > 0, f"word pop: only the first word is on screen at first (white px {white})")
+        # the preview draws the same thing
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); P.markers.clear(); P.music_path = ""
+        win._refresh_all()
+        win.add_to_timeline([bg_]); P.width, P.height = 640, 360; P.clips[0].out_point = 3.0
+        cp = _copy.deepcopy(got["karaoke"][1])
+        P.tracks = [E.Track(kind="video", clips=[cp])]
+        win._refresh_all()
+        pv = []
+        for t_ in (0.5, 1.5, 2.5):
+            win.seek(t_)
+            for _ in range(10):
+                app.processEvents()
+            im = win.preview.viewport().grab().toImage()
+            tl_ = win.preview.mapFromScene(0, 0); br_ = win.preview.mapFromScene(640, 360)
+            sx = 640 / max(1, br_.x() - tl_.x())
+            xs_ = [(x - tl_.x()) * sx for x in range(tl_.x(), br_.x(), 2) for y in range(tl_.y(), br_.y(), 2)
+                   if (lambda q: q.green() > 180 and q.red() < 90)(im.pixelColor(x, y))]
+            pv.append(sum(xs_) / len(xs_) if xs_ else -1)
+        check(all(abs(a - b) < 12 for a, b in zip(pv, got["karaoke"][0])),
+              f"the preview lights up the same word as the export ({[round(x) for x in pv]})")
+        # 3) auto captions keep each word's time; looks, emphasis, emoji, restyle all
+        words = []
+        t_ = 0.2
+        for w in "we made so much money with this crazy idea today".split():
+            words.append((t_, t_ + 0.3, w)); t_ += 0.4
+        caps = S.make_captions(words, per_caption=3, with_words=True)
+        check(all(len(c[3]) == len(c[2].split()) for c in caps) and caps[1][3][0] == [0.0, 0.3],
+              f"captions keep every word's timing ({[len(c[3]) for c in caps]})")
+        P.clips[0].out_point = 6.0
+        win.place_captions(words, "Highlight box", "en", emoji=True)
+        cl = win._caption_clips()
+        etr = [t for t in P.tracks if t.name == "Emoji"]
+        check(cl and all(c.cap_fx == "pill" and c.word_times for c in cl) and etr and etr[0].clips,
+              f"a word-by-word look with emoji ({len(cl)} captions, {len(etr[0].clips) if etr else 0} emoji)")
+        n = win.apply_caption_restyle({"look": "Karaoke yellow", "font": None, "size": 1.25, "y": 0.5, "color": None,
+                                       "hl": "#ff00ff", "anim": None, "out": "zoom", "loop": "pulse", "fx": None,
+                                       "emph": True, "emoji": False})
+        cl = win._caption_clips()
+        check(n == len(cl) and all(c.cap_fx == "karaoke" and c.hl_color == "#ff00ff" and c.text_out == "zoom"
+                                   and c.text_loop == "pulse" and abs(c.pip_y - 0.5) < 1e-6 for c in cl)
+              and any(c.emph for c in cl) and not any(t.name == "Emoji" for t in P.tracks),
+              "restyle all captions: look, colour, exit, loop, emphasis, emoji off")
+        win.undo()
+        cl = win._caption_clips()
+        check(cl and cl[0].cap_fx == "pill" and any(t.name == "Emoji" for t in P.tracks), "restyle can be undone")
+        dlg = CaptionsDialog(win)
+        check(dlg.looks.count() == len(S.CAPTION_STYLES) and dlg.looks.item(0).icon().pixmap(64, 36).width() > 0,
+              f"auto captions show a card for every look ({dlg.looks.count()})")
+        dlg.close()
 
     def sound_test():
         """Sound controls: Music / Video 1 header sliders, mute, hide, lock; music start, fades, edit-as-clip."""

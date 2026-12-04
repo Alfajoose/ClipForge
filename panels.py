@@ -456,7 +456,17 @@ class PropertiesPanel(QWidget):
         self.toutline.setKeyboardTracking(False); f.addRow("Outline", self.toutline)
         self.tshadow = QCheckBox("Drop shadow"); f.addRow("", self.tshadow)
         self.tanim = QComboBox(); self.tanim.addItems(E.TEXT_ANIMS.keys()); f.addRow("Animation", self.tanim)
-        self.text_only = [self.tfont, self.tbold, self.toutline, self.tshadow, self.tanim]
+        self.tout = QComboBox(); self.tout.addItems(E.TEXT_OUTS.keys()); f.addRow("Exit", self.tout)
+        self.tloop = QComboBox(); self.tloop.addItems(E.TEXT_LOOPS.keys()); f.addRow("While on screen", self.tloop)
+        self.tfx = QComboBox(); self.tfx.addItems(E.CAPTION_FX.keys())
+        self.tfx.setToolTip("Word by word: the words light up, pop in or bounce as they're spoken "
+                            "(auto captions know when each word is said; typed text is spread evenly)")
+        f.addRow("Word effect", self.tfx)
+        self.thl = QPushButton(); self.thl.clicked.connect(self._pick_hl)
+        self.thl.setToolTip("Colour of the spoken word, the box behind it and emphasised words")
+        f.addRow("Highlight", self.thl)
+        self.text_only = [self.tfont, self.tbold, self.toutline, self.tshadow, self.tanim, self.tout, self.tloop,
+                          self.tfx, self.thl]
         self.tsize = QSpinBox(); self.tsize.setRange(8, 400); self.tsize.setKeyboardTracking(False)
         f.addRow("Size", self.tsize)
         self.tpos = QComboBox(); self.tpos.addItems(["top", "center", "bottom"]); f.addRow("Position", self.tpos)
@@ -498,7 +508,8 @@ class PropertiesPanel(QWidget):
               self.key_box: (("chroma_key", "key_color", "key_similarity", "key_blend"), (), ()),
               self.color_box: (("brightness", "contrast", "saturation", "grayscale"), (), ()),
               self.transform_box: (("rotation", "flip_h", "crop_l", "crop_r", "crop_t", "crop_b"), (), ()),
-              self.title_box: (("font", "bold", "outline", "shadow", "text_anim", "text_size", "text_color", "text_box"),
+              self.title_box: (("font", "bold", "outline", "shadow", "text_anim", "text_size", "text_color", "text_box",
+                                "text_out", "text_loop", "cap_fx", "hl_color", "emph"),
                                (), ())}
         for sec, (fields, props, widgets) in S_.items():
             sec.fields, sec.kf_props, sec.kf_widgets = fields, props, widgets
@@ -537,6 +548,8 @@ class PropertiesPanel(QWidget):
             c.toggled.connect(self._commit)
         self.tfont.currentIndexChanged.connect(self._commit)
         self.tanim.currentIndexChanged.connect(self._commit)
+        for w_ in (self.tout, self.tloop, self.tfx):
+            w_.currentIndexChanged.connect(self._commit)
         self.toutline.valueChanged.connect(self._commit)
         self.rot.currentIndexChanged.connect(self._commit)
         self.trans.currentIndexChanged.connect(self._commit)
@@ -601,10 +614,23 @@ class PropertiesPanel(QWidget):
             self._style_color()
             self.changed.emit()
 
+    def _pick_hl(self):
+        if not self.clip:
+            return
+        c = QColorDialog.getColor(QColor(self.clip.hl_color), self, "Highlight colour")
+        if c.isValid():
+            self.aboutToChange.emit()
+            self.clip.hl_color = c.name()
+            self._style_color()
+            self.changed.emit()
+
     def _style_color(self):
         col = self.clip.text_color if self.clip else "#ffffff"
         self.tcolor.setText(col)
         self.tcolor.setStyleSheet(f"background:{col}; color:{'#000' if QColor(col).lightness() > 128 else '#fff'};")
+        hc = self.clip.hl_color if self.clip else "#ffd84a"
+        self.thl.setText(hc)
+        self.thl.setStyleSheet(f"background:{hc}; color:{'#000' if QColor(hc).lightness() > 128 else '#fff'};")
 
     def _pip_preset(self, x, y, size):
         if not self.clip:
@@ -755,6 +781,9 @@ class PropertiesPanel(QWidget):
         self.tfont.setCurrentText(clip.font); self.tbold.setChecked(clip.bold)
         self.toutline.setValue(clip.outline); self.tshadow.setChecked(clip.shadow)
         self.tanim.setCurrentText(next((k for k, v in E.TEXT_ANIMS.items() if v == clip.text_anim), "None"))
+        self.tout.setCurrentText(next((k for k, v in E.TEXT_OUTS.items() if v == clip.text_out), "None"))
+        self.tloop.setCurrentText(next((k for k, v in E.TEXT_LOOPS.items() if v == clip.text_loop), "None"))
+        self.tfx.setCurrentText(next((k for k, v in E.CAPTION_FX.items() if v == clip.cap_fx), "None"))
         self._style_color()
         self.len_lbl.setText(fmt_time(clip.duration) if self.clip else "-")
         self.denoise.setValue(int(round(clip.denoise * 100)))
@@ -1149,6 +1178,9 @@ class PropertiesPanel(QWidget):
             c.font, c.bold = self.tfont.currentText(), self.tbold.isChecked()
             c.outline, c.shadow = self.toutline.value(), self.tshadow.isChecked()
             c.text_anim = E.TEXT_ANIMS.get(self.tanim.currentText(), "none")
+            c.text_out = E.TEXT_OUTS.get(self.tout.currentText(), "auto")
+            c.text_loop = E.TEXT_LOOPS.get(self.tloop.currentText(), "none")
+            c.cap_fx = E.CAPTION_FX.get(self.tfx.currentText(), "")
         c.text = self.text.toPlainText()
         c.text_size = self.tsize.value()
         c.text_pos = self.tpos.currentText()

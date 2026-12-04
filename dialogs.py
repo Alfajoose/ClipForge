@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ui_base import *  # noqa: F401,F403
 import ui_base as B
+from PySide6.QtGui import QFontMetricsF
 from PySide6.QtWidgets import QLineEdit, QTableWidget, QTableWidgetItem, QHeaderView, QGroupBox, QGridLayout
 
 
@@ -201,11 +202,13 @@ class CaptionsDialog(QDialog):
                        "<b>Captions</b> track. Everything runs on your PC — nothing is uploaded.")
         intro.setWordWrap(True)
         f.addRow(intro)
-        self.style = QComboBox(); self.style.addItems(S.CAPTION_STYLES.keys())
-        last = win.settings.value("caption_style", "")
-        if last in S.CAPTION_STYLES:
-            self.style.setCurrentText(last)
-        f.addRow("Style", self.style)
+        self.setMinimumWidth(720)
+        self.looks = CaptionLookPicker(win.settings.value("caption_style", ""))
+        f.addRow(QLabel("<b>Look</b>  (you can change it later: Text → Restyle all captions)"))
+        f.addRow(self.looks)
+        self.emoji = QCheckBox("Add an emoji next to captions with keywords (money 💰, fire 🔥, idea 💡…)")
+        self.emoji.setChecked(win.settings.value("caption_emoji", "false") == "true")
+        f.addRow("", self.emoji)
         self.lang = QComboBox(); self.lang.addItems(S.LANGUAGES.keys()); f.addRow("Language", self.lang)
         self.model = QComboBox(); self.model.addItems(S.MODELS.keys()); f.addRow("Speed", self.model)
         self.note = QLabel(); self.note.setWordWrap(True); self.note.setStyleSheet("color:#99968f;")
@@ -226,7 +229,7 @@ class CaptionsDialog(QDialog):
                               f"({self.model.currentText().split(', ')[-1].rstrip(')')}). After that it works offline.")
 
     def values(self):
-        return self.style.currentText(), S.LANGUAGES[self.lang.currentText()], S.MODELS[self.model.currentText()]
+        return self.looks.look(), S.LANGUAGES[self.lang.currentText()], S.MODELS[self.model.currentText()]
 
 
 class TextEditDialog(QDialog):
@@ -1480,3 +1483,151 @@ class SlideshowDialog(QDialog):
                 "every": (1, 2, 4, 8)[self.beats.currentIndex()], "motion": self.motion.currentIndex(),
                 "transition": self.trans.currentData(), "tlen": self.tlen.value(),
                 "title": self.title.text().strip(), "replace": self.replace.isChecked()}
+
+
+# =========================================================================== caption looks
+def caption_card(style: str, w: int = 210, h: int = 118) -> QPixmap:
+    """A small picture of a caption look: sample words in its colours, with its word effect frozen mid-way."""
+    col, _size, ypos, outline, box, _anim, _per, upper = S.CAPTION_STYLES[style]
+    fx, hl, _loop, _out, emph = S.CAPTION_EXTRAS.get(style, ("", "#ffd84a", "none", "auto", False))
+    pm = QPixmap(w, h)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    grad = QLinearGradient(0, 0, w, h)
+    grad.setColorAt(0, QColor("#3a3f4b")); grad.setColorAt(1, QColor("#1d2027"))
+    p.fillRect(0, 0, w, h, grad)
+    words = ["this", "is", "so", "good"]
+    if upper:
+        words = [x.upper() for x in words]
+    px = 22
+    font = QFont("Arial"); font.setBold(True); font.setPixelSize(px)
+    fm = QFontMetricsF(font)
+    big = QFont(font); big.setPixelSize(int(px * 1.2))
+    fmb = QFontMetricsF(big)
+    k_emph = 3 if emph else -1
+    widths = [(fmb if i == k_emph else fm).horizontalAdvance(t) for i, t in enumerate(words)]
+    gap = fm.horizontalAdvance(" ")
+    x = (w - sum(widths) - gap * 3) / 2
+    base = h * min(0.82, max(0.45, ypos)) + px * 0.3
+    act = 1                                  # the word being "spoken" on the card
+    paths = []
+    for i, (t, wd) in enumerate(zip(words, widths)):
+        f = big if i == k_emph else font
+        if fx == "pop" and i > act + 1:
+            x += wd + gap
+            continue
+        path = QPainterPath()
+        dy = -px * 0.15 if (fx == "bounce" and i == act) else 0
+        path.addText(x, base + dy, f, t)
+        on = (i == act and fx in ("karaoke", "pill", "bounce", "pop")) or (fx == "fill" and i <= act) or i == k_emph
+        paths.append((path, on))
+        x += wd + gap
+    if box:
+        r = QRectF(0, 0, 0, 0)
+        for pth, _on in paths:
+            r = r.united(pth.boundingRect()) if r.width() else pth.boundingRect()
+        p.fillRect(r.adjusted(-8, -6, 8, 6), QColor(0, 0, 0, 128))
+    for pth, on in paths:
+        if fx == "pill" and on:
+            p.fillRect(pth.boundingRect().adjusted(-4, -3, 4, 3), QColor(hl))
+            p.fillPath(pth, QColor(col))
+            continue
+        if outline:
+            p.strokePath(pth, QPen(QColor(0, 0, 0, 220), max(2, outline * 0.8), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.fillPath(pth, QColor(hl if (on and fx != "pill") else col))
+    p.setPen(QColor("#d8d4cc")); sf = QFont("Arial"); sf.setPixelSize(11); p.setFont(sf)
+    p.drawText(QRectF(6, 4, w - 12, 16), Qt.AlignLeft | Qt.AlignVCenter, style)
+    p.end()
+    return pm
+
+
+class CaptionLookPicker(QListWidget):
+    """Every caption look as a card; pick one."""
+    def __init__(self, current="", parent=None):
+        super().__init__(parent)
+        self.setViewMode(QListView.IconMode); self.setIconSize(QSize(210, 118))
+        self.setGridSize(QSize(222, 128)); self.setResizeMode(QListView.Adjust)
+        self.setMovement(QListView.Static); self.setSpacing(2)
+        self.setMinimumHeight(280)
+        for name in S.CAPTION_STYLES:
+            it = QListWidgetItem(QIcon(caption_card(name)), "")
+            it.setData(Qt.UserRole, name); it.setToolTip(name)
+            self.addItem(it)
+            if name == current:
+                self.setCurrentItem(it)
+        if self.currentItem() is None and self.count():
+            self.setCurrentRow(0)
+
+    def look(self) -> str:
+        it = self.currentItem()
+        return it.data(Qt.UserRole) if it is not None else next(iter(S.CAPTION_STYLES))
+
+
+class CaptionRestyleDialog(QDialog):
+    """Change every caption at once: look, colours, font, size, position, animation, word effect, emoji."""
+    KEEP = "(keep as it is)"
+
+    def __init__(self, win, sample):
+        super().__init__(win)
+        self.setWindowTitle("Restyle all captions")
+        self.resize(760, 720)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("<b>Look</b> — pick one to start from (or keep each caption's look and change "
+                             "only the settings below)"))
+        self.use_look = QCheckBox("Apply the picked look"); self.use_look.setChecked(False)
+        self.looks = CaptionLookPicker(win.settings.value("caption_style", ""))
+        lay.addWidget(self.use_look); lay.addWidget(self.looks, 1)
+        f = QFormLayout()
+        def combo(items):
+            cb = QComboBox(); cb.addItem(self.KEEP); cb.addItems(items); return cb
+        self.font = combo(list(E.TEXT_FONTS.keys()) if hasattr(E, "TEXT_FONTS") else [])
+        f.addRow("Font", self.font)
+        self.size = QSpinBox(); self.size.setRange(50, 200); self.size.setValue(100); self.size.setSuffix(" %")
+        f.addRow("Size", self.size)
+        self.ypos = QComboBox(); self.ypos.addItems([self.KEEP, "Top", "Middle", "Lower third", "Bottom"])
+        f.addRow("Position", self.ypos)
+        crow = QHBoxLayout()
+        self.col_b = QPushButton("Text colour…"); self.hl_b = QPushButton("Highlight colour…")
+        self._col, self._hl = None, None
+        self.col_b.clicked.connect(lambda: self._pick("col")); self.hl_b.clicked.connect(lambda: self._pick("hl"))
+        crow.addWidget(self.col_b); crow.addWidget(self.hl_b); crow.addStretch(1)
+        f.addRow("Colours", crow)
+        self.anim = combo(list(E.TEXT_ANIMS.keys())); f.addRow("Entrance", self.anim)
+        self.out = combo(list(E.TEXT_OUTS.keys())); f.addRow("Exit", self.out)
+        self.loop = combo(list(E.TEXT_LOOPS.keys())); f.addRow("While on screen", self.loop)
+        self.fx = combo(list(E.CAPTION_FX.keys())); f.addRow("Word effect", self.fx)
+        self.emph = QComboBox(); self.emph.addItems([self.KEEP, "Emphasise one keyword per caption", "No emphasis"])
+        f.addRow("Keywords", self.emph)
+        self.emoji = QComboBox(); self.emoji.addItems([self.KEEP, "Add emoji after keywords", "No emoji"])
+        f.addRow("Emoji", self.emoji)
+        lay.addLayout(f)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText(f"Restyle {sample} caption(s)")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.looks.itemClicked.connect(lambda *_: self.use_look.setChecked(True))
+
+    def _pick(self, which):
+        cur = QColor((self._col if which == "col" else self._hl) or "#ffffff")
+        c = QColorDialog.getColor(cur, self, "Text colour" if which == "col" else "Highlight colour")
+        if not c.isValid():
+            return
+        b = self.col_b if which == "col" else self.hl_b
+        b.setStyleSheet(f"background:{c.name()}; color:{'#000' if c.lightness() > 128 else '#fff'};")
+        if which == "col":
+            self._col = c.name()
+        else:
+            self._hl = c.name()
+
+    def values(self) -> dict:
+        k = self.KEEP
+        pick = lambda cb, table: table.get(cb.currentText()) if cb.currentText() != k else None
+        return {"look": self.looks.look() if self.use_look.isChecked() else None,
+                "font": self.font.currentText() if self.font.currentText() != k else None,
+                "size": self.size.value() / 100.0,
+                "y": {"Top": 0.14, "Middle": 0.5, "Lower third": 0.72, "Bottom": 0.86}.get(self.ypos.currentText()),
+                "color": self._col, "hl": self._hl,
+                "anim": pick(self.anim, E.TEXT_ANIMS), "out": pick(self.out, E.TEXT_OUTS),
+                "loop": pick(self.loop, E.TEXT_LOOPS), "fx": pick(self.fx, E.CAPTION_FX),
+                "emph": {1: True, 2: False}.get(self.emph.currentIndex()),
+                "emoji": {1: True, 2: False}.get(self.emoji.currentIndex())}
