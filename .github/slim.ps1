@@ -13,11 +13,12 @@ elseif (!(Test-Path "$App/ffmpeg.exe")) {
   Copy-Item $src "$App/ffmpeg.exe"
 }
 
-# Qt modules ClipForge doesn't use (it is a Widgets app: no QML/Quick, PDF, tests or on-screen keyboard)
+# Qt modules ClipForge doesn't use (it is a Widgets app: no QML/Quick, PDF or on-screen keyboard).
+# QtTest stays: the built-in self-test (--selftest) clicks and types with it
 $qt = "$App/_internal/PySide6"
 $drop = @(
-  "Qt6Quick*.dll", "Qt6Qml*.dll", "Qt6Pdf*.dll", "Qt6VirtualKeyboard*.dll", "Qt6Test.dll",
-  "QtQuick*.pyd", "QtQml*.pyd", "QtPdf*.pyd", "QtTest.pyd",
+  "Qt6Quick*.dll", "Qt6Qml*.dll", "Qt6Pdf*.dll", "Qt6VirtualKeyboard*.dll",
+  "QtQuick*.pyd", "QtQml*.pyd", "QtPdf*.pyd",
   "plugins/imageformats/qpdf.dll", "plugins/platforminputcontexts", "qml"
 )
 foreach ($d in $drop) { Get-ChildItem -Path (Join-Path $qt $d) -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force }
