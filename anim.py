@@ -281,3 +281,92 @@ def paste_animation(c, data, scale_time=False, src_len=None):
             c.keyframes[p] = new
         else:
             c.keyframes.pop(p, None)
+
+
+# ---- beat sync ---------------------------------------------------------------------------------------------------
+def _max_len(c) -> float:
+    """The longest this main-track clip can be (photos: any length; ramped clips: as they are)."""
+    if c.still:
+        return 1e9
+    if getattr(c, "ramp", "None") not in ("", "None", None):
+        return c.duration
+    return max(0.0, (c.src_duration - c.in_point) / max(c.speed, 0.01))
+
+
+def _set_len(c, d: float):
+    if c.still:
+        c.out_point = c.in_point + d
+    elif getattr(c, "ramp", "None") in ("", "None", None):
+        c.out_point = min(c.src_duration, c.in_point + d * max(c.speed, 0.01))
+
+
+def beat_fit(project, beats, every: int = 1, mode: str = "fit") -> int:
+    """Put the cuts of the main track on the beat.
+    mode "fit": each clip lasts `every` beats (shorter clips: as many whole beats as they have).
+    mode "snap": each cut moves to the nearest beat (as far as the clip allows).
+    Returns how many cuts moved."""
+    beats = sorted(b for b in beats if b >= 0)
+    if not beats or not project.clips:
+        return 0
+    moved = 0
+    n = len(project.clips) if mode == "fit" else len(project.clips) - 1
+    for i in range(n):
+        c = project.clips[i]
+        if getattr(c, "ramp", "None") not in ("", "None", None):
+            continue
+        st = project.starts()[i]
+        tl = project.transition_length(i)
+        cut = st + c.duration - tl                       # where the next clip starts
+        hi = st + _max_len(c) - tl
+        if mode == "fit":
+            k = next((j for j, b in enumerate(beats) if b >= st - 0.02), None)
+            if k is None:
+                break
+            k += (every if beats[k] - st <= 0.15 else every - 1)
+            cand = [b for b in beats[:k + 1] if st + 0.25 < b <= hi + 1e-6]
+            target = cand[-1] if cand else None
+        else:
+            cand = [b for b in beats if st + 0.25 < b <= hi + 1e-6]
+            target = min(cand, key=lambda b: abs(b - cut)) if cand else None
+        if target is None or abs(target - cut) < 1e-3:
+            continue
+        _set_len(c, target - st + tl)
+        moved += 1
+    return moved
+
+
+def beat_pulse(c, beats_local, where: str, amount: float = 0.08) -> int:
+    """A quick zoom pulse on every beat (beat times relative to the clip). Returns the number of pulses."""
+    d = c.duration
+    bs = [b for b in sorted(beats_local) if 0 <= b < d - 0.05]
+    if not bs:
+        return 0
+    base = base_value(c, "scale", where)
+    peak = base * (1 + amount)
+    keys = [(0.0, base, "linear")]
+    for j, b in enumerate(bs):
+        nxt = bs[j + 1] if j + 1 < len(bs) else d
+        back = min(b + 0.25, b + (nxt - b) * 0.6, d)
+        if b > keys[-1][0] + 1e-3:
+            keys.append((b, base, "linear"))
+        keys[-1] = (b, peak, "cubic_out")
+        keys.append((back, base, "linear"))
+    if keys[-1][0] < d - 1e-3:
+        keys.append((d, base, "linear"))
+    _put([], c, "scale", where, keys, 0.0, d)
+    return len(bs)
+
+
+def ken_burns(c, zoom_out: bool = False, rng=None, amount: float = 0.2):
+    """A slow zoom with a gentle drift over the whole main-track clip (photo slideshows)."""
+    import random
+    r = rng or random
+    d = round(max(0.1, c.duration), 3)
+    a, b = (1.0 + amount, 1.0) if zoom_out else (1.0, 1.0 + amount)
+    x0, x1 = r.choice([(0.4, 0.6), (0.6, 0.4), (0.5, 0.5), (0.45, 0.55)])
+    y0, y1 = r.choice([(0.45, 0.55), (0.55, 0.45), (0.5, 0.5)])
+    kf = dict(c.keyframes or {})
+    kf["scale"] = [[0.0, a], [d, b]]
+    kf["x"] = [[0.0, x0], [d, x1]]
+    kf["y"] = [[0.0, y0], [d, y1]]
+    c.keyframes = kf

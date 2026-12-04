@@ -11,6 +11,10 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # Code signing (optional): add the repository secrets WINDOWS_CERT_PFX (base64 of the .pfx) and
+      # WINDOWS_CERT_PASSWORD and every build is signed. Without them the steps below are skipped.
+      HAS_CERT: ${{ secrets.WINDOWS_CERT_PFX != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,6 +53,14 @@ jobs:
           if (Test-Path $log) { Get-Content $log | Where-Object { $_ -notmatch '\[qt\]' } }
           if ($p.ExitCode -ne 0) { throw "Self-test failed (exit code $($p.ExitCode))" }
 
+      - name: Sign ClipForge.exe
+        if: env.HAS_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: ./.github/sign.ps1 -Files dist/ClipForge/ClipForge.exe
+
       - name: Zip
         shell: pwsh
         run: Compress-Archive -Path dist/ClipForge -DestinationPath ClipForge-win64.zip
@@ -65,6 +77,14 @@ jobs:
           & $iscc /Q "/DMyAppVersion=1.0.0" "/OOldSetup" "/FClipForge-Setup-old" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup (old test copy) failed" }
           Get-ChildItem Output
+
+      - name: Sign the installer
+        if: env.HAS_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: ./.github/sign.ps1 -Files "Output/ClipForge-Setup-*.exe"
 
       - name: Test the installer (silent install + uninstall)
         shell: pwsh

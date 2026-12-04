@@ -697,6 +697,7 @@ def run_selftest(app, win, app_module) -> None:
             sound_test()
             curves_test()
             anim_test()
+            creator_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1320,6 +1321,93 @@ def run_selftest(app, win, app_module) -> None:
         mul = tuple(v * 128 // 255 for v in bgc)
         check(near(res["normal"], (128, 128, 128)) and near(res["screen"], scr) and near(res["multiply"], mul),
               f"blend modes export as expected ({res}; screen≈{scr}, multiply≈{mul})")
+
+    def creator_test():
+        """Beat sync, sound effects, the export queue and the photo slideshow maker."""
+        import time as _t
+        import sfx
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); P.markers.clear(); P.music_path = ""
+        win._refresh_all()
+        click = os.path.join(work, "click120.wav")         # a click every 0.5 s (120 BPM) from 0.1 s
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i",
+                     "aevalsrc='0.9*sin(2*PI*1000*t)*exp(-60*mod(t-0.1,0.5))*gte(t,0.1)':s=44100:d=20", click])
+        bpm, beats = E.detect_beats(click, 0, 20)
+        check(abs(bpm - 120) < 2 and beats and all(abs(((b - 0.1 + 0.25) % 0.5) - 0.25) < 0.04 for b in beats),
+              f"beat detection finds a 120 BPM click from the first beat ({bpm}, {beats[:4]})")
+        photos = []
+        for i, col in enumerate(("red", "green", "blue", "yellow")):
+            ph = os.path.join(work, f"ss_{i}.png")
+            E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", f"color={col}:s=320x180", "-frames:v", "1", ph])
+            photos.append(ph)
+        win.add_to_timeline(photos[:3])
+        for c, d in zip(P.clips, (1.3, 0.7, 2.2)):
+            c.out_point = c.in_point + d
+        P.music_path = click
+        win._refresh_all()
+        win.beat_sync("snap")
+        st = P.starts()
+        check(all(min(abs(x - b) for b in beats) < 0.01 for x in st[1:]),
+              f"snap cuts to the beat puts every cut on a beat ({[round(x, 2) for x in st]})")
+        win.undo()
+        win.beat_sync("fit", 2)
+        st = P.starts()
+        check(all(abs((st[i + 1] - st[i]) - 1.0) < 0.06 for i in range(1, len(st) - 1)) and
+              all(min(abs(x - b) for b in beats) < 0.01 for x in st[1:]),
+              f"cut every 2 beats makes 1 s clips on a 120 BPM song ({[round(x, 2) for x in st]})")
+        win.timeline.select_clips([P.clips[0]])
+        win.beat_sync("pulse")
+        ks = P.clips[0].keyframes.get("scale") or []
+        check(len(ks) >= 3 and max(k[1] for k in ks) > 1.05, f"pulse on the beat adds zoom pumps ({len(ks)} keys)")
+        # sound effects
+        w_ = sfx.path_of("Whoosh")
+        i_ = E.probe(w_)
+        check(i_.duration > 0.5 and i_.has_audio and len(sfx.EFFECTS) >= 20,
+              f"sound effects are made on first use ({len(sfx.EFFECTS)} effects, whoosh {i_.duration:.2f} s)")
+        dlg = win.sound_effects(); app.processEvents()
+        dlg.search.setText("pop")
+        vis = [dlg.list.item(i).data(Qt.UserRole) for i in range(dlg.list.count()) if not dlg.list.item(i).isHidden()]
+        check(vis == [None, "Pop"], f"sound effect search ({vis})")
+        dlg.search.setText("")
+        n_before = sum(len(t.clips) for t in P.tracks if t.kind == "audio")
+        win.sfx_on_cuts("Whoosh")
+        aud = [c for t in P.tracks if t.kind == "audio" for c in t.clips]
+        cuts = P.starts()[1:]
+        check(len(aud) - n_before == len(cuts) and all(
+              any(abs(c.start + c.duration / 2 - x) < 0.02 for c in aud) for x in cuts),
+              f"a whoosh is centred on every cut ({len(aud) - n_before} for {len(cuts)} cuts)")
+        dlg.close()
+        # export queue: two platform files rendered one after the other
+        qd = win.export_queue()
+        qdir = os.path.join(work, "queue")
+        qd.folder.setText(qdir)
+        qd.checks["Instagram square"].setChecked(True); qd.checks["Audio only (MP3)"].setChecked(True)
+        qd._add_presets()
+        fin = []
+        win.start_queue(lambda: fin.append(1))
+        t0 = _t.time()
+        while not fin and _t.time() - t0 < 300:
+            app.processEvents(); _t.sleep(0.05)
+        outs = {j["out"]: j["status"] for j in win.export_jobs}
+        sq = next((o for o in outs if o.endswith(".mp4")), "")
+        info = E.probe(sq) if sq and os.path.exists(sq) else None
+        check(fin and all(v == "Done" for v in outs.values()) and info is not None and
+              (info.width, info.height) == (1080, 1080) and abs(info.duration - P.duration) < 0.2,
+              f"the export queue renders a file per platform ({outs})")
+        win._queue_clear_done(); qd.close()
+        # photo slideshow on the beat
+        o = {"photos": photos, "music": click, "timing": "beat", "secs": 3.0, "every": 4, "motion": 0,
+             "transition": "mix", "tlen": 0.5, "title": "Holiday", "replace": True}
+        win.make_slideshow(o)
+        st = P.starts()
+        check(len(P.clips) == 4 and all(abs(st[i + 1] - st[i] - 2.0) < 0.06 for i in range(1, 3))
+              and P.clips[0].keyframes.get("scale") and P.clips[0].transition != "none"
+              and P.clips[-1].transition == "none" and P.music_path == click,
+              f"photo slideshow: photos change every bar, with motion and transitions ({[round(x, 2) for x in st]})")
+        o.update(timing="fit", title="")
+        win.make_slideshow(o)
+        check(abs(P.main_duration - 20.0) < 0.1, f"a slideshow fitted to the song is as long as it ({P.main_duration:.2f} s)")
+        win.undo(); win.undo()
 
     def sound_test():
         """Sound controls: Music / Video 1 header sliders, mute, hide, lock; music start, fades, edit-as-clip."""

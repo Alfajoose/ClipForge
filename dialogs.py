@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ui_base import *  # noqa: F401,F403
 import ui_base as B
+from PySide6.QtWidgets import QLineEdit, QTableWidget, QTableWidgetItem, QHeaderView, QGroupBox, QGridLayout
 
 
 
@@ -583,6 +584,10 @@ class ExportDialog(QDialog):
         ok = bb.button(QDialogButtonBox.Ok); ok.setText("Export…"); ok.setIcon(make_icon("export", "#ffffff"))
         ok.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; border:none; font-weight:600; padding:7px 22px; }}"
                          "QPushButton:hover { background:#ff8547; }")
+        self.queued = False
+        qb = bb.addButton("Add to queue", QDialogButtonBox.ActionRole)
+        qb.setToolTip("Render it later with other exports (File → Export queue) — e.g. one file per platform")
+        qb.clicked.connect(lambda: (setattr(self, "queued", True), self.accept()))
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         outer.addWidget(bb)
         self.gpus = gpus
@@ -1146,3 +1151,332 @@ class WelcomeDialog(QDialog):
         p = self.parent()
         if p is not None:
             QTimer.singleShot(0, p.import_dialog)
+
+
+# =========================================================================== sound effects
+class _SfxList(QListWidget):
+    """The effects list; dragging an effect onto the timeline drops its sound there."""
+    def mimeTypes(self):
+        return ["text/uri-list"]
+
+    def mimeData(self, items):
+        import sfx
+        md = QMimeData()
+        md.setUrls([QUrl.fromLocalFile(sfx.path_of(it.data(Qt.UserRole))) for it in items if it.data(Qt.UserRole)])
+        return md
+
+
+class SoundFxDialog(QDialog):
+    """Built-in sound effects: listen, add at the playhead (or drag onto the timeline), whoosh every cut."""
+    addRequested = Signal(str)            # effect name
+    transitionsRequested = Signal(str)    # effect name to put on every cut / transition
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        import sfx
+        self.setWindowTitle("Sound effects")
+        self.resize(460, 600)
+        lay = QVBoxLayout(self)
+        hint = QLabel("Double-click to listen. Drag an effect onto the timeline, or pick one and Add at playhead.")
+        hint.setWordWrap(True); hint.setStyleSheet("color:#a8a49b;")
+        lay.addWidget(hint)
+        self.search = QLineEdit(); self.search.setPlaceholderText("Search effects…")
+        self.search.textChanged.connect(self._filter)
+        lay.addWidget(self.search)
+        self.list = _SfxList()
+        self.list.setDragEnabled(True)
+        self.list.setDragDropMode(QAbstractItemView.DragOnly)
+        self.list.setSelectionMode(QAbstractItemView.SingleSelection)
+        for cat in sfx.categories():
+            h = QListWidgetItem(cat.upper())
+            h.setFlags(Qt.NoItemFlags)
+            f = h.font(); f.setBold(True); h.setFont(f)
+            h.setForeground(QColor("#d9a441"))
+            self.list.addItem(h)
+            for name, (c, _fn, desc) in sfx.EFFECTS.items():
+                if c != cat:
+                    continue
+                it = QListWidgetItem(make_icon("music"), f"{name}  —  {desc}")
+                it.setData(Qt.UserRole, name)
+                it.setToolTip(desc)
+                self.list.addItem(it)
+        self.list.itemDoubleClicked.connect(lambda it: self.play(it.data(Qt.UserRole)))
+        lay.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        self.play_b = QPushButton(make_icon("play"), "Listen")
+        self.play_b.clicked.connect(lambda: self.play(self.current()))
+        self.add_b = QPushButton(make_icon("add"), "Add at playhead")
+        self.add_b.clicked.connect(lambda: self.current() and self.addRequested.emit(self.current()))
+        row.addWidget(self.play_b); row.addWidget(self.add_b); row.addStretch(1)
+        lay.addLayout(row)
+        self.cuts_b = QPushButton("Put this on every cut and transition")
+        self.cuts_b.setToolTip("Adds the picked effect (a whoosh works best) where each main-track clip meets the next")
+        self.cuts_b.clicked.connect(lambda: self.transitionsRequested.emit(self.current() or "Whoosh"))
+        lay.addWidget(self.cuts_b)
+        self._player = None
+        first = next((self.list.item(i) for i in range(self.list.count()) if self.list.item(i).data(Qt.UserRole)), None)
+        if first is not None:
+            self.list.setCurrentItem(first)
+
+    def current(self):
+        it = self.list.currentItem()
+        return it.data(Qt.UserRole) if it is not None else None
+
+    def _filter(self, text):
+        q = text.strip().lower()
+        head, any_ = None, False
+        for i in range(self.list.count() + 1):
+            it = self.list.item(i) if i < self.list.count() else None
+            if it is None or not it.data(Qt.UserRole):         # a category header (or the end)
+                if head is not None:
+                    head.setHidden(not any_)
+                head, any_ = it, False
+                continue
+            it.setHidden(bool(q) and q not in it.text().lower())
+            any_ |= not it.isHidden()
+
+    def play(self, name):
+        if not name:
+            return
+        import sfx
+        if self._player is None:
+            self._player = QMediaPlayer(self); self._audio = QAudioOutput(self)
+            self._player.setAudioOutput(self._audio)
+        self._player.stop(); self._player.setSource(QUrl())
+        self._player.setSource(QUrl.fromLocalFile(sfx.path_of(name)))
+        self._player.play()
+
+    def closeEvent(self, e):
+        if self._player is not None:
+            self._player.stop()
+        super().closeEvent(e)
+
+
+# =========================================================================== export queue
+class ExportQueueDialog(QDialog):
+    """A list of exports rendered one after another — several formats and sizes in one go."""
+    startRequested = Signal()
+    stopRequested = Signal()
+    removeRequested = Signal(list)          # row numbers
+    clearDoneRequested = Signal()
+    addPresetsRequested = Signal(list, str)  # preset names, folder
+
+    def __init__(self, parent=None, folder=""):
+        super().__init__(parent)
+        self.setWindowTitle("Export queue")
+        self.resize(720, 520)
+        lay = QVBoxLayout(self)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["File", "Settings", "Status"])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        lay.addWidget(self.table, 1)
+        self.empty = QLabel("The queue is empty. Use <b>Add to queue</b> in the Export window, or add a file "
+                            "for each platform below.")
+        self.empty.setWordWrap(True); self.empty.setStyleSheet("color:#a8a49b;")
+        lay.addWidget(self.empty)
+        box = QGroupBox("Add one file for each of")
+        g = QGridLayout(box)
+        self.checks = {}
+        names = [n for n, _l, _i in PRESET_CARDS if n != "Custom"]
+        for i, n in enumerate(names):
+            cb = QCheckBox(n)
+            self.checks[n] = cb
+            g.addWidget(cb, i // 3, i % 3)
+        frow = QHBoxLayout()
+        self.folder = QLineEdit(folder); self.folder.setPlaceholderText("Folder for the files")
+        br = QPushButton("Browse…")
+        br.clicked.connect(self._browse)
+        self.add_b = QPushButton(make_icon("add"), "Add to the queue")
+        self.add_b.clicked.connect(self._add_presets)
+        frow.addWidget(QLabel("Save in")); frow.addWidget(self.folder, 1); frow.addWidget(br); frow.addWidget(self.add_b)
+        g.addLayout(frow, (len(names) + 2) // 3, 0, 1, 3)
+        lay.addWidget(box)
+        row = QHBoxLayout()
+        self.rm_b = QPushButton(make_icon("delete"), "Remove")
+        self.rm_b.clicked.connect(
+            lambda: self.removeRequested.emit(sorted({i.row() for i in self.table.selectedIndexes()})))
+        self.clear_b = QPushButton("Clear finished")
+        self.clear_b.clicked.connect(self.clearDoneRequested.emit)
+        self.start_b = QPushButton(make_icon("export", "#ffffff"), "Start the queue")
+        self.start_b.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; border:none; font-weight:600;"
+                                   " padding:7px 18px; } QPushButton:disabled { background:#4a3a30; color:#bbb; }")
+        self.start_b.setMinimumWidth(170)
+        self.start_b.clicked.connect(self.startRequested.emit)
+        self.stop_b = QPushButton("Stop after this one")
+        self.stop_b.clicked.connect(self.stopRequested.emit)
+        row.addWidget(self.rm_b); row.addWidget(self.clear_b); row.addStretch(1)
+        row.addWidget(self.stop_b); row.addWidget(self.start_b)
+        lay.addLayout(row)
+        self.set_jobs([], False)
+
+    def _browse(self):
+        d = QFileDialog.getExistingDirectory(self, "Save the files in", self.folder.text())
+        if d:
+            self.folder.setText(d)
+
+    def _add_presets(self):
+        names = [n for n, cb in self.checks.items() if cb.isChecked()]
+        if names:
+            self.addPresetsRequested.emit(names, self.folder.text().strip())
+            for cb in self.checks.values():
+                cb.setChecked(False)
+
+    def set_jobs(self, jobs, running):
+        self.table.setRowCount(len(jobs))
+        colors = {"Done": "#7ccf7c", "Failed": "#ff6b6b", "Cancelled": "#d9a441", "Rendering…": ACCENT}
+        for r, j in enumerate(jobs):
+            st = j["status"]
+            for col, text in enumerate((os.path.basename(j["out"]), j["label"], st)):
+                it = QTableWidgetItem(text)
+                if col == 0:
+                    it.setToolTip(j["out"])
+                if col == 2 and st in colors:
+                    it.setForeground(QColor(colors[st]))
+                self.table.setItem(r, col, it)
+        self.empty.setVisible(not jobs)
+        waiting = any(j["status"] == "Waiting" for j in jobs)
+        self.start_b.setEnabled(waiting and not running)
+        self.start_b.setText("Rendering…" if running else "Start the queue")
+        self.stop_b.setVisible(running)
+        self.clear_b.setEnabled(any(j["status"] in ("Done", "Failed", "Cancelled") for j in jobs))
+
+
+# =========================================================================== photo slideshow
+class SlideshowDialog(QDialog):
+    """Photos (and music) in, a finished slideshow out: motion, transitions, timing, optional beat sync."""
+    MOTIONS = ["Ken Burns (zoom in and out, alternating)", "Slow zoom in", "No motion"]
+
+    def __init__(self, parent=None, photos=None, music=""):
+        super().__init__(parent)
+        self.setWindowTitle("Photo slideshow")
+        self.resize(620, 640)
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("<b>Photos</b>  (drag to change the order)"))
+        top.addStretch(1)
+        addp = QPushButton(make_icon("add"), "Add photos…"); addp.clicked.connect(self._add_photos)
+        rm = QPushButton(make_icon("delete"), "Remove"); rm.clicked.connect(self._remove)
+        sh = QPushButton("Shuffle"); sh.clicked.connect(self._shuffle)
+        nm = QPushButton("Sort by name"); nm.clicked.connect(self._sort)
+        for b in (addp, rm, sh, nm):
+            top.addWidget(b)
+        lay.addLayout(top)
+        self.list = QListWidget()
+        self.list.setViewMode(QListView.IconMode); self.list.setIconSize(QSize(96, 64))
+        self.list.setGridSize(QSize(112, 92)); self.list.setResizeMode(QListView.Adjust)
+        self.list.setMovement(QListView.Snap); self.list.setDragDropMode(QAbstractItemView.InternalMove)
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        lay.addWidget(self.list, 1)
+        f = QFormLayout()
+        mrow = QHBoxLayout()
+        self.music = QLineEdit(music); self.music.setPlaceholderText("No music (optional)")
+        mb = QPushButton("Browse…"); mb.clicked.connect(self._browse_music)
+        mrow.addWidget(self.music, 1); mrow.addWidget(mb)
+        f.addRow("Music", mrow)
+        self.timing = QComboBox()
+        self.timing.addItems(["Seconds per photo", "Fit the photos to the music", "Change photo on the beat"])
+        f.addRow("Timing", self.timing)
+        self.secs = QDoubleSpinBox(); self.secs.setRange(0.5, 30); self.secs.setValue(3.0); self.secs.setSuffix(" s")
+        self.beats = QComboBox(); self.beats.addItems(["Every beat", "Every 2 beats", "Every 4 beats (a bar)",
+                                                       "Every 8 beats"]); self.beats.setCurrentIndex(2)
+        trow = QHBoxLayout(); trow.addWidget(self.secs); trow.addWidget(self.beats); trow.addStretch(1)
+        f.addRow("", trow)
+        self.motion = QComboBox(); self.motion.addItems(self.MOTIONS)
+        f.addRow("Motion", self.motion)
+        self.trans = QComboBox()
+        self.trans.addItem("Mix (a different one each time)", "mix")
+        for label, kind in E.TRANSITIONS.items():
+            self.trans.addItem(label, kind)
+        self.trans.setCurrentIndex(self.trans.findData("fade"))
+        self.tlen = QDoubleSpinBox(); self.tlen.setRange(0.1, 3); self.tlen.setValue(0.8); self.tlen.setSuffix(" s")
+        rr = QHBoxLayout(); rr.addWidget(self.trans, 1); rr.addWidget(QLabel("length")); rr.addWidget(self.tlen)
+        f.addRow("Transition", rr)
+        self.title = QLineEdit(); self.title.setPlaceholderText("Optional title over the first photo")
+        f.addRow("Title", self.title)
+        self.replace = QCheckBox("Replace what's on the main track (otherwise add after it)")
+        f.addRow("", self.replace)
+        lay.addLayout(f)
+        self.note = QLabel(); self.note.setStyleSheet("color:#a8a49b;"); self.note.setWordWrap(True)
+        lay.addWidget(self.note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Make the slideshow")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.timing.currentIndexChanged.connect(self._update)
+        self.music.textChanged.connect(self._update)
+        self.secs.valueChanged.connect(self._update)
+        for p in photos or []:
+            self._add(p)
+        self._update()
+
+    def _add(self, path):
+        it = QListWidgetItem(os.path.basename(path))
+        it.setData(Qt.UserRole, path); it.setToolTip(path)
+        pm = QPixmap(path)
+        if not pm.isNull():
+            it.setIcon(QIcon(pm.scaled(96, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+        self.list.addItem(it)
+
+    def _add_photos(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add photos", "",
+                                                "Pictures (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.tif *.tiff)")
+        for p in paths:
+            self._add(p)
+        self._update()
+
+    def _remove(self):
+        for it in self.list.selectedItems():
+            self.list.takeItem(self.list.row(it))
+        self._update()
+
+    def _items(self):
+        return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
+
+    def _reorder(self, paths):
+        self.list.clear()
+        for p in paths:
+            self._add(p)
+
+    def _shuffle(self):
+        import random
+        ps = self._items(); random.shuffle(ps); self._reorder(ps)
+
+    def _sort(self):
+        self._reorder(sorted(self._items(), key=lambda p: os.path.basename(p).lower()))
+
+    def _browse_music(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Music", "", "Audio (*.mp3 *.wav *.m4a *.aac *.ogg *.flac)")
+        if p:
+            self.music.setText(p)
+
+    def _update(self, *_):
+        has_music = bool(self.music.text().strip())
+        mode = self.timing.currentIndex()
+        if not has_music and mode:
+            self.timing.setCurrentIndex(0); mode = 0
+        for i in (1, 2):
+            self.timing.model().item(i).setEnabled(has_music)
+        self.secs.setVisible(mode == 0)
+        self.beats.setVisible(mode == 2)
+        n = self.list.count()
+        if mode == 0:
+            self.note.setText(f"{n} photo(s) · about {fmt_time(n * self.secs.value(), False)}")
+        elif mode == 1:
+            self.note.setText(f"{n} photo(s), spread over the whole song")
+        else:
+            self.note.setText(f"{n} photo(s), changing on the beat of the music")
+        ok = self.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok) if self.findChild(QDialogButtonBox) else None
+        if ok is not None:
+            ok.setEnabled(n > 0)
+
+    def values(self) -> dict:
+        return {"photos": self._items(), "music": self.music.text().strip(),
+                "timing": ("secs", "fit", "beat")[self.timing.currentIndex()], "secs": self.secs.value(),
+                "every": (1, 2, 4, 8)[self.beats.currentIndex()], "motion": self.motion.currentIndex(),
+                "transition": self.trans.currentData(), "tlen": self.tlen.value(),
+                "title": self.title.text().strip(), "replace": self.replace.isChecked()}

@@ -85,6 +85,20 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   other clips, stretched to fit each clip's length
 - **Blend modes** for overlays (Position & size → *Blend*): Normal, Screen, Add, Lighten, Multiply, Darken, Overlay
   and Difference — the same in the preview and the export
+- **Beat sync** (Audio tab → *Beat sync…*, or Tools → Audio → Beat sync): ClipForge listens to the background music
+  (or a selected music clip) and **cuts to the beat** — every clip lasts 1, 2 or 4 beats — or **snaps the cuts you
+  already have to the nearest beat**. *Pulse on the beat* adds a quick zoom pump on every beat to the selected clips.
+  *Mark the beats* still puts a marker on each beat so clips snap to them
+- **Sound effects** (Audio tab, or Tools → Audio → *Sound effects…*, Ctrl+Alt+F): 20 built-in effects made by ClipForge
+  itself (nothing to download, free to use anywhere) — whooshes, swish, riser, downer, glitch, pop, click, typing,
+  camera shutter, coin, success, error, ding, chime, boom, hit, heartbeat, tick tock. Double-click to listen, drag one
+  onto the timeline or *Add at playhead*, and **Put this on every cut and transition** in one click
+- **Export queue** (File → Export → *Export queue…*, Ctrl+Alt+Q): *Add to queue* in the Export window, or tick several
+  platforms (YouTube, TikTok/Reels/Shorts, Instagram 4:5 and square, WhatsApp, GIF, MP3) to get one file for each.
+  *Start the queue* renders them one after another in the background while you keep editing
+- **Photo slideshow** (File → *Photo slideshow…*, Ctrl+Alt+P): pick photos (drag to reorder, shuffle, sort) and a song;
+  choose seconds per photo, **fit to the song**, or **change photo on the beat**; Ken Burns motion, one transition or a
+  mix, and an optional title. Everything lands on the timeline to keep editing
 - **Zoom & pan / Ken Burns** for main-track clips: one click for a slow zoom-in (or zoom-out) with a drift
 - **Adjustment layers** (Filters → *Add adjustment layer*, Ctrl+Alt+L): a clip on a video track whose look,
   LUT and colour settings change everything on the tracks below it for as long as it lasts. *Amount* (keyframable)
@@ -212,11 +226,14 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Ctrl+Shift+S | Save as |
 | Ctrl+Shift+W | Close project |
 | Ctrl+I | Import media |
+| Ctrl+Alt+P | Photo slideshow |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z / Ctrl+Y | Redo |
 | Ctrl+M / Ctrl+E | Export video |
+| Ctrl+Alt+Q | Export queue (several files at once) |
 | Ctrl+Alt+S | Save the current frame as an image |
 | Ctrl+R | Record voice-over |
+| Ctrl+Alt+F | Sound effects |
 | F1 | This list |
 
 **Timeline editing**
@@ -375,6 +392,21 @@ FFmpeg lookup order: `ffmpeg.exe` next to the app → `PATH` → the `imageio-ff
 Grab **ClipForge-win64.zip** from the [latest release](../../releases/latest), extract it,
 and run `ClipForge\ClipForge.exe`. Every push to `main` builds a new release automatically.
 
+## Code signing
+Unsigned programs make Windows SmartScreen show *"Windows protected your PC"* the first time they run. The build can
+sign `ClipForge.exe` and the installer automatically:
+
+1. Buy a code-signing certificate (an OV or EV certificate from e.g. Sectigo, DigiCert, Certum, SSL.com) and export
+   it as a `.pfx` file with a password. (Cloud-only certificates on a hardware token can't be exported this way.)
+2. In GitHub: *Settings → Secrets and variables → Actions → New repository secret*, add
+   - `WINDOWS_CERT_PFX`: the `.pfx` file as base64 (PowerShell:
+     `[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx")) | Set-Clipboard`)
+   - `WINDOWS_CERT_PASSWORD`: its password
+3. Push. Every build after that is signed and time-stamped (`.github/sign.ps1`); with no secrets the signing steps are
+   skipped and the build stays unsigned.
+
+SmartScreen trusts an EV certificate straight away; an OV certificate builds up reputation over the first downloads.
+
 ## Code layout
 | File | What's in it |
 |---|---|
@@ -383,10 +415,11 @@ and run `ClipForge\ClipForge.exe`. Every push to `main` builds a new release aut
 | `timeline.py` | The timeline widget |
 | `preview.py` | The preview (one media player per layer, live looks, cut-outs, transitions) |
 | `panels.py` | The clip settings panel |
-| `dialogs.py` | Colour scopes, captions, edit by text, silences, export, crop, text to speech, recording, welcome |
+| `dialogs.py` | Colour scopes, captions, edit by text, silences, export, crop, text to speech, recording, welcome, sound effects, export queue, photo slideshow |
 | `engine.py` | Project model and everything FFmpeg: probing, export filter graph, stills, colour LUTs, proxies, HDR, rendered-preview pieces |
 | `graph.py` | The animation curves window (graph editor, Bézier ease editor) and the Animate dialog |
 | `anim.py` | Animation presets, saved animations, copy / paste animation (no GUI code) |
+| `sfx.py` | The built-in sound effects, synthesised into WAV files on first use (no GUI code) |
 | `speech.py` | Auto captions (offline Whisper), filler words, silence detection, edit by text |
 | `updater.py` | Update check against GitHub releases and installer download |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |

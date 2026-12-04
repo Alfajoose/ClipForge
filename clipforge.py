@@ -766,6 +766,7 @@ class MainWindow(QMainWindow):
         self.timeline.headerToggled.connect(self._on_header_toggled)
         self.clipboard = []
         self._fx_clip = None
+        self.export_jobs, self._queue_running, self._queue_stop = [], False, False
         self._cut_job, self._cut_queue = None, []
         self._cut_timer = QTimer(self, interval=300, timeout=self._cut_poll)
         self.autosave_timer = QTimer(self, interval=60000, timeout=self.autosave)
@@ -835,11 +836,13 @@ class MainWindow(QMainWindow):
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         m.addSeparator()
         act(m, "&Import media…", self.import_dialog, "Ctrl+I")
+        act(m, "Photo &slideshow…", self.slideshow, "Ctrl+Alt+P")
         act(m, "Content &packs…", self.show_packs)
         rec = sub(m, "Recor&d")
         act(rec, "Voice-over…", self.record_voice, "Ctrl+R")
         ex = sub(m, "&Export")
         when(act(ex, "&Export video…", self.export, ["Ctrl+M", "Ctrl+E"]), has_clips)
+        act(ex, "Export &queue (several files at once)…", self.export_queue, "Ctrl+Alt+Q")
         when(act(ex, "Save current &frame as image…", self.save_frame, "Ctrl+Alt+S"), has_clips)
         when(act(ex, "Export captions as subtitles (.srt)…", self.export_srt),
              lambda: any(c.text.strip() for c in self.project.clips) or any(
@@ -901,6 +904,14 @@ class MainWindow(QMainWindow):
         when(act(au, "Detach audio", self.detach_audio, "Ctrl+Shift+D"), snd_sel)
         act(au, "Record voice-over…", self.record_voice)
         when(act(au, "Remove silences && filler words…", self.remove_silences, "Ctrl+Shift+X"), has_clips)
+        act(au, "Sound effects…", self.sound_effects, "Ctrl+Alt+F")
+        bs = sub(au, "Beat sync")
+        act(bs, "Mark the beats", self.mark_beats)
+        when(act(bs, "Cut to the beat (every beat)", lambda: self.beat_sync("fit", 1)), has_clips)
+        when(act(bs, "Cut every 2 beats", lambda: self.beat_sync("fit", 2)), has_clips)
+        when(act(bs, "Cut every 4 beats (one bar)", lambda: self.beat_sync("fit", 4)), has_clips)
+        when(act(bs, "Snap cuts to the nearest beat", lambda: self.beat_sync("snap")), has_clips)
+        when(act(bs, "Pulse on the beat (selected clips)", lambda: self.beat_sync("pulse")), has_clips)
         tx = sub(m, "Te&xt")
         act(tx, "Add &text", self.add_text, "Ctrl+T")
         when(act(tx, "Auto captions…", self.auto_captions, "Ctrl+Shift+C"), has_clips)
@@ -1634,6 +1645,8 @@ class MainWindow(QMainWindow):
         al.addWidget(big_button("Record a voice-over", "mic", self.record_voice))
         al.addWidget(big_button("Text to speech…", "speech", self.text_to_speech))
         al.addWidget(big_button("Mark the beats", "beat", self.mark_beats))
+        al.addWidget(big_button("Beat sync…", "beat", self.beat_sync_menu))
+        al.addWidget(big_button("Sound effects…", "music", self.sound_effects))
         al.addWidget(big_button("Clear all markers", "delete", self.clear_markers))
         al.addWidget(big_button("Add an audio track", "add", lambda: self.add_track("audio")))
         al.addWidget(big_button("Remove the music", "delete", self.remove_music))
@@ -3742,41 +3755,97 @@ class MainWindow(QMainWindow):
             self._refresh_all()
         self.statusBar().showMessage("Voice added on an audio track — drag it to move it", 4000)
 
-    def mark_beats(self):
-        """Put a marker on every beat of the music, so cuts snap to the rhythm."""
-        c = self.timeline.clip_of(self.timeline.sel) if self.timeline.sel else None
+    def _find_beats(self, prefer_selected=True):
+        """Beats of the music as timeline times: (bpm, [times], what) or None (with a message shown)."""
+        c = self.timeline.clip_of(self.timeline.sel) if (prefer_selected and self.timeline.sel) else None
         if c is not None and c.kind in ("audio", "video") and c.has_audio and self.timeline.sel[0] >= 0:
             path, a, b = c.path, c.in_point, c.out_point
-            to_tl = lambda bt: c.start + (c.duration * (bt / max(0.01, b - a)) if c.ramp != "None"
-                                          else bt / max(0.01, c.speed))
+            cs, cd, ramp, sp = c.start, c.duration, c.ramp, c.speed
+            to_tl = lambda bt: cs + (cd * (bt / max(0.01, b - a)) if ramp != "None" else bt / max(0.01, sp))
             what = c.name
         elif self.project.music_path:
-            path, a = self.project.music_path, 0.0
-            b = max(1.0, self.project.duration or 60.0)
+            p = self.project
+            moff = getattr(p, "music_offset", 0.0) or 0.0
+            path, a = p.music_path, moff
+            b = moff + max(30.0, (p.duration or 0.0) + 10.0)      # room for clips that get longer
             to_tl = lambda bt: bt
             what = "the background music"
         else:
             self.statusBar().showMessage("Add background music, or select a music clip on an audio track, first", 4000)
-            return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        self.statusBar().showMessage(f"Listening for the beat in {what}…"); QApplication.processEvents()
-        try:
-            bpm, beats = E.detect_beats(path, a, b - a)
-        except Exception as ex:
-            log(f"beat detection failed: {ex}"); bpm, beats = 0.0, []
-        finally:
-            QApplication.restoreOverrideCursor()
+            return None
+        key = (path, round(a, 3), round(b, 3))
+        cache = getattr(self, "_beat_cache", {})
+        if key not in cache:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            self.statusBar().showMessage(f"Listening for the beat in {what}…"); QApplication.processEvents()
+            try:
+                cache[key] = E.detect_beats(path, a, b - a)
+            except Exception as ex:
+                log(f"beat detection failed: {ex}"); cache[key] = (0.0, [])
+            finally:
+                QApplication.restoreOverrideCursor()
+            self._beat_cache = cache
+        bpm, beats = cache[key]
         if not beats:
             self.statusBar().showMessage("Could not find a steady beat in this music", 4000)
-            return
-        self.snapshot()
+            return None
         end = max(self.project.duration, 1.0)
-        new = sorted({round(to_tl(bt), 3) for bt in beats if 0 <= to_tl(bt) <= end + 30})
+        tl = sorted({round(to_tl(bt), 3) for bt in beats if 0 <= to_tl(bt) <= end + 30})
+        return bpm, tl, what
+
+    def mark_beats(self):
+        """Put a marker on every beat of the music, so cuts snap to the rhythm."""
+        r = self._find_beats()
+        if r is None:
+            return
+        bpm, new, _what = r
+        self.snapshot()
         keep = [m for m in self.project.markers if all(abs(m - n) > 0.05 for n in new)]
         self.project.markers = sorted(keep + new)
         self.timeline.update()
         self.statusBar().showMessage(f"{len(new)} beat markers added ({bpm:.0f} BPM) — cuts and clips now snap to "
                                      "the beat. Right-click a marker on the ruler to delete it.", 6000)
+
+    def beat_sync_menu(self):
+        from PySide6.QtGui import QCursor
+        m = QMenu(self)
+        m.addAction("Cut to the beat (every beat)", lambda: self.beat_sync("fit", 1))
+        m.addAction("Cut every 2 beats", lambda: self.beat_sync("fit", 2))
+        m.addAction("Cut every 4 beats (one bar)", lambda: self.beat_sync("fit", 4))
+        m.addAction("Snap cuts to the nearest beat", lambda: self.beat_sync("snap"))
+        m.addSeparator()
+        m.addAction("Pulse on the beat (selected clips)", lambda: self.beat_sync("pulse"))
+        m.exec(QCursor.pos())
+
+    def beat_sync(self, mode, every=1):
+        """Fit the main-track cuts to the music's beat, or pulse the selected clips on it."""
+        if mode == "pulse":
+            ts = self._anim_targets()
+            if not ts:
+                self.statusBar().showMessage("Select the clips that should pulse on the beat", 3000)
+                return
+        elif not self.project.clips:
+            self.statusBar().showMessage("Put some clips on the main track first", 3000)
+            return
+        r = self._find_beats(prefer_selected=(mode != "pulse"))
+        if r is None:
+            return
+        bpm, beats, what = r
+        self.snapshot()
+        if mode == "pulse":
+            n = 0
+            for ref, c, on_main in ts:
+                st = self.project.starts()[ref[1]] if on_main else c.start
+                n += A.beat_pulse(c, [b - st for b in beats], A.where_of(c, on_main))
+            self.after_curve_edit(final=True)
+            self.statusBar().showMessage(f"{n} beat pulses added ({bpm:.0f} BPM)", 3500)
+            return
+        n = A.beat_fit(self.project, beats, every, mode)
+        self._refresh_all()
+        how = ("on the nearest beat" if mode == "snap" else
+               "on every beat" if every == 1 else f"every {every} beats")
+        self.statusBar().showMessage(f"{n} cut(s) moved {how} of {what} ({bpm:.0f} BPM). Ctrl+Z undoes it."
+                                     if n else "The cuts are already on the beat (or the clips are too short)", 5000)
 
     def clear_markers(self):
         if self.project.markers:
@@ -3940,25 +4009,64 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Mask follows the object to the end of the clip ({len(pts)} keyframes). "
                                      "Fix a spot by moving the mask there.", 5000)
 
-    def place_recording(self, path, t):
-        """Put a recorded voice-over on a free audio track at time t."""
+    def _place_audio(self, path, t, snapshot=True):
+        """Put a sound on the first audio track with room at time t (a new track if none). Returns the track."""
         info = self.import_files([path])
         if not info:
-            return
+            return None
         dur = info[0].duration
         ti = None
         for i, tr in enumerate(self.project.tracks):
-            if tr.kind == "audio" and all(c.start + c.duration <= t + 1e-3 or c.start >= t + dur - 1e-3
-                                          for c in tr.clips):
+            if tr.kind == "audio" and not tr.locked and all(c.start + c.duration <= t + 1e-3 or c.start >= t + dur - 1e-3
+                                                            for c in tr.clips):
                 ti = i
                 break
-        if ti is None:
+        if snapshot:
             self.snapshot()
+        if ti is None:
             ti = self.add_track("audio", snapshot=False)
-            self.add_to_track([path], ti, t, snapshot=False)
-        else:
-            self.add_to_track([path], ti, t)
-        self.statusBar().showMessage(f"Voice-over added on {self.project.tracks[ti].name}", 4000)
+        self.add_to_track([path], ti, t, snapshot=False)
+        return ti
+
+    def place_recording(self, path, t):
+        """Put a recorded voice-over on a free audio track at time t."""
+        ti = self._place_audio(path, t)
+        if ti is not None:
+            self.statusBar().showMessage(f"Voice-over added on {self.project.tracks[ti].name}", 4000)
+
+    # ---- sound effects
+    def sound_effects(self):
+        if getattr(self, "sfx_win", None) is None:
+            self.sfx_win = SoundFxDialog(self)
+            self.sfx_win.addRequested.connect(self.add_sfx)
+            self.sfx_win.transitionsRequested.connect(self.sfx_on_cuts)
+        self.sfx_win.show(); self.sfx_win.raise_()
+        return self.sfx_win
+
+    def add_sfx(self, name, t=None):
+        import sfx
+        t = self.t if t is None else t
+        ti = self._place_audio(sfx.path_of(name), t)
+        if ti is not None:
+            self._refresh_all()
+            self.statusBar().showMessage(f"“{name}” added on {self.project.tracks[ti].name} — drag it to move it", 3500)
+
+    def sfx_on_cuts(self, name="Whoosh"):
+        """The effect on every cut / transition of the main track, centred on it."""
+        import sfx
+        p = self.project
+        if len(p.clips) < 2:
+            self.statusBar().showMessage("There are no cuts yet — put two or more clips on the main track", 3000)
+            return
+        path = sfx.path_of(name)
+        d = E.probe(path).duration
+        st = p.starts()
+        cuts = [st[i + 1] + p.transition_length(i) / 2 for i in range(len(p.clips) - 1)]
+        self.snapshot()
+        for cut in cuts:
+            self._place_audio(path, max(0.0, cut - d / 2), snapshot=False)
+        self._refresh_all()
+        self.statusBar().showMessage(f"“{name}” added on {len(cuts)} cut(s). Ctrl+Z removes them.", 4000)
 
     def set_magnet(self, on):
         self.timeline.magnet = on
@@ -4327,6 +4435,88 @@ class MainWindow(QMainWindow):
             self.set_track_transition(ti, i, "none")
         self.timeline.sel_join = None
         self.timeline.update()
+
+    def slideshow(self):
+        """Photo slideshow maker: photos and music in, a finished slideshow on the timeline."""
+        self.pause()
+        sel = [self.timeline.clip_of(r) for r in self.timeline.selection()]
+        photos = [c.path for c in sel if c is not None and c.kind == "image"]
+        dlg = SlideshowDialog(self, photos, self.project.music_path or "")
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        return self.make_slideshow(dlg.values())
+
+    MIX_TRANSITIONS = ("fade", "slideleft", "dissolve", "wipeleft", "circleopen", "zoomin", "slideup", "radial")
+
+    def make_slideshow(self, o):
+        import random
+        infos = [i for i in self.import_files(o["photos"]) if i.kind == "image"]
+        if not infos:
+            self.statusBar().showMessage("Add some photos first", 3000)
+            return None
+        p = self.project
+        self.snapshot()
+        if o["replace"]:
+            p.clips = []
+        first = len(p.clips)
+        new = []
+        for info in infos:
+            c = E.Clip.from_media(info)
+            c.out_point = c.in_point + max(0.5, o["secs"])
+            new.append(c)
+        p.clips.extend(new)
+        # transitions (not after the last photo)
+        for k, c in enumerate(new):
+            last = k == len(new) - 1
+            if last or o["transition"] in ("none", None):
+                c.transition = "none"
+            else:
+                c.transition = (self.MIX_TRANSITIONS[k % len(self.MIX_TRANSITIONS)] if o["transition"] == "mix"
+                                else o["transition"])
+                c.transition_duration = o["tlen"]
+        music = o["music"]
+        bpm = 0.0
+        if music and os.path.exists(music):
+            p.music_path = music
+            p.music_offset = 0.0
+            p.music_fade_out = max(p.music_fade_out, 2.0)
+            mdur = E.probe(music).duration
+            st0 = p.starts()[first] if first < len(p.clips) else 0.0
+            if o["timing"] == "fit" and mdur > st0 + 1:
+                # same length for every photo so the slideshow ends with the song
+                n = len(new)
+                overl = sum(p.transition_length(first + k) for k in range(n - 1))
+                per = max(0.8, (mdur - st0 + overl) / n)
+                for c in new:
+                    c.out_point = c.in_point + per
+            elif o["timing"] == "beat":
+                bpm, beats = E.detect_beats(music, 0.0, mdur)
+                if beats:
+                    for c in new:            # long enough to reach the beat they'll be cut on
+                        c.out_point = c.in_point + 60.0
+                    A.beat_fit(p, [b for b in beats if b >= st0 - 0.05], o["every"], "fit")
+                    # photos past the end of the song keep the last beat interval
+                    step = (60.0 / bpm * o["every"]) if bpm else 2.0
+                    for c in new:
+                        if c.duration > 30:
+                            c.out_point = c.in_point + step
+        rng = random.Random(len(new))
+        for k, c in enumerate(new):
+            if o["motion"] == 0:
+                A.ken_burns(c, zoom_out=bool(k % 2), rng=rng)
+            elif o["motion"] == 1:
+                A.ken_burns(c, zoom_out=False, rng=rng)
+        if o["title"]:
+            t = E.Clip.text_clip(o["title"], min(3.0, new[0].duration))
+            t.start = p.starts()[first]
+            t.text_size, t.outline = 72, 3
+            self._place_overlay(t, "Titles")
+        self._refresh_all()
+        self.timeline.zoom_to_fit()
+        how = f" on the beat ({bpm:.0f} BPM)" if bpm else ""
+        self.statusBar().showMessage(f"Slideshow made: {len(new)} photos{how}, "
+                                     f"{fmt_time(p.duration, False)} long. Ctrl+Z undoes it.", 5000)
+        return new
 
     def crossfade_all(self):
         if len(self.project.clips) < 2:
@@ -5560,9 +5750,9 @@ class MainWindow(QMainWindow):
         dlg = ExportDialog(self.project, self, self.gpu_encoders)
         if dlg.exec() != QDialog.Accepted:
             return
-        if getattr(self, "_bg_export", None) is not None:
+        if getattr(self, "_bg_export", None) is not None and not dlg.queued:
             QMessageBox.information(self, APP_NAME, "An export is already running — wait for it to finish, "
-                                    "or cancel it in the status bar.")
+                                    "or cancel it in the status bar (or use Add to queue).")
             return
         fmt, w, h, fps, quality = dlg.values()
         encoder = dlg.encoder()
@@ -5582,7 +5772,106 @@ class MainWindow(QMainWindow):
         proj.width, proj.height, proj.fps = w, h, fps
         if dlg.fill_blur():
             proj.bg_fill = "blur"
+        if dlg.queued:
+            label = f"{fmt}" + ("" if fmt == "MP3 (audio)" else f" · {w}×{h} · {fps} fps · {quality}")
+            self._queue_job(proj, out, fmt, quality, encoder, opts["hevc"], opts["target_mb"], label)
+            self.export_queue()
+            return
         self.run_export(proj, out, fmt, quality, encoder, **opts)
+
+    # ---- export queue
+    def export_queue(self):
+        if getattr(self, "queue_win", None) is None:
+            folder = self.settings.value("export_dir", os.path.expanduser("~/Videos"))
+            self.queue_win = ExportQueueDialog(self, folder)
+            self.queue_win.startRequested.connect(self.start_queue)
+            self.queue_win.stopRequested.connect(lambda: setattr(self, "_queue_stop", True))
+            self.queue_win.removeRequested.connect(self._queue_remove)
+            self.queue_win.clearDoneRequested.connect(self._queue_clear_done)
+            self.queue_win.addPresetsRequested.connect(self.queue_presets)
+        self._queue_show()
+        self.queue_win.show(); self.queue_win.raise_()
+        return self.queue_win
+
+    def _queue_show(self):
+        if getattr(self, "queue_win", None) is not None:
+            self.queue_win.set_jobs(self.export_jobs, self._queue_running)
+
+    def _queue_job(self, proj, out, fmt, quality, encoder, hevc, target_mb, label):
+        self.export_jobs.append({"proj": proj, "out": out, "fmt": fmt, "quality": quality, "encoder": encoder,
+                                 "hevc": hevc, "target_mb": target_mb, "label": label, "status": "Waiting"})
+        self._queue_show()
+        self.statusBar().showMessage(f"Added to the export queue ({len(self.export_jobs)} in the queue)", 3000)
+
+    def queue_presets(self, names, folder):
+        """One queued export per platform preset, all of the project as it is now."""
+        if self.project.duration <= 0:
+            self.statusBar().showMessage("Add some clips to the timeline first", 3000)
+            return
+        folder = folder or self.settings.value("export_dir", os.path.expanduser("~/Videos"))
+        os.makedirs(folder, exist_ok=True)
+        base = os.path.splitext(os.path.basename(self.project_path or "my_video"))[0]
+        for name in names:
+            pr = EXPORT_PRESETS.get(name)
+            if not pr:
+                continue
+            fmt, res, fps, q = pr
+            proj = copy.deepcopy(self.project)
+            if res:
+                proj.width, proj.height = RESOLUTIONS[res]
+                if abs(proj.width / proj.height - self.project.width / max(1, self.project.height)) > 0.05:
+                    proj.bg_fill = "blur" if self.project.bg_fill != "black" else proj.bg_fill
+            if fps:
+                proj.fps = fps
+            if name.startswith(("YouTube", "TikTok", "Instagram", "WhatsApp")):
+                proj.loudness = -14.0
+            ext = E.FORMATS[fmt]["ext"]
+            safe = "".join(ch if ch.isalnum() or ch in " -_" else " " for ch in name).split()
+            out = os.path.join(folder, f"{base} - {' '.join(safe)}{ext}")
+            label = f"{name} · " + (f"{proj.width}×{proj.height}" if fmt != "MP3 (audio)" else "audio")
+            self._queue_job(proj, out, fmt, q, "", False, 16.0 if name.startswith("WhatsApp") else 0.0, label)
+
+    def _queue_remove(self, rows):
+        for r in sorted(rows, reverse=True):
+            if 0 <= r < len(self.export_jobs) and self.export_jobs[r]["status"] != "Rendering…":
+                del self.export_jobs[r]
+        self._queue_show()
+
+    def _queue_clear_done(self):
+        self.export_jobs = [j for j in self.export_jobs if j["status"] in ("Waiting", "Rendering…")]
+        self._queue_show()
+
+    def start_queue(self, on_all_done=None):
+        if self._queue_running:
+            return
+        if getattr(self, "_bg_export", None) is not None:
+            self.statusBar().showMessage("Another export is running — start the queue when it has finished", 4000)
+            return
+        self._queue_stop = False
+        self._queue_all_done = on_all_done
+        self._queue_next()
+
+    def _queue_next(self):
+        job = None if self._queue_stop else next((j for j in self.export_jobs if j["status"] == "Waiting"), None)
+        if job is None:
+            self._queue_running = False
+            self._queue_show()
+            done = sum(j["status"] == "Done" for j in self.export_jobs)
+            self.statusBar().showMessage(f"Export queue finished: {done} file(s) saved", 5000)
+            cb, self._queue_all_done = getattr(self, "_queue_all_done", None), None
+            if cb is not None:
+                cb()
+            return
+        self._queue_running = True
+        job["status"] = "Rendering…"
+        self._queue_show()
+        os.makedirs(os.path.dirname(job["out"]) or ".", exist_ok=True)
+
+        def done(ok, enc):
+            job["status"] = "Done" if ok else ("Cancelled" if enc == "cancelled" else "Failed")
+            QTimer.singleShot(0, self._queue_next)
+        self.run_export(job["proj"], job["out"], job["fmt"], job["quality"], job["encoder"], on_finished=done,
+                        hevc=job["hevc"], target_mb=job["target_mb"], background=True)
 
     def run_export(self, proj, out, fmt, quality, encoder="", on_finished=None, hevc=False, target_mb=0.0,
                    background=False):
@@ -5631,6 +5920,8 @@ class MainWindow(QMainWindow):
                 try: os.remove(out)
                 except OSError: pass
                 self.statusBar().showMessage("Export cancelled", 3000)
+                if on_finished is not None:
+                    on_finished(False, "cancelled")
                 return
             if code == 0 and on_finished is not None:      # scripted export (self-test)
                 self.last_export = out
@@ -5964,9 +6255,9 @@ class MainWindow(QMainWindow):
 SHORTCUTS = [
     ("General", [
         ("Ctrl+N", "New project"), ("Ctrl+O", "Open project"), ("Ctrl+S", "Save project"),
-        ("Ctrl+Shift+S", "Save as"), ("Ctrl+Shift+W", "Close project"), ("Ctrl+I", "Import media"),
-        ("Ctrl+Z", "Undo"), ("Ctrl+Shift+Z / Ctrl+Y", "Redo"), ("Ctrl+M / Ctrl+E", "Export video"),
-        ("Ctrl+Alt+S", "Save the current frame as an image"), ("Ctrl+R", "Record voice-over"), ("F1", "This list")]),
+        ("Ctrl+Shift+S", "Save as"), ("Ctrl+Shift+W", "Close project"), ("Ctrl+I", "Import media"), ("Ctrl+Alt+P", "Photo slideshow"),
+        ("Ctrl+Z", "Undo"), ("Ctrl+Shift+Z / Ctrl+Y", "Redo"), ("Ctrl+M / Ctrl+E", "Export video"), ("Ctrl+Alt+Q", "Export queue"),
+        ("Ctrl+Alt+S", "Save the current frame as an image"), ("Ctrl+R", "Record voice-over"), ("Ctrl+Alt+F", "Sound effects"), ("F1", "This list")]),
     ("Timeline editing", [
         ("Space", "Play / pause"), ("Ctrl+K / S", "Split clip at playhead"), ("Delete", "Delete selected clip"),
         ("Shift+Delete", "Ripple delete (closes the gap)"), ("Alt+drag", "Duplicate a clip as you drag it"),

@@ -1259,6 +1259,15 @@ def audio_peaks(path: str):
     return None if lv is None else lv[:, 0].copy()
 
 
+def has_sound(project) -> bool:
+    """Is there anything to hear? (loudness matching pure silence gives NaN and breaks the AAC encoder)"""
+    if project.music_path and not getattr(project, "music_muted", False):
+        return True
+    if not getattr(project, "main_muted", False) and any(c.has_audio and c.volume > 0 for c in project.clips):
+        return True
+    return any(c.has_audio for t in project.tracks if not getattr(t, "muted", False) for c in t.clips)
+
+
 def detect_beats(path: str, start: float = 0.0, duration: float = 0.0):
     """Beats in a music file: (bpm, [times in seconds from `start`]). Uses an onset envelope and the
     strongest steady tempo between 70 and 180 BPM."""
@@ -1296,19 +1305,27 @@ def detect_beats(path: str, start: float = 0.0, duration: float = 0.0):
     bpm_l = 60 * fps / np.maximum(lags[lo:hi + 1], 1)
     weight = np.exp(-0.5 * (np.log2(bpm_l / 120) / 0.9) ** 2)
     lag = lo + int(np.argmax(ac[lo:hi + 1] * weight))
-    period = lag / fps
-    # phase: the offset whose beat grid lands on the most energy, then nudge each beat to its onset
-    best, best_s = 0, -1.0
-    for off in range(lag):
-        s_ = flux[off::lag].sum()
-        if s_ > best_s:
-            best, best_s = off, s_
-    beats, i, tol = [], best, max(1, lag // 6)
-    while i < len(flux):
+    # refine to a fractional period and find the phase: the beat grid that lands on the most energy
+    best_p, best, best_s = float(lag), 0, -1.0
+    for pf in np.arange(lag - 1.5, lag + 1.5001, 0.05):
+        kk = np.arange(0, (len(flux) - 1) / pf)
+        for off in range(int(pf)):
+            pos = np.round(off + pf * kk).astype(int)
+            pos = pos[pos < len(flux)]
+            s_ = flux[pos].sum()
+            if s_ > best_s:
+                best_p, best, best_s = pf, off, s_
+    period = best_p / fps
+    # then nudge each beat to its onset (a beat with no onset near it stays on the grid)
+    beats, fi, tol = [], float(best), max(1, lag // 6)
+    while fi < len(flux):
+        i = int(round(fi))
         a, b = max(0, i - tol), min(len(flux), i + tol + 1)
         j = a + int(np.argmax(flux[a:b]))
+        if flux[j] < 0.05:
+            j = i
         beats.append(round(j / fps + win / 2 / sr, 3))
-        i = j + lag
+        fi = j + best_p
     if len(beats) >= 4:      # the tempo from a straight line through the beats (finer than one frame)
         period = float(np.polyfit(np.arange(len(beats)), np.array(beats), 1)[0])
     return round(60.0 / period, 1), beats
@@ -2486,7 +2503,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     if len(mix) > 1:
         filters.append("".join(mix) + f"amix=inputs={len(mix)}:duration=first:normalize=0[amix]")
         final_a = "[amix]"
-    if project.loudness < -1 and spec["a"] is not None and not preview:
+    if project.loudness < -1 and spec["a"] is not None and not preview and has_sound(project):
         filters.append(f"{final_a}loudnorm=I={project.loudness:.1f}:TP=-1.5:LRA=11,"
                        f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[anorm]")
         final_a = "[anorm]"
@@ -2755,7 +2772,7 @@ def export_steps(project: Project, output: str, fmt: str = "MP4 (H.264)", qualit
         args += ["-tag:v", "hvc1"]
     if spec["a"] is not None:
         args += ["-map", "0:a:0"]
-        if project.loudness < -1:
+        if project.loudness < -1 and has_sound(project):
             args += ["-af", f"loudnorm=I={project.loudness:.1f}:TP=-1.5:LRA=11,"
                             f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"]
         a = list(spec["a"])
