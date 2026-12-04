@@ -713,7 +713,7 @@ class Timeline(QWidget):
         p.setClipPath(path)
         th = int(r.height() - 20)
         strip = B.STRIPS.get(c.path, c.src_duration) if c.kind == "video" else None
-        pm = None if strip or c.kind in ("audio", "text") else B.THUMBS.get(c.path)
+        pm = None if strip or c.kind in ("audio", "text", "adjust") else B.THUMBS.get(c.path)
         if not self.show_thumbs:
             strip = pm = None
         if (strip or pm) and r.width() > 20 and th > 8:
@@ -740,6 +740,12 @@ class Timeline(QWidget):
             p.setOpacity(1 if not ghost else 0.6)
         if self.show_waves and (c.kind == "audio" or (c.kind == "video" and c.has_audio and not c.muted)):
             self._paint_wave(p, c, r, W)
+        if c.kind == "adjust":
+            f = QFont(B.UI_FONT, 10); f.setItalic(True)
+            p.setFont(f); p.setPen(QColor(214, 226, 240))
+            body = QRectF(max(r.left(), self.HEADER) + 8, r.top() + 18, r.width() - 12, r.height() - 18)
+            p.drawText(body, Qt.AlignVCenter | Qt.AlignLeft, QFontMetrics(f).elidedText(
+                "changes everything below", Qt.ElideRight, int(max(0, body.width()))))
         if c.kind == "text":
             f = QFont(c.font, 11); f.setBold(c.bold)
             p.setFont(f); p.setPen(QColor(238, 235, 228))
@@ -1378,7 +1384,7 @@ class Timeline(QWidget):
                 return {"kind": "new", "time": t, "y": below + 4, "row": None}
             return None
         if row["kind"] == "main":
-            if is_audio or c.kind == "text":
+            if is_audio or c.kind in ("text", "adjust"):
                 return None
             if not self.magnet:      # free placement: leaves gaps on the main track
                 t = self.snap_start(t0, c.duration, exclude=ref)

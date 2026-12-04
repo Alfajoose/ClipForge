@@ -692,6 +692,7 @@ def run_selftest(app, win, app_module) -> None:
             shortcuts_test()
             packs_test()
             angle_test()
+            adjust_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -882,6 +883,12 @@ def run_selftest(app, win, app_module) -> None:
             n_before_ = (len(E.FILTERS), len(E.TRANSITIONS), len(B.STICKERS))
             PK.load_all(None)
             check("Muted" in E.FILTERS, "an installed pack loads")
+            win.reload_packs()
+            fl_ = [win.filter_list.item(i).data(Qt.UserRole) for i in range(win.filter_list.count())]
+            pl_ = [win.props.looks.item(i).data(Qt.UserRole) for i in range(win.props.looks.count())]
+            check("Muted" in fl_ and "Muted" in pl_ and win.transitions.count() == len(E.TRANSITIONS) - 1
+                  and win.props.trans.count() == len(E.TRANSITIONS),
+                  "a new pack shows up in the open window without a restart")
             PK.load_all(None)
             check((len(E.FILTERS), len(E.TRANSITIONS), len(B.STICKERS)) == (n_before_[0] + 1,) + n_before_[1:],
                   "loading packs again adds nothing twice")
@@ -890,7 +897,7 @@ def run_selftest(app, win, app_module) -> None:
             dlg_.deleteLater()
         finally:
             PK.user_dir = real_dir_
-            PK.load_all(None)
+            win.reload_packs()
 
     def angle_test():
         """Free, keyframable rotation: exports turn the picture the way the preview does."""
@@ -959,6 +966,54 @@ def run_selftest(app, win, app_module) -> None:
         check(d_.container.rotation() == 0, "the angle is cleared for the next clip")
         check(win.props.pip_a in win.props.kf_btns and win.props.zoom_a in win.props.kf_btns,
               "Angle can be keyframed in the clip settings")
+
+    def adjust_test():
+        """Adjustment layers: grade everything below them for their length, in the export and the preview."""
+        import numpy as np
+        red_ = os.path.join(work, "adj_red.png")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180", "-frames:v", "1", red_])
+        P_ = E.Project(width=320, height=180, fps=30)
+        P_.clips = [E.Clip(path=red_, kind="image", src_duration=3600, has_audio=False, out_point=2.0)]
+        a_ = E.Clip.adjust_clip(1.0); a_.start = 0.5; a_.grayscale = True
+        P_.tracks = [E.Track(kind="video", clips=[a_])]
+        o_ = os.path.join(work, "adjust.mp4")
+        ar_, aw_ = E.build_export_command(P_, o_, "MP4 (H.264)", "Fast")
+        rr_ = E.run_quiet(ar_, cwd=aw_, timeout=120)
+
+        def px_(t_):
+            b_ = E.run_quiet([ff, "-v", "error", "-ss", f"{t_}", "-i", o_, "-frames:v", "1", "-f", "rawvideo",
+                              "-pix_fmt", "rgb24", "-"], timeout=60).stdout or b""
+            return np.frombuffer(b_, np.uint8).reshape(180, 320, 3)[90, 160].astype(int) if len(b_) == 172800 else None
+        before_, during_, after_ = px_(0.2), px_(1.0), px_(1.8)
+        check(rr_.returncode == 0 and before_ is not None and before_[0] > 200 and before_[1] < 50
+              and abs(during_[0] - during_[1]) < 12 and after_[0] > 200 and after_[1] < 50,
+              f"an adjustment layer greys the picture below only while it lasts ({before_}, {during_}, {after_})")
+        # the preview grade (the clip's colour table with the layer above it) matches the export
+        a_.opacity = 0.5
+        rr_ = E.run_quiet(E.build_export_command(P_, o_, "MP4 (H.264)", "Fast")[0], cwd=aw_, timeout=120)
+        lut_ = E.grade_lut(P_.clips[0], ((a_, 0.5),))
+        pv_ = lut_[63] if lut_ is not None else None          # pure red through the table
+        ex_ = px_(1.0)
+        check(pv_ is not None and ex_ is not None and max(abs(int(pv_[i]) - ex_[i]) for i in range(3)) < 14,
+              f"at half amount the preview matches the export ({pv_[:3] if pv_ is not None else None} vs {ex_})")
+        # in the app: added on top, opens its Look settings, kept in the project file
+        saved_ = (win.project.to_dict(), list(win.undo_stack), list(win.redo_stack), win.dirty)
+        win._restore(P_.to_dict()); win.project.tracks = []
+        win.t = 0.3
+        win.add_adjustment()
+        ref_ = win.timeline.sel
+        ac_ = win.timeline.clip_of(ref_)
+        check(ac_ is not None and ac_.kind == "adjust" and ref_[0] == len([t for t in win.project.tracks if t.kind == "video"]) - 1
+              and win.props.where == "adjust" and win.props.TABS[win.props.tabs.currentIndex()] == "Look"
+              and not win.props.tab_visible("Audio") and not win.props.tab_visible("Text"),
+              "Add adjustment layer puts it on top and opens its Look settings")
+        check(not win._adjust_above(-1, 0.4) and not win._adjust_above(0, 0.5), "a layer that changes nothing is skipped")
+        win.props.gray.setChecked(True)
+        check(ac_.grayscale and win._adjust_above(-1, 0.5) == ((ac_, 1.0),) and not win._adjust_above(ref_[0], 0.5),
+              "only the tracks below it are changed")
+        rt_ = E.Project.from_dict(json.loads(json.dumps(win.project.to_dict())))
+        check([c_.kind for t_ in rt_.tracks for c_ in t_.clips] == ["adjust"], "adjustment layers are saved in the project")
+        win._restore(saved_[0]); win.undo_stack[:], win.redo_stack[:] = saved_[1], saved_[2]; win.dirty = saved_[3]
 
     def batch4_test():
         """Auto captions, silence / filler removal, audio clean-up, loudness, volume line."""

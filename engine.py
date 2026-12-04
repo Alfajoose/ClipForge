@@ -366,6 +366,31 @@ def _color_chain(c, tag: str, workdir: str | None, lut_name: str | None = None, 
     return v
 
 
+def adjust_does_something(a) -> bool:
+    """Does an adjustment layer change the colour at all?"""
+    return (a.filter not in ("", "None") or bool(a.lut_path) or a.grayscale or abs(a.brightness) > 1e-3
+            or abs(a.contrast - 1) > 1e-3 or abs(a.saturation - 1) > 1e-3)
+
+
+def adjust_chain(a, tag: str, workdir: str | None, fmt: str = "yuv420p", amount: float = 1.0) -> list:
+    """An adjustment layer's colour work, mixed with the picture below by `amount` (0..1)."""
+    col = _color_chain(a, tag, workdir, fmt=fmt)
+    if not col:
+        return []
+    if amount >= 0.999:
+        return col + [f"format={fmt}"]
+    return [f"split[ajo{tag}][ajg{tag}];[ajg{tag}]{','.join(col)},format={fmt}[ajgo{tag}];"
+            f"[ajo{tag}]format={fmt}[ajoo{tag}];"
+            f"[ajgo{tag}][ajoo{tag}]blend=all_mode=normal:all_opacity={max(0.0, amount):.3f},format={fmt}"]
+
+
+def _post_chain(post, wd, fmt) -> list:
+    v = []
+    for i, (a, amt) in enumerate(post or ()):
+        v += adjust_chain(a, f"p{i}", wd, fmt=fmt, amount=amt)
+    return v
+
+
 def _key_chain(c) -> list:
     if not c.chroma_key:
         return []
@@ -382,16 +407,17 @@ def _key_chain(c) -> list:
 LUT_LEVEL = 8            # hald level 8 = 64 steps per channel (512×512 image)
 
 
-def grade_key(c) -> tuple:
-    """Everything that changes a clip's colour (used to cache its preview LUT)."""
+def grade_key(c, post=()) -> tuple:
+    """Everything that changes a clip's colour (used to cache its preview LUT); post = adjustment layers
+    above it, as (clip, amount)."""
     plut = PACK_LOOK_LUTS.get(c.filter, "")
-    return (c.brightness, c.contrast, c.saturation, c.grayscale, c.filter, round(c.filter_strength, 3),
+    return tuple((grade_key(a), round(amt, 2)) for a, amt in post) + (c.brightness, c.contrast, c.saturation, c.grayscale, c.filter, round(c.filter_strength, 3),
             plut, os.path.getmtime(plut) if plut and os.path.isfile(plut) else 0,
             c.lut_path, os.path.getmtime(c.lut_path) if c.lut_path and os.path.isfile(c.lut_path) else 0,
             c.chroma_key, c.key_color, round(c.key_similarity, 3), round(c.key_blend, 3))
 
 
-def grade_lut(c):
+def grade_lut(c, post=()):
     """The clip's whole colour treatment (look, LUT, eq, key) as an RGB→RGBA lookup table, made by
     pushing an identity 'hald' image through the same ffmpeg filters the export uses. Returns a numpy
     array (64*64*64, 4) indexed by b*4096 + g*64 + r (each channel >> 2), or None."""
@@ -402,6 +428,7 @@ def grade_lut(c):
         v = ["scale=iw*3:ih*3:flags=neighbor", "format=yuv444p"] + _color_chain(c, "h", wd, fmt="yuv444p")
         if c.chroma_key:
             v += ["format=yuva444p"] + _key_chain(c)
+        v += _post_chain(post, wd, "yuva444p" if c.chroma_key else "yuv444p")
         v.append("format=rgba")
         args = [find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi",
                 "-i", f"haldclutsrc=level={LUT_LEVEL}:rate=1", "-frames:v", "1",
@@ -426,7 +453,7 @@ def apply_lut(rgba, lut):
     return lut[idx]
 
 
-def still_command(c, src_t: float, out: str, max_w: int = 960) -> tuple[list, str]:
+def still_command(c, src_t: float, out: str, max_w: int = 960, post=()) -> tuple[list, str]:
     """ffmpeg command for one graded frame (rotation, mirror, colour, look, LUT, key) — for the
     paused preview. Returns (args, cwd)."""
     wd = tempfile.mkdtemp(prefix="clipforge_still_")
@@ -454,6 +481,7 @@ def still_command(c, src_t: float, out: str, max_w: int = 960) -> tuple[list, st
     if c.chroma_key:
         v.append("format=yuva420p")
         v += _key_chain(c)
+    v += _post_chain(post, wd, "yuva420p" if (c.chroma_key or (cut and not c.bg_color)) else "yuv420p")
     v.append("format=rgba")
     ff = find_ffmpeg()
     args = [ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
@@ -1221,21 +1249,31 @@ class Clip:
         return cls(path="", kind="text", src_duration=3600.0, has_audio=False, in_point=0.0,
                    out_point=duration, text=text, text_size=96, text_box=False, pip_y=0.5)
 
+    @classmethod
+    def adjust_clip(cls, duration: float = 5.0) -> "Clip":
+        """An adjustment layer: its look and colour settings change everything on the tracks below it."""
+        return cls(path="", kind="adjust", src_duration=3600.0, has_audio=False, in_point=0.0, out_point=duration)
+
     @property
     def still(self) -> bool:
-        return self.kind in ("image", "text")
+        return self.kind in ("image", "text", "adjust")
+
+    @property
+    def has_media(self) -> bool:
+        """Does the clip play a file (titles and adjustment layers don't)?"""
+        return self.kind not in ("text", "adjust")
 
     @property
     def duration(self) -> float:
         segs = ramp_segments(self)
         if segs:
             return sum((b - a) / s for a, b, s in segs)
-        sp = 1.0 if self.kind in ("image", "text") else max(self.speed, 0.01)
+        sp = 1.0 if self.still else max(self.speed, 0.01)
         return max(0.0, (self.out_point - self.in_point) / sp)
 
     def src_at(self, local: float) -> float:
         """Source-file time shown `local` seconds into the clip (speed and speed ramp included)."""
-        if self.kind in ("image", "text"):
+        if self.still:
             return self.in_point + local
         segs = ramp_segments(self)
         if not segs:
@@ -1250,7 +1288,7 @@ class Clip:
 
     def local_at(self, src: float) -> float:
         """Inverse of src_at: seconds into the clip at which source time `src` is shown."""
-        if self.kind in ("image", "text"):
+        if self.still:
             return max(0.0, src - self.in_point)
         segs = ramp_segments(self)
         if not segs:
@@ -1275,6 +1313,8 @@ class Clip:
 
     @property
     def name(self) -> str:
+        if self.kind == "adjust":
+            return "Adjustment" + (f" — {self.filter}" if self.filter not in ("", "None") else "")
         if self.kind == "text":
             t = " ".join(self.text.split())
             return "T  " + (t[:40] or "Text")
@@ -1847,6 +1887,27 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
     return ",".join(v)
 
 
+def _apply_adjust(filters: list, base_v: str, c: Clip, tag: str, workdir: str) -> str:
+    """Grade the picture below an adjustment layer for its length; its opacity and fades set how much."""
+    s0, s1 = c.start, c.start + c.duration
+    v = [f"trim=start={s0:.4f}:end={s1:.4f}"] + adjust_chain(c, tag, workdir, "yuv420p") + ["format=yuva420p"]
+    if has_kf(c, "opacity"):
+        op = kf_expr(c, "opacity", c.opacity, f"(T-{s0:.4f})")
+        v.append(f"geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='255*min(1,max(0,{op}))'")
+    elif c.opacity < 0.999:
+        v.append(f"colorchannelmixer=aa={max(0.0, c.opacity):.3f}")
+    if c.fade_in > 0:
+        v.append(f"fade=t=in:st={s0:.4f}:d={min(c.fade_in, c.duration):.3f}:alpha=1")
+    if c.fade_out > 0:
+        fo = min(c.fade_out, c.duration)
+        v.append(f"fade=t=out:st={s1 - fo:.4f}:d={fo:.3f}:alpha=1")
+    filters.append(f"{base_v}split[{tag}k][{tag}f]")
+    filters.append(f"[{tag}f]" + ",".join(v) + f"[{tag}g]")
+    filters.append(f"[{tag}k][{tag}g]overlay=x=0:y=0:eof_action=pass:format=auto"
+                   f":enable='between(t,{s0:.4f},{s1:.4f})',format=yuv420p[{tag}o]")
+    return f"[{tag}o]"
+
+
 def _audio_chain(k: int, c: Clip, volume_mult: float = 1.0, delay: float = 0.0,
                  duck: str | None = None, xin: float = 0.0, xout: float = 0.0) -> str | None:
     if c.still or not c.has_audio or c.muted or (c.volume * volume_mult <= 0 and not has_kf(c, "volume")):
@@ -2039,8 +2100,12 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
                 continue
             if tr.kind == "audio" and (tr.muted or c.still):
                 continue
-            _add_input(args, c, FPS, W, H, hwdec=bool(encoder))
             tag = f"t{ti}c{ci}"
+            if c.kind == "adjust":         # no input: it changes the picture made so far (the tracks below)
+                if tr.kind == "video" and adjust_does_something(c) and c.duration > 0:
+                    base_v = _apply_adjust(filters, base_v, c, tag, workdir)
+                continue
+            _add_input(args, c, FPS, W, H, hwdec=bool(encoder))
             if ci in run_of:
                 run = run_of[ci]
                 cz = c.copy(); cz.start = 0.0

@@ -307,6 +307,18 @@ class PropertiesPanel(QWidget):
         self.rf_y = dspin(0, 100, 1, 0, " %"); f.addRow("Up / down", keyed(slid(self.rf_y), "the framing", self.rf_y))
         lay.addWidget(g)
 
+        g = Section("Adjustment layer"); f = g.form
+        self.adj_box = g
+        self.adj_amt = dspin(0, 100, 5, 0, " %")
+        f.addRow("Amount", keyed(slid(self.adj_amt), "how much it changes the picture", self.adj_amt))
+        self.adj_amt.setToolTip("How strongly the look and colour below apply. Keyframe it to bring the grade in "
+                                "or out; the clip's fades work too.")
+        aj_hint = QLabel("Changes everything on the tracks below it, for as long as it lasts. "
+                         "Pick a look and colour settings below.")
+        aj_hint.setWordWrap(True); aj_hint.setStyleSheet("color:#a39d93;")
+        f.addRow(aj_hint)
+        lay.addWidget(g)
+
         g = Section("Look"); f = g.form
         self.look_box = g
         self.looks = QListWidget()
@@ -318,10 +330,7 @@ class PropertiesPanel(QWidget):
         self.looks.setWrapping(True)
         self.looks.setFixedHeight(236)
         self.looks.setSpacing(2)
-        for name in E.FILTERS:
-            it = QListWidgetItem(name); it.setData(Qt.UserRole, name)
-            it.setTextAlignment(Qt.AlignHCenter)
-            self.looks.addItem(it)
+        self._fill_looks()
         self.looks.setToolTip("One-click looks. Shown live in the preview when paused.")
         f.addRow(self.looks)
         self.fstrength = QSlider(Qt.Horizontal); self.fstrength.setRange(0, 100)
@@ -429,10 +438,9 @@ class PropertiesPanel(QWidget):
         self.title_form = f
         self.text = QPlainTextEdit(); self.text.setPlaceholderText("Type text to overlay…")
         self.text.setFixedHeight(56); f.addRow(self.text)
-        self.tfont = QComboBox(); self.tfont.addItems(E.TEXT_FONTS.keys()); f.addRow("Font", self.tfont)
+        self.tfont = QComboBox(); f.addRow("Font", self.tfont)
         self.tfont.setMaxVisibleItems(18)
-        for i, family in enumerate(E.TEXT_FONTS):     # each font shown in its own typeface
-            self.tfont.setItemData(i, QFont(family, 11), Qt.FontRole)
+        self._fill_fonts()
         self.tbold = QCheckBox("Bold"); f.addRow("", self.tbold)
         self.toutline = QSpinBox(); self.toutline.setRange(0, 20); self.toutline.setSuffix(" px")
         self.toutline.setKeyboardTracking(False); f.addRow("Outline", self.toutline)
@@ -450,7 +458,7 @@ class PropertiesPanel(QWidget):
         placement = {
             "Edit": [self.timing_box, self.fade_box, self.trans_box, self.transform_box],
             "Audio": [self.audio_box, self.fx_box],
-            "Look": [self.look_box, self.color_box, self.cut_box, self.mask_box, self.key_box],
+            "Look": [self.adj_box, self.look_box, self.color_box, self.cut_box, self.mask_box, self.key_box],
             "Motion": [self.reframe_box, self.pip_box, self.zoom_box],
             "Text": [self.title_box],
         }
@@ -476,6 +484,7 @@ class PropertiesPanel(QWidget):
               self.zoom_box: (("zoom", "pan_x", "pan_y", "angle"), ("scale", "x", "y", "angle"),
                               (self.zoom_s, self.panx, self.pany, self.zoom_a)),
               self.look_box: (("filter", "filter_strength", "lut_path"), (), ()),
+              self.adj_box: (("opacity",), ("opacity",), (self.adj_amt,)),
               self.key_box: (("chroma_key", "key_color", "key_similarity", "key_blend"), (), ()),
               self.color_box: (("brightness", "contrast", "saturation", "grayscale"), (), ()),
               self.transform_box: (("rotation", "flip_h", "crop_l", "crop_r", "crop_t", "crop_b"), (), ()),
@@ -495,7 +504,7 @@ class PropertiesPanel(QWidget):
             s.valueChanged.connect(self._commit)
         self.tsize.valueChanged.connect(self._commit)
         self.vol.valueChanged.connect(self._commit)
-        for w in (self.zoom_s, self.panx, self.pany, self.zoom_a, self.pip_a):
+        for w in (self.zoom_s, self.panx, self.pany, self.zoom_a, self.pip_a, self.adj_amt):
             w.valueChanged.connect(self._commit)
         self.fstrength.valueChanged.connect(self._commit)
         for w in (self.reverb, self.bass, self.treble, self.mask_x, self.mask_y, self.mask_w, self.mask_h,
@@ -616,19 +625,21 @@ class PropertiesPanel(QWidget):
         self.clip = clip
         self.where = where
         is_text = where == "text"
+        adj = where == "adjust"
         kind = clip.kind if clip is not None else ""
         visible = {
             "Edit": True,
-            "Audio": where in ("main", "overlay", "audio") and kind not in ("image", "text"),
-            "Look": where in ("main", "overlay") and kind in ("video", "image"),
+            "Audio": where in ("main", "overlay", "audio") and kind not in ("image", "text", "adjust"),
+            "Look": (where in ("main", "overlay") and kind in ("video", "image")) or adj,
             "Motion": where in ("main", "overlay", "text") and kind != "audio",
-            "Text": where != "audio",
+            "Text": where not in ("audio", "adjust"),
         }
         self._loading = True
         for i, name in enumerate(self.TABS):
             self.tabs.setTabVisible(i, visible[name])
         self.tabs.setTabText(self.TABS.index("Text"), "TEXT" if is_text else "CAPTION")
-        want = "Text" if is_text and prev_where != "text" else self._want_tab
+        want = ("Text" if is_text and prev_where != "text" else
+                "Look" if adj and prev_where != "adjust" else self._want_tab)
         if not visible.get(want):
             want = "Text" if is_text else "Edit"
         self.tabs.setCurrentIndex(self.TABS.index(want))
@@ -645,12 +656,13 @@ class PropertiesPanel(QWidget):
         self.trans_box.setVisible(self._join is not None)
         self.color_box.setVisible(where not in ("audio", "text"))
         self.zoom_box.setVisible(where == "main")
-        self.look_box.setVisible(where in ("main", "overlay"))
+        self.look_box.setVisible(where in ("main", "overlay", "adjust"))
+        self.adj_box.setVisible(adj)
         self.key_box.setVisible(where == "overlay")
-        self.title_box.setVisible(where != "audio")
+        self.title_box.setVisible(where not in ("audio", "adjust"))
         self.title_box.setTitle("Text" if is_text else "Title / caption")
-        self.audio_box.setVisible(not is_text)
-        self.fx_box.setVisible(not is_text)
+        self.audio_box.setVisible(not is_text and not adj)
+        self.fx_box.setVisible(not is_text and not adj)
         self.mask_box.setVisible(where in ("main", "overlay"))
         self.cut_box.setVisible(where in ("main", "overlay") and kind in ("video", "image"))
         self.reframe_box.setVisible(where == "main" and kind in ("video", "image"))
@@ -659,13 +671,13 @@ class PropertiesPanel(QWidget):
         for w in self.text_only:
             self.title_form.setRowVisible(w, is_text)
         self.timing_form.setRowVisible(self.start_s, where != "main")
-        self.timing_form.setRowVisible(self.speed, not is_text and kind != "image")
-        self.timing_form.setRowVisible(self.ramp, not is_text and kind != "image")
-        self.timing_form.setRowVisible(self.exact_b, not is_text)
+        self.timing_form.setRowVisible(self.speed, not is_text and kind not in ("image", "adjust"))
+        self.timing_form.setRowVisible(self.ramp, not is_text and kind not in ("image", "adjust"))
+        self.timing_form.setRowVisible(self.exact_b, not is_text and not adj)
         self._show_exact(self.exact_b.isChecked())
         lbl = self.timing_form.labelForField(self.out_s)
         if lbl is not None:
-            lbl.setText("Length" if is_text else "End (out)")
+            lbl.setText("Length" if is_text or adj else "End (out)")
         self.tabs.setEnabled(clip is not None)
         self._loading = True
         if clip is None:
@@ -720,6 +732,7 @@ class PropertiesPanel(QWidget):
         self.pip_x.setValue(clip.pip_x * 100); self.pip_y.setValue(clip.pip_y * 100)
         self.pip_s.setValue(clip.pip_scale * 100); self.opac.setValue(clip.opacity * 100)
         self.pip_a.setValue(clip.angle); self.zoom_a.setValue(clip.angle)
+        self.adj_amt.setValue(clip.opacity * 100)
         if where == "audio":
             self.audio_box.setEnabled(True)
         if self.text.toPlainText() != clip.text:
@@ -753,6 +766,36 @@ class PropertiesPanel(QWidget):
         self.set_time(self.local_t)
         self._look_thumbs_for(self.clip)
 
+    # ---- content that packs can add to
+    def _fill_looks(self):
+        self.looks.clear()
+        for name in E.FILTERS:
+            it = QListWidgetItem(name); it.setData(Qt.UserRole, name)
+            it.setTextAlignment(Qt.AlignHCenter)
+            self.looks.addItem(it)
+
+    def _fill_fonts(self):
+        self.tfont.clear()
+        self.tfont.addItems(E.TEXT_FONTS.keys())
+        for i, family in enumerate(E.TEXT_FONTS):     # each font shown in its own typeface
+            self.tfont.setItemData(i, QFont(family, 11), Qt.FontRole)
+
+    def fill_content(self):
+        """Rebuild the transition, look and font choices after content packs change (nothing is edited)."""
+        was = self._loading
+        self._loading = True
+        for w in (self.looks, self.tfont, self.trans):
+            w.blockSignals(True)
+        try:
+            self._fill_looks()
+            self._fill_fonts()
+            self.trans.clear()
+            self.trans.addItems(E.TRANSITIONS.keys())
+        finally:
+            for w in (self.looks, self.tfont, self.trans):
+                w.blockSignals(False)
+            self._loading = was
+
     # ---- keyframes
     def _kf_map(self):
         """widget -> (property, widget->value, value->widget) for the current kind of clip."""
@@ -768,6 +811,8 @@ class PropertiesPanel(QWidget):
         elif self.where == "main":
             m.update({self.zoom_s: ("scale",) + pct, self.panx: ("x",) + pct, self.pany: ("y",) + pct,
                       self.zoom_a: ("angle",) + deg})
+        elif self.where == "adjust":
+            m = {self.adj_amt: ("opacity",) + pct}
         if self.where in ("main", "overlay"):
             m.update({self.mask_x: ("mask_x",) + pct, self.mask_y: ("mask_y",) + pct})
         if self.where == "main":
@@ -1053,7 +1098,9 @@ class PropertiesPanel(QWidget):
             if self.pip_a not in keyed: c.angle = self.pip_a.value()
         if self.where == "overlay":
             if self.pip_s not in keyed: c.pip_scale = self.pip_s.value() / 100
-        if self.where in ("main", "overlay"):
+        if self.where == "adjust" and self.adj_amt not in keyed:
+            c.opacity = self.adj_amt.value() / 100
+        if self.where in ("main", "overlay", "adjust"):
             it = self.looks.currentItem()
             c.filter = it.data(Qt.UserRole) if it else "None"
             c.filter_strength = self.fstrength.value() / 100.0

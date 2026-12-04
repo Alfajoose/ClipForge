@@ -49,7 +49,7 @@ class PacksDialog(QDialog):
         self.setWindowTitle("Content packs"); self.resize(720, 460)
         lay = QVBoxLayout(self)
         intro = QLabel("Packs add looks, transitions, title styles and templates, stickers, fonts and export presets. "
-                       "Drop a <b>.cfpack</b> file on the window or use <b>Install…</b>. Changes are used after a restart.")
+                       "Drop a <b>.cfpack</b> file on the window or use <b>Install…</b>. Changes apply straight away.")
         intro.setWordWrap(True); lay.addWidget(intro)
         self.tree = QTreeWidget(); self.tree.setColumnCount(3)
         self.tree.setHeaderLabels(["Pack", "Contents", "By"]); self.tree.setRootIsDecorated(False)
@@ -59,7 +59,8 @@ class PacksDialog(QDialog):
         lay.addWidget(self.info)
         row = QHBoxLayout()
         for label, slot in (("Install…", self._install), ("Remove", self._remove), ("Make a new pack…", self._make),
-                            ("Share as .cfpack…", self._share), ("Open packs folder", self._open_folder)):
+                            ("Share as .cfpack…", self._share), ("Open packs folder", self._open_folder),
+                            ("Reload", self._reload)):
             b = QPushButton(label); b.clicked.connect(slot); row.addWidget(b)
             setattr(self, "btn_" + label.split()[0].lower().strip("…"), b)
         row.addStretch(1)
@@ -148,7 +149,7 @@ class PacksDialog(QDialog):
         QDesktopServices.openUrl(QUrl.fromLocalFile(d))
         QMessageBox.information(self, "Make a new pack",
                                 f"Made “{name.strip()}” in\n{d}\n\nEdit manifest.json there (it has a look, a "
-                                "transition and a title style to start from), then restart ClipForge to try it. "
+                                "transition and a title style to start from), then press Reload to try your changes. "
                                 "The README explains every setting.")
         self._changed = True
 
@@ -166,6 +167,12 @@ class PacksDialog(QDialog):
             except Exception as ex:
                 QMessageBox.warning(self, "Share pack", str(ex))
 
+    def _reload(self):
+        """Read every pack again (e.g. after editing a manifest.json) and use the changes now."""
+        self._changed = False
+        self.win.reload_packs()
+        self._fill()
+
     def _open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(PK.user_dir()))
 
@@ -173,7 +180,7 @@ class PacksDialog(QDialog):
         super().done(r)
         if self._changed:
             self._changed = False
-            self.win.offer_restart("Your content packs changed.")
+            self.win.reload_packs()
 
 
 class TypingGuard(QObject):
@@ -715,6 +722,7 @@ class MainWindow(QMainWindow):
         when(act(m, "Ripple delete (close the gap)", self.ripple_delete, "Shift+Del"), has_sel)
         when(act(m, "Insert selected media at playhead", self.insert_bin_media, ","), lambda: bool(self._bin_paths()))
         fx = sub(m, "Effects")
+        when(act(fx, "Add a&djustment layer", self.add_adjustment, "Ctrl+Alt+L"), has_clips)
         when(act(fx, "Copy e&ffects", self.copy_effects, "Ctrl+Alt+C"), one_sel)
         when(act(fx, "Paste effe&cts", self.paste_effects, "Ctrl+Alt+V"),
              lambda: bool(self._fx_clip) and has_sel())
@@ -1258,11 +1266,51 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Layout reset", 2000)
 
     # ---- content packs
+    def _fill_content_lists(self):
+        """(Re)build the Text, Stickers and Filters lists from what's loaded (built in + content packs)."""
+        self.text_styles.clear()
+        for name in TEXT_PRESETS:
+            it = QListWidgetItem(text_preset_icon(name), name); it.setData(Qt.UserRole, name)
+            it.setSizeHint(QSize(128, 94))
+            it.setToolTip(f"Add a “{name}” title at the playhead")
+            self.text_styles.addItem(it)
+        self.text_templates.clear()
+        for name in TEXT_TEMPLATES:
+            it = QListWidgetItem(template_icon(name), name); it.setData(Qt.UserRole, name)
+            it.setSizeHint(QSize(128, 94))
+            it.setToolTip(f"Add the “{name}” template at the playhead (animated titles you can edit)")
+            self.text_templates.addItem(it)
+        self.sticker_list.clear()
+        for name, _i, _c in STICKERS:
+            pm = QPixmap.fromImage(sticker_image(name)).scaled(168, 168, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            it = QListWidgetItem(QIcon(pm), name); it.setData(Qt.UserRole, name)
+            it.setToolTip(f"Add a “{name}” sticker at the playhead")
+            self.sticker_list.addItem(it)
+        self.filter_list.clear()
+        blank = QPixmap(96, 56); blank.fill(QColor("#322e29"))
+        for name in E.FILTERS:
+            it = QListWidgetItem(QIcon(blank), name); it.setData(Qt.UserRole, name)
+            it.setSizeHint(QSize(112, 86)); it.setToolTip(f"Apply the “{name}” look to the selected clip")
+            self.filter_list.addItem(it)
+
+    def reload_packs(self):
+        """Load content packs again and refresh every list that shows their content — no restart needed.
+        Clips that use something a pack no longer provides keep their setting and fall back safely."""
+        PK.load_all(self.settings, log)
+        self._fill_content_lists()
+        self.transitions.fill()
+        self.props.fill_content()
+        self._filter_thumbs()
+        if self.props.clip is not None:
+            self.props.set_clip(self.props.clip, self.props.where)
+        self.render(self.t, False, exact=True)
+        self.statusBar().showMessage("Content packs updated", 3000)
+
     def show_packs(self):
         PacksDialog(self).exec()
 
     def install_packs(self, paths=None):
-        """Install .cfpack files (or pack folders); offers a restart to start using them."""
+        """Install .cfpack files (or pack folders); their content is ready to use straight away."""
         if not paths:
             paths, _ = QFileDialog.getOpenFileNames(self, "Install a content pack", self.settings.value("last_dir", ""),
                                                     "ClipForge packs (*.cfpack *.zip)")
@@ -1288,27 +1336,10 @@ class MainWindow(QMainWindow):
         if failed:
             QMessageBox.warning(self, "Content packs", "This pack can't be used:\n\n" + "\n\n".join(failed))
         if done:
-            self.offer_restart(f"Installed {', '.join('“' + n + '”' for n in done)}.")
+            self.reload_packs()
+            self.statusBar().showMessage(f"Installed {', '.join('“' + n + '”' for n in done)} — "
+                                         "its looks, transitions and titles are ready to use", 6000)
         return bool(done)
-
-    def offer_restart(self, what):
-        box = QMessageBox(self); box.setWindowTitle("Content packs")
-        box.setText(what + "\n\nRestart ClipForge to start using it — your project is kept.")
-        now = box.addButton("Restart now", QMessageBox.AcceptRole); box.addButton("Later", QMessageBox.RejectRole)
-        box.exec()
-        if box.clickedButton() is now:
-            self.restart_app()
-
-    def restart_app(self):
-        """Close (asking to save as usual) and start ClipForge again, reopening the project if it was saved."""
-        args = [os.path.abspath(sys.argv[0])] if not getattr(sys, "frozen", False) else []
-        if self.project_path and not self.dirty:
-            args.append(self.project_path)
-        self._restarting = True
-        if self.close():
-            QProcess.startDetached(sys.executable, args)
-            QApplication.instance().quit()
-        self._restarting = False
 
     # ---- recent projects
     def _remember_recent(self, path):
@@ -1439,18 +1470,8 @@ class MainWindow(QMainWindow):
         tl_.addWidget(big_button("Add text", "title", self.add_text, True))
         tl_.addWidget(hint("Or pick a style — it's added at the playhead. Drag it on the preview to place it."))
         self.text_styles = side_card_list()
-        for name in TEXT_PRESETS:
-            it = QListWidgetItem(text_preset_icon(name), name); it.setData(Qt.UserRole, name)
-            it.setSizeHint(QSize(128, 94))
-            it.setToolTip(f"Add a “{name}” title at the playhead")
-            self.text_styles.addItem(it)
         self.text_styles.itemClicked.connect(lambda it: self.add_text_preset(it.data(Qt.UserRole)))
         self.text_templates = side_card_list()
-        for name in TEXT_TEMPLATES:
-            it = QListWidgetItem(template_icon(name), name); it.setData(Qt.UserRole, name)
-            it.setSizeHint(QSize(128, 94))
-            it.setToolTip(f"Add the “{name}” template at the playhead (animated titles you can edit)")
-            self.text_templates.addItem(it)
         self.text_templates.itemClicked.connect(lambda it: self.add_text_template(it.data(Qt.UserRole)))
         seg = QWidget(); sgl = QHBoxLayout(seg); sgl.setContentsMargins(0, 0, 0, 0); sgl.setSpacing(4)
         text_stack = QStackedWidget(); text_stack.addWidget(self.text_styles); text_stack.addWidget(self.text_templates)
@@ -1471,11 +1492,6 @@ class MainWindow(QMainWindow):
         stl.addWidget(hint("Click a sticker to add it at the playhead — it pops in. "
                            "Drag it on the preview to move it, use the corners or the mouse wheel to resize."))
         self.sticker_list = side_card_list(84, 84, 100, 112)
-        for name, _i, _c in STICKERS:
-            pm = QPixmap.fromImage(sticker_image(name)).scaled(168, 168, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            it = QListWidgetItem(QIcon(pm), name); it.setData(Qt.UserRole, name)
-            it.setToolTip(f"Add a “{name}” sticker at the playhead")
-            self.sticker_list.addItem(it)
         self.sticker_list.itemClicked.connect(lambda it: self.add_sticker(it.data(Qt.UserRole)))
         stl.addWidget(self.sticker_list, 1)
         # Captions
@@ -1490,13 +1506,11 @@ class MainWindow(QMainWindow):
         cl_.addStretch(1)
         # Filters
         filt, fl = page_box()
-        fl.addWidget(hint("Click a look to apply it to the selected clip. Fine-tune it in the Look tab on the right."))
+        fl.addWidget(big_button("Add adjustment layer", "filter", self.add_adjustment))
+        fl.addWidget(hint("Click a look to apply it to the selected clip. Fine-tune it in the Look tab on the right. "
+                          "An adjustment layer changes everything below it at once."))
         self.filter_list = side_card_list(96, 56, 112, 86)
-        blank = QPixmap(96, 56); blank.fill(QColor("#322e29"))
-        for name in E.FILTERS:
-            it = QListWidgetItem(QIcon(blank), name); it.setData(Qt.UserRole, name)
-            it.setSizeHint(QSize(112, 86)); it.setToolTip(f"Apply the “{name}” look to the selected clip")
-            self.filter_list.addItem(it)
+        self._fill_content_lists()
         self.filter_list.itemClicked.connect(lambda it: self.apply_look(it.data(Qt.UserRole)))
         fl.addWidget(self.filter_list, 1)
         self._filter_previews = LookPreviews(192, 112, 384)
@@ -1644,7 +1658,51 @@ class MainWindow(QMainWindow):
         if c is None and self.project.clips:
             idx, _st = self.project.clip_at(self.t)
             c = self.project.clips[idx] if idx >= 0 else None
-        return c if c is not None and c.kind in ("video", "image") else None
+        return c if c is not None and c.kind in ("video", "image", "adjust") else None
+
+    def add_adjustment(self):
+        """An adjustment layer at the playhead, on top of everything: its look and colour change all below it."""
+        self.pause()
+        self.snapshot()
+        c = E.Clip.adjust_clip(min(5.0, max(1.0, self.project.duration - self.t)) if self.project.duration > self.t + 1 else 5.0)
+        c.start = self.t
+        vids = [i for i, tr in enumerate(self.project.tracks) if tr.kind == "video"]
+        top = vids[-1] if vids else None
+        tr = self.project.tracks[top] if top is not None else None
+        if tr is None or tr.locked or tr.hidden or any(
+                not (x.start + x.duration <= c.start + 1e-3 or x.start >= c.start + c.duration - 1e-3) for x in tr.clips):
+            names = {t_.name for t_ in self.project.tracks}
+            n, name = 1, "Adjustment"
+            while name in names:
+                n += 1; name = f"Adjustment {n}"
+            # above every other video track (audio tracks may follow it)
+            at = (top + 1) if top is not None else 0
+            self.project.tracks.insert(at, E.Track(kind="video", name=name))
+            top = at
+        lst = self.project.tracks[top].clips
+        lst.append(c); lst.sort(key=lambda x: x.start)
+        self.timeline.sel = (top, lst.index(c))
+        self._refresh_all()
+        self.timeline.ensure_row_visible(top)
+        self.props.set_clip(c, "adjust")
+        self.props.tabs.setCurrentIndex(self.props.TABS.index("Look"))
+        self.statusBar().showMessage("Adjustment layer added — pick a look or colour settings on the right; "
+                                     "it changes everything on the tracks below it", 6000)
+
+    def _adjust_above(self, ti, t):
+        """Adjustment layers over track ti (-1 = main) at time t, as (clip, amount) for the preview."""
+        out = []
+        for tj, tr in enumerate(self.project.tracks):
+            if tj <= ti or tr.kind != "video" or tr.hidden:
+                continue
+            for a in tr.clips:
+                if a.kind == "adjust" and a.start <= t < a.start + a.duration and E.adjust_does_something(a):
+                    loc = t - a.start
+                    amt = max(0.0, min(1.0, E.kf_value(a, "opacity", loc, a.opacity))) * E.fade_gain(a, loc)
+                    amt = round(amt * 20) / 20           # steps of 5%: a handful of cached colour tables
+                    if amt > 0:
+                        out.append((a, amt))
+        return tuple(out)
 
     def apply_look(self, name):
         c = self._look_target()
@@ -1662,6 +1720,9 @@ class MainWindow(QMainWindow):
     def _filter_thumbs(self):
         """Preview every look on the frame under the playhead (or 1 s into the selected clip)."""
         c = self._look_target()
+        if c is not None and c.kind == "adjust":       # show the looks on the picture under it
+            idx, _st = self.project.clip_at(self.t)
+            c = self.project.clips[idx] if idx >= 0 else None
         if c is None:
             return
         ref = self.timeline.sel
@@ -1800,6 +1861,8 @@ class MainWindow(QMainWindow):
             where = "audio"
         if c.kind == "text":
             where = "text"
+        if c.kind == "adjust":
+            where = "adjust"
         self.props.local_t = max(0.0, self.t - self.clip_start(tl.sel))
         self.props.set_clip(c, where)
 
@@ -2397,6 +2460,7 @@ class MainWindow(QMainWindow):
                 m.addAction(make_icon("mirror"), "Mirror", self.mirror_clip)
         m.addSeparator()
         m.addAction(make_icon("title"), "Add text here", self.add_text)
+        m.addAction(make_icon("filter"), "Add adjustment layer here", self.add_adjustment)
         m.addAction("Select all clips", self.timeline.select_all)
         m.exec(QCursor.pos())
 
@@ -4263,7 +4327,7 @@ class MainWindow(QMainWindow):
             self.preview.flash.setVisible(False)
         for i, st in active:
             decks[i % 2].apply_motion(proj.clips[i], t - st)
-            self._apply_live(decks[i % 2], proj.clips[i])
+            self._apply_live(decks[i % 2], proj.clips[i], self._adjust_above(-1, t))
             f = E.fade_gain(proj.clips[i], t - st)          # clip fade in / out (to black)
             if f < 1.0:
                 ct = decks[i % 2].container
@@ -4508,6 +4572,8 @@ class MainWindow(QMainWindow):
             tr = proj.tracks[ti]
             if tr.kind == "video" and tr.hidden:
                 continue
+            if c.kind == "adjust":          # no picture of its own: it grades the decks below (see _apply_live)
+                continue
             if tr.kind == "audio" and tr.muted:
                 continue
             wanted[(ti, ci)] = c
@@ -4533,7 +4599,7 @@ class MainWindow(QMainWindow):
             show = live and tr.kind == "video" and c.kind != "audio"
             if show:
                 deck.apply_pip(c, t - c.start)
-                self._apply_live(deck, c)
+                self._apply_live(deck, c, self._adjust_above(ti, t))
                 if c.kind == "text":
                     deck.text_frame(c, t - c.start)
                 f = E.fade_gain(c, t - c.start)
@@ -4598,9 +4664,10 @@ class MainWindow(QMainWindow):
                 mp.pause()
 
     # ---- live colour while playing: the clip's grade as a lookup table applied to every frame
-    def _lut_for(self, c):
-        """The clip's colour LUT if it is ready; otherwise start making it (in the background)."""
-        key = E.grade_key(c)
+    def _lut_for(self, c, post=()):
+        """The clip's colour LUT (with any adjustment layers above it) if it is ready; otherwise start making
+        it (in the background)."""
+        key = E.grade_key(c, post)
         if key in self._luts:
             return self._luts[key]
         self._luts[key] = None
@@ -4609,7 +4676,7 @@ class MainWindow(QMainWindow):
 
         def work():
             try:
-                lut = E.grade_lut(cc)
+                lut = E.grade_lut(cc, post)
             except Exception as ex:
                 log(f"grade LUT failed: {ex}"); lut = None
             if lut is not None:
@@ -4619,10 +4686,10 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
         return None
 
-    def _apply_live(self, deck, c):
-        if c.kind == "video" and E.needs_grade(c):
-            only_mask = not E.needs_grade(dataclasses.replace(c, mask="None", bg_remove=False))
-            lut = True if only_mask else self._lut_for(c)
+    def _apply_live(self, deck, c, post=()):
+        if c.kind == "video" and (E.needs_grade(c) or post):
+            only_mask = not post and not E.needs_grade(dataclasses.replace(c, mask="None", bg_remove=False))
+            lut = True if only_mask else self._lut_for(c, post)
             if lut is not None:
                 deck.set_live_grade(lut)
         else:
@@ -4648,14 +4715,14 @@ class MainWindow(QMainWindow):
         jobs = []
         for idx, st in proj.active_at(t) if proj.clips else []:
             c = proj.clips[idx]
-            jobs.append((self.preview.decks[idx % 2], c, c.src_at(t - st)))
+            jobs.append((self.preview.decks[idx % 2], c, c.src_at(t - st), self._adjust_above(-1, t)))
         for (ti, ci), deck in self.preview.extra.items():
             if ti < len(proj.tracks) and ci < len(proj.tracks[ti].clips):
                 c = proj.tracks[ti].clips[ci]
                 if c.start <= t < c.start + c.duration:
-                    jobs.append((deck, c, c.src_at(t - c.start)))
-        for deck, c, src_t in jobs:
-            if not E.needs_grade(c):
+                    jobs.append((deck, c, c.src_at(t - c.start), self._adjust_above(ti, t)))
+        for deck, c, src_t, post in jobs:
+            if not (E.needs_grade(c) or (post and c.kind in ("video", "image"))):
                 deck.set_still(None)
                 continue
             if E.has_kf(c, "mask_x") or E.has_kf(c, "mask_y"):
@@ -4664,7 +4731,8 @@ class MainWindow(QMainWindow):
                                         mask_y=E.kf_value(c, "mask_y", lt, c.mask_y), keyframes={})
             if E.has_cutout(c) and not c.bg_color and deck in self.preview.decks:
                 c = dataclasses.replace(c, bg_color="#000000")
-            key = (repr(sorted(c.__dict__.items())), round(src_t, 2) if c.kind != "image" else 0)
+            key = (repr(sorted(c.__dict__.items())), round(src_t, 2) if c.kind != "image" else 0,
+                   tuple((repr(sorted(a.__dict__.items())), amt) for a, amt in post))
             if deck.still_key == key:
                 continue
             pm = self._still_cache.get(key)
@@ -4672,14 +4740,14 @@ class MainWindow(QMainWindow):
                 self._still_cache[key] = self._still_cache.pop(key)     # most recently used goes last
                 deck.set_still(pm, key)
                 continue
-            self._request_still(deck, c, src_t, key)
+            self._request_still(deck, c, src_t, key, post)
 
-    def _request_still(self, deck, c, src_t, key):
+    def _request_still(self, deck, c, src_t, key, post=()):
         if key in self._still_pending:
             return
         out = os.path.join(tempfile.gettempdir(), f"clipforge_still_{hashlib.md5(repr(key).encode()).hexdigest()[:12]}.png")
         try:
-            args, wd = E.still_command(c, src_t, out)
+            args, wd = E.still_command(c, src_t, out, post=post)
         except Exception as ex:
             log(f"still failed: {ex}"); return
         proc = QProcess(self)
@@ -5307,7 +5375,8 @@ SHORTCUTS = [
         ("Ctrl+L", "Link audio and overlays to the clip under them"), ("M", "Add / remove marker"),
         ("N", "Toggle snapping"), (",", "Insert the media selected in the Media panel at the playhead"),
         ("Q / W", "Delete left / right of the playhead"), ("Ctrl+← / Ctrl+→", "Move clip earlier / later"),
-        ("Ctrl+Alt+C / Ctrl+Alt+V", "Copy / paste effects"), ("Shift+F", "Freeze frame"),
+        ("Ctrl+Alt+C / Ctrl+Alt+V", "Copy / paste effects"), ("Ctrl+Alt+L", "Add adjustment layer"),
+        ("Shift+F", "Freeze frame"),
         ("Ctrl+Shift+R", "Reverse clip"), ("Ctrl+Shift+D", "Detach audio"),
         ("Ctrl+Shift+T", "Crossfade at the cut nearest the playhead"),
         ("Ctrl+Shift+X", "Remove silences & filler words")]),

@@ -43,7 +43,7 @@ os.makedirs(THUMB_DIR, exist_ok=True)
 ACCENT = "#ff6b2c"
 ACCENT_HOT = "#ffb27a"          # white-hot: the playhead line, hovers on the accent
 CLIP_COLORS = {"video": QColor(150, 84, 52), "image": QColor(122, 88, 132), "audio": QColor(74, 122, 88),
-               "text": QColor(176, 132, 58)}
+               "text": QColor(176, 132, 58), "adjust": QColor(70, 104, 150)}
 
 
 def fmt_time(t: float, frames: bool = True) -> str:
@@ -1420,6 +1420,15 @@ class TransitionList(QListWidget):
         self.setCursor(Qt.PointingHandCursor)
         self.setDragEnabled(True); self.setDragDropMode(QListView.DragOnly)
         self.setMouseTracking(True)
+        self._playing = None; self._step = 0
+        self._timer = QTimer(self); self._timer.setInterval(45); self._timer.timeout.connect(self._tick)
+        self.fill()
+        self.itemDoubleClicked.connect(lambda it: self.applyRequested.emit(it.data(Qt.UserRole)))
+
+    def fill(self):
+        """(Re)build the cards from E.TRANSITIONS — also after content packs change."""
+        self._timer.stop(); self._playing = None
+        self.clear()
         self._frames = {}                   # kind -> [QIcon] for the animation
         for label, name in E.TRANSITIONS.items():
             if name == "none":
@@ -1428,9 +1437,6 @@ class TransitionList(QListWidget):
             it.setData(Qt.UserRole, name)
             it.setToolTip(f"{label}\nDrag onto a join between two clips, or double-click to add it at the playhead")
             self.addItem(it)
-        self.itemDoubleClicked.connect(lambda it: self.applyRequested.emit(it.data(Qt.UserRole)))
-        self._playing = None; self._step = 0
-        self._timer = QTimer(self); self._timer.setInterval(45); self._timer.timeout.connect(self._tick)
 
     def _still(self, kind):
         return 0.3 if kind in ("fadeblack", "fadewhite") else self.STILL

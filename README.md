@@ -59,6 +59,10 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   Set keys at different times and ClipForge animates between them. Keys show as ◆ on the clip; click one to jump to it.
   New keys **ease in and out** smoothly; right-click a ◆ to choose Smooth, Ease in, Ease out or Linear (or delete it)
 - **Zoom & pan / Ken Burns** for main-track clips: one click for a slow zoom-in (or zoom-out) with a drift
+- **Adjustment layers** (Filters → *Add adjustment layer*, Ctrl+Alt+L): a clip on a video track whose look,
+  LUT and colour settings change everything on the tracks below it for as long as it lasts. *Amount* (keyframable)
+  and fades blend the grade in and out. The paused and live preview show it on video and photos below
+  (titles below it are graded in the export and smooth playback)
 - **Free rotation**: *Angle* turns a clip by any amount (Position & size for overlays, titles and stickers;
   Zoom & pan for main-track clips, where zooming in hides the corners). Keyframe it to spin or tilt
 - **Looks**: one-click colour looks (Warm, Cool, Cinematic, Teal & orange, Vintage, Noir…) with a strength slider,
@@ -145,7 +149,7 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   *Update now*, which downloads and runs the new installer for you
 - **Content packs** (File → Content packs…): add looks, transitions, title styles, templates, stickers, fonts
   and export presets by installing a `.cfpack` — double-click it, drop it on the window or use *Install…*.
-  Packs are data only (no code), so they're safe to share. See [Content packs](#content-packs) below
+  Packs are data only (no code), so they're safe to share, and they're ready to use as soon as they're installed. See [Content packs](#content-packs) below
 
 ## Install
 Download **`ClipForge-Setup-<version>.exe`** from the [latest release](https://github.com/Alfajoose/ClipForge/releases/latest)
@@ -205,6 +209,7 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Q / W | Delete left / right of the playhead |
 | Ctrl+← / Ctrl+→ | Move clip earlier / later |
 | Ctrl+Alt+C / Ctrl+Alt+V | Copy / paste effects |
+| Ctrl+Alt+L | Add adjustment layer |
 | Shift+F | Freeze frame |
 | Ctrl+Shift+R | Reverse clip |
 | Ctrl+Shift+D | Detach audio |
@@ -283,7 +288,8 @@ points to. ClipForge ships a **Starter pack** you can copy from (`assets/packs/s
 *File → Content packs… → Make a new pack…* writes a ready-to-edit one for you. *Share as .cfpack…* zips it up.
 
 Installed packs live in `%LOCALAPPDATA%\ClipForge\packs`. Tick or untick a pack to turn it on or off; changes
-take effect after a restart (your project is kept). A broken pack is listed with what's wrong and never stops
+apply straight away, no restart. Editing a pack's `manifest.json`? Press *Reload* in the packs window to see the
+result. A broken pack is listed with what's wrong and never stops
 ClipForge from starting.
 
 ```json
