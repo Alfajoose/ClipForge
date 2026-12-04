@@ -646,8 +646,52 @@ STICKERS = [  # (name, lucide icon or None for a drawn badge, colour)
     ("Bell", "bell", "#ffd84a"), ("Smile", "smile", "#ffd84a"), ("Laugh", "laugh", "#ffd84a"),
     ("Sparkles", "sparkles", "#fff3a0"), ("Gift", "gift", "#ff6fb1"), ("Party", "party-popper", "#ff9f43"),
 ]
+# moving stickers: a sticker above, animated in a loop and saved as a GIF (name: (sticker, motion))
+ANIMATED_STICKERS = {
+    "Beating heart": ("Heart", "pulse"), "Spinning star": ("Star", "spin"), "Bouncing arrow": ("Arrow down", "bounce"),
+    "Ringing bell": ("Bell", "rock"), "Twinkle": ("Sparkles", "twinkle"), "Fire flicker": ("Fire", "flicker"),
+}
+STICKERS += [(n, None, "#ffffff") for n in ANIMATED_STICKERS]
 _STICKER_IMG: dict = {}
 PACK_STICKERS: dict = {}     # sticker name -> picture file from a content pack
+ANIM_FRAMES, ANIM_DELAY = 24, 0.05     # one loop of a moving sticker: 24 frames, 1.2 s
+
+
+def animated_sticker_frame(name: str, k: int, S: int = 384):
+    """Frame k of a moving sticker (transparent QImage S×S)."""
+    import math
+    from PySide6.QtGui import QImage
+    base, motion = ANIMATED_STICKERS[name]
+    src = sticker_image(base)
+    u = k / ANIM_FRAMES                     # 0..1 around the loop
+    img = QImage(S, S, QImage.Format_ARGB32_Premultiplied); img.fill(0)
+    p = QPainter(img); p.setRenderHint(QPainter.Antialiasing); p.setRenderHint(QPainter.SmoothPixmapTransform)
+    side = S * 0.66
+    sc, ang, dy, op = 1.0, 0.0, 0.0, 1.0
+    if motion == "pulse":                   # two quick beats, then rest
+        sc = 1 + 0.16 * max(0.0, math.sin(u * 4 * math.pi)) * (1 if u < 0.5 else 0)
+    elif motion == "spin":
+        ang = 360 * u
+    elif motion == "bounce":
+        dy = -abs(math.sin(u * math.pi)) * S * 0.16
+        sc = 1 + 0.05 * math.cos(u * 2 * math.pi)
+    elif motion == "rock":
+        ang = 18 * math.sin(u * 4 * math.pi) * (1 - u)
+    elif motion == "twinkle":
+        sc = 0.8 + 0.28 * (0.5 + 0.5 * math.cos(u * 2 * math.pi))    # GIFs are see-through or not: no fading
+        ang = 10 * math.sin(u * 2 * math.pi)
+    elif motion == "flicker":
+        sc = 1 + 0.06 * math.sin(u * 6 * math.pi) + 0.03 * math.sin(u * 10 * math.pi)
+        ang = 4 * math.sin(u * 8 * math.pi)
+    p.setOpacity(op)
+    p.translate(S / 2, S / 2 + dy)
+    p.rotate(ang)
+    p.scale(sc, sc)
+    if motion == "flicker":                 # flames grow from the bottom
+        p.translate(0, side * 0.5 * (1 - 1 / sc))
+    p.drawImage(QRectF(-side / 2, -side / 2, side, side), src)
+    p.end()
+    return img
 
 
 def _svg_layer(p, name, fill, stroke, width, rect):
@@ -675,6 +719,10 @@ def sticker_image(name: str):
         elif max(img.width(), img.height()) > 1024:
             img = img.scaled(1024, 1024, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         img = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        _STICKER_IMG[name] = img
+        return img
+    if name in ANIMATED_STICKERS:
+        img = animated_sticker_frame(name, 0)
         _STICKER_IMG[name] = img
         return img
     icon, col = next(((i, c) for n, i, c in STICKERS if n == name), (None, "#ffffff"))
@@ -735,14 +783,48 @@ def sticker_path(name: str) -> str:
     """The sticker saved as a PNG (so the export can use it), made once."""
     d = os.path.join(LOG_DIR, "stickers")
     os.makedirs(d, exist_ok=True)
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").lower()
+    if name in PACK_STICKERS and E.is_animated(PACK_STICKERS[name]):     # a pack's moving GIF: used as it is
+        out = os.path.join(d, "pack_" + slug + ".gif")
+        import shutil
+        shutil.copyfile(PACK_STICKERS[name], out)
+        return out
     if name in PACK_STICKERS:          # a pack's picture, saved as a PNG the export can always read
-        out = os.path.join(d, "pack_" + re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").lower() + ".png")
+        out = os.path.join(d, "pack_" + slug + ".png")
         sticker_image(name).save(out)
+        return out
+    if name in ANIMATED_STICKERS:
+        out = os.path.join(d, "anim_" + slug + ".gif")
+        if not os.path.isfile(out) and not make_sticker_gif(name, out):
+            out = os.path.join(d, "anim_" + slug + ".png")      # no GIF writer: a still one
+            sticker_image(name).save(out)
         return out
     out = os.path.join(d, re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").lower() + ".png")
     if not os.path.isfile(out):
         sticker_image(name).save(out)
     return out
+
+
+def make_sticker_gif(name: str, out: str) -> bool:
+    """Write a moving sticker as a looping GIF (ffmpeg's palette tools keep it crisp and see-through)."""
+    import shutil
+    import tempfile
+    wd = tempfile.mkdtemp(prefix="clipforge_sticker_")
+    try:
+        for k in range(ANIM_FRAMES):
+            animated_sticker_frame(name, k).save(os.path.join(wd, f"f{k:03d}.png"))
+        tmp = out + ".part.gif"
+        rc = subprocess_run([E.find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                             "-framerate", f"{1 / ANIM_DELAY:g}", "-i", os.path.join(wd, "f%03d.png"),
+                             "-filter_complex", "split[a][b];[a]palettegen=reserve_transparent=1:stats_mode=full[p];"
+                                                "[b][p]paletteuse=alpha_threshold=96:dither=none",
+                             "-loop", "0", tmp], timeout=60)
+        if rc == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
+            os.replace(tmp, out)
+            return True
+        return False
+    finally:
+        shutil.rmtree(wd, ignore_errors=True)
 
 
 def subprocess_run(args, cwd=None, timeout=60) -> int:
@@ -1320,11 +1402,21 @@ SAMPLE_SHOTS = ("treasure-goblin", "forest-goblin", "goblin-king", "goblin-inven
 _SHOT_CACHE = {}
 
 
+CARD_PICTURES: list = []      # the user's own two pictures for the transition cards ([] = the samples)
+
+
+def set_card_pictures(paths) -> list:
+    """Use these pictures (A, then B) on the transition cards; [] goes back to the samples."""
+    CARD_PICTURES[:] = [p for p in (paths or []) if p and os.path.isfile(p)][:2]
+    _SHOT_CACHE.clear()
+    return list(CARD_PICTURES)
+
+
 def _sample_shot(name: str, w: int, h: int):
-    """A sample picture from assets/samples, filled to w×h (None if it can't be read)."""
+    """A sample picture from assets/samples (or any picture file), filled to w×h (None if it can't be read)."""
     key = (name, w, h)
     if key not in _SHOT_CACHE:
-        pm = QPixmap(os.path.join(ASSETS, "samples", name + ".jpg"))
+        pm = QPixmap(name if os.path.isabs(name) else os.path.join(ASSETS, "samples", name + ".jpg"))
         if not pm.isNull():
             pm = pm.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
             pm = pm.copy((pm.width() - w) // 2, (pm.height() - h) // 2, w, h)
@@ -1340,6 +1432,10 @@ def transition_shots(kind: str, w: int, h: int):
     a = _sample_shot(SAMPLE_SHOTS[i], w, h)
     b = _sample_shot(SAMPLE_SHOTS[(i + 1 + zlib.crc32(kind[::-1].encode()) % (len(SAMPLE_SHOTS) - 1))
                                   % len(SAMPLE_SHOTS)], w, h)
+    if CARD_PICTURES:                       # the user's own pictures (one picture: a sample is the other)
+        a = _sample_shot(os.path.abspath(CARD_PICTURES[0]), w, h) or a
+        if len(CARD_PICTURES) > 1:
+            b = _sample_shot(os.path.abspath(CARD_PICTURES[1]), w, h) or b
     out = []
     for pm, which in ((a, "A"), (b, "B")):
         if pm is None:

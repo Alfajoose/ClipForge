@@ -46,7 +46,7 @@ class PacksDialog(QDialog):
         super().__init__(win)
         from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem, QHeaderView
         self.win = win
-        self.setWindowTitle("Content packs"); self.resize(720, 460)
+        self.setWindowTitle("Content packs"); self.resize(760, 640)
         lay = QVBoxLayout(self)
         intro = QLabel("Packs add looks, transitions, title styles and templates, stickers, fonts and export presets. "
                        "Drop a <b>.cfpack</b> file on the window or use <b>Install…</b>. Changes apply straight away.")
@@ -54,9 +54,27 @@ class PacksDialog(QDialog):
         self.tree = QTreeWidget(); self.tree.setColumnCount(3)
         self.tree.setHeaderLabels(["Pack", "Contents", "By"]); self.tree.setRootIsDecorated(False)
         self.tree.header().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.tree.setMaximumHeight(170)
         lay.addWidget(self.tree, 1)
         self.info = QLabel(); self.info.setWordWrap(True); self.info.setStyleSheet("color:#a39d93;")
         lay.addWidget(self.info)
+        gh = QLabel("<b>Inside this pack</b> — double-click one to use it")
+        gh.setStyleSheet("color:#d3d0c9; padding-top:4px;")
+        lay.addWidget(gh)
+        # gallery: a card for each thing the selected pack adds (double-click one to use it)
+        self.gallery = QListWidget()
+        self.gallery.setViewMode(QListView.IconMode); self.gallery.setMovement(QListView.Static)
+        self.gallery.setResizeMode(QListView.Adjust); self.gallery.setWrapping(True)
+        self.gallery.setIconSize(QSize(160, 90)); self.gallery.setGridSize(QSize(176, 128))
+        self.gallery.setUniformItemSizes(True); self.gallery.setWordWrap(True)
+        self.gallery.setMinimumHeight(150)
+        self.gallery.setStyleSheet("QListWidget { background:#1e1b19; border:none; } QListWidget::item { color:#d3d0c9; }"
+                                   "QListWidget::item:hover { background:#2f2b27; border-radius:3px; }"
+                                   "QListWidget::item:selected { background:#633823; border-radius:3px; }")
+        self.gallery.itemDoubleClicked.connect(self._use_item)
+        lay.addWidget(self.gallery, 4)
+        self._looks = LookPreviews(160, 90, 384)
+        self.finished.connect(lambda *_: setattr(self._looks, "gen", self._looks.gen + 1))   # stop its previews
         row = QHBoxLayout()
         for label, slot in (("Install…", self._install), ("Remove", self._remove), ("Make a new pack…", self._make),
                             ("Share as .cfpack…", self._share), ("Open packs folder", self._open_folder),
@@ -110,6 +128,109 @@ class PacksDialog(QDialog):
             txt = "This pack has a problem and isn't used: " + "; ".join(pk.errors)
         self.info.setText(txt)
         self.btn_remove.setEnabled(not pk.builtin)
+        self._fill_gallery(pk)
+
+    # ---- gallery
+    _KIND_LABEL = {"looks": "Look", "transitions": "Transition", "text styles": "Title style", "templates": "Template",
+                   "stickers": "Sticker", "fonts": "Font", "export presets": "Export preset"}
+
+    def _card(self, text: str, sub: str = "", font: str = "") -> QIcon:
+        pm = QPixmap(160, 90); pm.fill(QColor("#2a2623"))
+        p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+        f = QFont(font or UI_FONT); f.setPixelSize(30 if font else 15); f.setBold(not font)
+        p.setFont(f); p.setPen(QColor("#f2efe9"))
+        p.drawText(QRectF(6, 4, 148, 60 if sub else 82), Qt.AlignCenter | Qt.TextWordWrap, text)
+        if sub:
+            f2 = QFont(UI_FONT); f2.setPixelSize(11); p.setFont(f2); p.setPen(QColor("#a39d93"))
+            p.drawText(QRectF(6, 58, 148, 28), Qt.AlignCenter | Qt.TextWordWrap, sub)
+        p.end()
+        return QIcon(pm)
+
+    def _fill_gallery(self, pk):
+        import dialogs as D_
+        self.gallery.clear()
+        if pk is None or not pk.items or pk.errors:
+            if pk is not None and not pk.enabled:
+                it = QListWidgetItem("Switch the pack on to see what's inside"); it.setFlags(Qt.NoItemFlags)
+                self.gallery.addItem(it)
+            return
+        looks = []
+        for kind, names in pk.items.items():
+            for n in names:
+                label, data = n, n
+                if kind == "transitions":
+                    label, data = n
+                    icon = QIcon(transition_frame(data, 0.5, 160, 90))
+                elif kind == "looks":
+                    icon = self._card("…", "making preview"); looks.append(n)
+                elif kind == "text styles":
+                    icon = text_preset_icon(n, 160, 90)
+                elif kind == "templates":
+                    icon = template_icon(n, 160, 90)
+                elif kind == "stickers":
+                    pm = QPixmap(160, 90); pm.fill(QColor("#2a2623"))
+                    q = QPainter(pm); q.setRenderHint(QPainter.SmoothPixmapTransform)
+                    im = sticker_image(n).scaled(150, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                    q.drawImage(QPointF((160 - im.width()) / 2, (90 - im.height()) / 2), im); q.end()
+                    icon = QIcon(pm)
+                elif kind == "fonts":
+                    icon = self._card("Aa Bb 123", "", font=n)
+                else:
+                    fmt, res, fps, q_ = D_.EXPORT_PRESETS.get(n, ("", "", "", ""))
+                    icon = self._card(n, " · ".join(str(x) for x in (fmt, res, f"{fps} fps" if fps else "", q_) if x))
+                it = QListWidgetItem(icon, label)
+                it.setData(Qt.UserRole, (kind, data))
+                use = {"looks": "apply it to the selected clip", "transitions": "add it at the playhead",
+                       "text styles": "add a title in this style", "templates": "add it at the playhead",
+                       "stickers": "add it at the playhead", "fonts": "use it for the selected title",
+                       "export presets": "pick it in the Export window"}[kind]
+                it.setToolTip(f"{self._KIND_LABEL[kind]}: {label}\nDouble-click to {use}")
+                self.gallery.addItem(it)
+        if looks:
+            import glob
+            sample = (glob.glob(os.path.join(ASSETS, "samples", "*.jpg")) or [""])[0]
+            if sample:
+                src = E.Clip(path=sample, kind="image")
+
+                def show(name, icon):
+                    if icon is None:
+                        return
+                    try:
+                        for i in range(self.gallery.count()):
+                            it = self.gallery.item(i)
+                            if it.data(Qt.UserRole) == ("looks", name):
+                                it.setIcon(icon)
+                    except RuntimeError:          # the window was closed meanwhile
+                        self._looks.gen += 1
+                self._looks.key = None          # same picture for every pack: ask again for this pack's looks
+                self._looks.request(src, 0.0, looks, show)
+
+    def _use_item(self, it):
+        d = it.data(Qt.UserRole)
+        if not d:
+            return
+        kind, name = d
+        w = self.win
+        if kind == "looks":
+            w.apply_look(name)
+        elif kind == "transitions":
+            w.apply_transition_here(name)
+        elif kind == "text styles":
+            w.add_text_preset(name)
+        elif kind == "templates":
+            w.add_text_template(name)
+        elif kind == "stickers":
+            w.add_sticker(name)
+        elif kind == "fonts":
+            c = w.props.clip if getattr(w, "props", None) is not None else None
+            if c is None or c.kind != "text":
+                w.statusBar().showMessage("Select a title first, then double-click the font", 4000)
+                return
+            w.snapshot(); c.font = name; w._refresh_all()
+        else:
+            w.statusBar().showMessage(f"“{name}” is in the Export window's presets", 4000)
+            return
+        w.statusBar().showMessage(f"Used “{it.text()}” from the pack", 3000)
 
     def _toggled(self, it, _col):
         off = PK.disabled_ids(self.win.settings)
@@ -298,8 +419,17 @@ class MainWindow(QMainWindow):
                     "Hover a card to preview it.")
         th.setWordWrap(True); th.setStyleSheet("color:#938b7e; font-size:12px; padding:2px 6px 6px 6px;")
         tl_.addWidget(th)
+        prow = QHBoxLayout(); prow.setContentsMargins(6, 0, 6, 4)
+        pl_ = QLabel("Cards show:"); pl_.setStyleSheet("color:#938b7e; font-size:12px;")
+        self.card_pics = QComboBox()
+        self.card_pics.addItems(["Sample pictures", "My clips", "Pictures I choose…"])
+        self.card_pics.setToolTip("What the transition cards show: the sample pictures, two frames from your "
+                                  "own clips, or two pictures you pick")
+        prow.addWidget(pl_); prow.addWidget(self.card_pics, 1)
+        tl_.addLayout(prow)
         tl_.addWidget(self.transitions, 1)
         top.addWidget(self._build_side_panel(left, trw))
+        self._restore_card_pictures()
 
         # preview + transport
         mid = QWidget(); ml = QVBoxLayout(mid); ml.setContentsMargins(0, 0, 0, 0)
@@ -1284,7 +1414,8 @@ class MainWindow(QMainWindow):
         for name, _i, _c in STICKERS:
             pm = QPixmap.fromImage(sticker_image(name)).scaled(168, 168, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             it = QListWidgetItem(QIcon(pm), name); it.setData(Qt.UserRole, name)
-            it.setToolTip(f"Add a “{name}” sticker at the playhead")
+            moving = name in ANIMATED_STICKERS or (name in PACK_STICKERS and E.is_animated(PACK_STICKERS[name]))
+            it.setToolTip(f"Add a “{name}” sticker at the playhead" + (" — it moves, in a loop" if moving else ""))
             self.sticker_list.addItem(it)
         self.filter_list.clear()
         blank = QPixmap(96, 56); blank.fill(QColor("#322e29"))
@@ -3384,6 +3515,10 @@ class MainWindow(QMainWindow):
 
     # ---- background removal (AI cut-out), done once per clip in the background
     def ensure_cutout(self, c):
+        if c.bg_remove and c.kind == "image" and E.is_animated(c.path):
+            self.statusBar().showMessage("Background removal works on photos and videos — a moving GIF keeps "
+                                         "its own see-through parts", 5000)
+            return
         if not c.bg_remove or E.has_cutout(c) and (c.kind == "image" or (
                 c.matte_start <= c.in_point + 0.05 and c.matte_end >= c.out_point - 0.05)):
             return
@@ -3780,6 +3915,68 @@ class MainWindow(QMainWindow):
                                      if kind != "none" else "Transition removed", 2500)
         if kind != "none":
             self.seek(max(0.0, pr.tracks[ti].clips[i + 1].start - 0.5))
+
+    # ---- what the transition cards show
+    def _restore_card_pictures(self):
+        mode = int(self.settings.value("card_pictures_mode", 0) or 0)
+        paths = self.settings.value("card_pictures", []) or []
+        if isinstance(paths, str):
+            paths = [paths]
+        got = set_card_pictures(paths) if mode else []
+        self.card_pics.blockSignals(True)
+        self.card_pics.setCurrentIndex(mode if got else 0)
+        self.card_pics.blockSignals(False)
+        self.card_pics.currentIndexChanged.connect(self._card_pictures_changed)
+        if got:
+            self.transitions.fill()
+
+    def _clip_card_frames(self) -> list:
+        """Two pictures from the project for the transition cards: the clips either side of the join nearest
+        the playhead (or the start and end of the only clip)."""
+        clips = [c for c in self.project.clips if c.kind in ("video", "image")]
+        if not clips:
+            return []
+        if len(clips) == 1:
+            pairs = [(clips[0], 0.15), (clips[0], 0.85)]
+        else:
+            cut = max(0, self.nearest_cut(self.t)) if len(self.project.clips) > 1 else 0
+            a = self.project.clips[cut] if self.project.clips[cut].kind in ("video", "image") else clips[0]
+            nxt = self.project.clips[cut + 1] if cut + 1 < len(self.project.clips) else None
+            b = nxt if nxt is not None and nxt.kind in ("video", "image") and nxt is not a else \
+                next(c for c in clips if c is not a)
+            pairs = [(a, 0.5), (b, 0.5)]
+        d = os.path.join(LOG_DIR, "cards")
+        os.makedirs(d, exist_ok=True)
+        out = []
+        for k, (c, f) in enumerate(pairs):
+            if c.kind == "image" and not E.is_animated(c.path):
+                out.append(c.path)
+                continue
+            dst = os.path.join(d, f"card_{k}.png")
+            t = c.in_point + (c.out_point - c.in_point) * f if c.kind != "image" else 0.0
+            if E.export_frame(c, t, dst) and os.path.isfile(dst):
+                out.append(dst)
+        return out
+
+    def _card_pictures_changed(self, mode: int):
+        paths = []
+        if mode == 1:
+            paths = self._clip_card_frames()
+            if len(paths) < 2:
+                self.statusBar().showMessage("Add a clip or two to the timeline first — the cards show the samples "
+                                             "until then", 5000)
+        elif mode == 2:
+            exts = " ".join("*" + e for e in sorted(E.IMAGE_EXT))
+            paths, _ = QFileDialog.getOpenFileNames(self, "Choose two pictures for the transition cards (first = A, "
+                                                    "second = B)", self.settings.value("import_dir", ""),
+                                                    f"Pictures ({exts})")
+        got = set_card_pictures(paths)
+        if not got:
+            mode = 0
+            self.card_pics.blockSignals(True); self.card_pics.setCurrentIndex(0); self.card_pics.blockSignals(False)
+        self.settings.setValue("card_pictures_mode", mode)
+        self.settings.setValue("card_pictures", got)
+        self.transitions.fill()
 
     def apply_transition_here(self, kind: str):
         sel = self.timeline.sel
@@ -4338,7 +4535,8 @@ class MainWindow(QMainWindow):
         if playing:
             self.still_timer.stop()
             for d in list(decks) + list(self.preview.extra.values()):
-                if d._clip is not None and d._clip.kind == "image" and E.needs_grade(d._clip):
+                if d._clip is not None and d._clip.kind == "image" and E.needs_grade(d._clip) \
+                        and not E.is_animated(d._clip.path):
                     continue          # a graded photo doesn't change while playing
                 d.set_still(None)
         else:
@@ -4599,8 +4797,13 @@ class MainWindow(QMainWindow):
             show = live and tr.kind == "video" and c.kind != "audio"
             if show:
                 deck.apply_pip(c, t - c.start)
-                self._apply_live(deck, c, self._adjust_above(ti, t))
+                post = self._adjust_above(ti, t)
+                self._apply_live(deck, c, post)
                 if c.kind == "text":
+                    deck.text_lut = self._lut_for(c, post) if post else None
+                    if post and deck.text_lut is None and not playing and \
+                            E.grade_key(c, post) in getattr(self, "_lut_pending", ()):    # its colour table is on the way
+                        QTimer.singleShot(500, lambda: None if self.playing else self.render(self.t, False))
                     deck.text_frame(c, t - c.start)
                 f = E.fade_gain(c, t - c.start)
                 if f < 1.0:
@@ -4673,12 +4876,15 @@ class MainWindow(QMainWindow):
         self._luts[key] = None
         cc = c.copy()
         import threading
+        pending = self.__dict__.setdefault("_lut_pending", set())
+        pending.add(key)
 
         def work():
             try:
                 lut = E.grade_lut(cc, post)
             except Exception as ex:
                 log(f"grade LUT failed: {ex}"); lut = None
+            pending.discard(key)
             if lut is not None:
                 if len(self._luts) > 30:
                     self._luts.pop(next(iter(self._luts)), None)
@@ -4687,7 +4893,9 @@ class MainWindow(QMainWindow):
         return None
 
     def _apply_live(self, deck, c, post=()):
-        if c.kind == "video" and (E.needs_grade(c) or post):
+        if c.kind == "video" and E.video_alpha(c.path) and not (E.needs_grade(c) or post):
+            deck.set_live_grade(True)      # draws the frames itself, to keep a transparent video see-through
+        elif c.kind == "video" and (E.needs_grade(c) or post):
             only_mask = not post and not E.needs_grade(dataclasses.replace(c, mask="None", bg_remove=False))
             lut = True if only_mask else self._lut_for(c, post)
             if lut is not None:
@@ -4731,7 +4939,8 @@ class MainWindow(QMainWindow):
                                         mask_y=E.kf_value(c, "mask_y", lt, c.mask_y), keyframes={})
             if E.has_cutout(c) and not c.bg_color and deck in self.preview.decks:
                 c = dataclasses.replace(c, bg_color="#000000")
-            key = (repr(sorted(c.__dict__.items())), round(src_t, 2) if c.kind != "image" else 0,
+            key = (repr(sorted(c.__dict__.items())), round(src_t, 2) if c.kind != "image" else
+                   (round(E.gif_time(c.path, src_t), 2) if E.is_animated(c.path) else 0),
                    tuple((repr(sorted(a.__dict__.items())), amt) for a, amt in post))
             if deck.still_key == key:
                 continue

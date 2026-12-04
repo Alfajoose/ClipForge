@@ -37,7 +37,7 @@ import engine as E
 FORMAT = 1
 MANIFEST = "manifest.json"
 PACK_EXT = (".cfpack", ".zip")
-ALLOWED_FILES = (".json", ".cube", ".png", ".jpg", ".jpeg", ".webp", ".ttf", ".otf", ".txt", ".md")
+ALLOWED_FILES = (".json", ".cube", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ttf", ".otf", ".txt", ".md")
 MAX_PACK_BYTES = 200 * 1024 * 1024
 MAX_FILES = 2000
 
@@ -289,6 +289,7 @@ class Pack:
         self.enabled = True
         self.errors: list = []
         self.contents: dict = {}
+        self.items: dict = {}         # what it added, by kind (shown in the pack gallery)
         self.manifest: dict = {}
 
     def summary(self) -> str:
@@ -402,8 +403,8 @@ def _register(pack: Pack, m: dict):
     for it in _items(m, "stickers"):
         n = _name(it, {s[0] for s in B.STICKERS}, pack)
         p = pack.file(it.get("image", ""))
-        if not p.lower().endswith((".png", ".webp", ".jpg", ".jpeg")):
-            raise PackError(f"sticker “{n}” must be a .png, .webp or .jpg picture")
+        if not p.lower().endswith((".png", ".webp", ".jpg", ".jpeg", ".gif")):
+            raise PackError(f"sticker “{n}” must be a .png, .webp, .jpg or (moving) .gif picture")
         staged["stickers"].append((n, p))
     for it in _items(m, "fonts"):
         if not isinstance(it, dict):
@@ -457,6 +458,10 @@ def _register(pack: Pack, m: dict):
         D.PACK_PRESETS.append(n)
     for k in _ADDED:
         _ADDED[k] += [x[0] for x in staged[k]]
+    pack.items = {"looks": [x[0] for x in staged["looks"]], "transitions": [(x[0], x[1]) for x in staged["transitions"]],
+                  "text styles": [x[0] for x in staged["styles"]], "templates": [x[0] for x in staged["templates"]],
+                  "stickers": [x[0] for x in staged["stickers"]], "fonts": list(staged.get("font_names", [])),
+                  "export presets": [x[0] for x in staged["presets"]]}
     pack.contents = {"looks": len(staged["looks"]), "transitions": len(staged["transitions"]),
                      "text styles": len(staged["styles"]), "templates": len(staged["templates"]),
                      "stickers": len(staged["stickers"]), "fonts": len(staged["fonts"]),

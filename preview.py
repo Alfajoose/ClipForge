@@ -237,6 +237,10 @@ class Deck:
             boxw, boxh = (H, W) if rot in (90, 270) else (W, H)
             if not pm.isNull():
                 pm = pm.scaled(int(boxw), int(boxh), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self._anim_size = (pm.width(), pm.height())
+            self._anim_shown = -1
+            if E.is_animated(ip):
+                self._load_gif(ip)
             self.image.setPixmap(pm)
             self._place(self.image, pm.width(), pm.height(), clip, False)
             self.image.setVisible(True)
@@ -247,6 +251,16 @@ class Deck:
         self._clip = clip
         self._apply_crop(clip)
         self._layout_text(clip)
+
+    text_lut = None     # adjustment layers above a title: its colours go through their lookup table
+
+    def _graded(self, col: QColor) -> QColor:
+        lut = self.text_lut
+        if lut is None or lut is True:
+            return col
+        r, g_, b = col.red(), col.green(), col.blue()
+        o = lut[((b >> 2) << 12) | ((g_ >> 2) << 6) | (r >> 2)]
+        return QColor(int(o[0]), int(o[1]), int(o[2]), col.alpha())
 
     def text_frame(self, c: E.Clip, local: float):
         """Draw a text clip at `local` seconds into it, matching the export's animation."""
@@ -284,9 +298,12 @@ class Deck:
         path = QPainterPath()
         for i, ln in enumerate(lines):
             path.addText(cx - maxw / 2, cy - total / 2 + i * lh + fm.ascent(), font, ln)
-        self.tfill.setPath(path); self.tfill.setBrush(QColor(c.text_color))
+        g = self._graded
+        self.tfill.setPath(path); self.tfill.setBrush(g(QColor(c.text_color)))
         self.toutline.setPath(path)
-        self.toutline.setPen(QPen(QColor(0, 0, 0, 217), max(0, c.outline) * 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        self.toutline.setPen(QPen(g(QColor(0, 0, 0, 217)), max(0, c.outline) * 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        self.tshadow.setBrush(g(QColor(0, 0, 0, 140)))
+        self.tbox.setBrush(g(QColor(0, 0, 0, 128)))
         self.toutline.setVisible(c.outline > 0)
         self.tshadow.setPath(path.translated(4, 4)); self.tshadow.setVisible(c.shadow)
         self.tbox.setRect(cx - maxw / 2 - 18, cy - total / 2 - 18, maxw + 36, total + 36)
@@ -315,6 +332,45 @@ class Deck:
             self._live = True
             self.video.setOpacity(0.0)     # keep it running (it feeds the frames), but draw ours instead
 
+    # ---- animated pictures (GIF): the frame for the clip's time is swapped in as it plays
+    def _load_gif(self, path):
+        if getattr(self, "_anim_path", None) == path:
+            return
+        from PySide6.QtGui import QImageReader
+        self._anim_path, self._anim_frames = path, []
+        r = QImageReader(path)
+        delays = E.gif_delays(path)
+        total = 0
+        while len(self._anim_frames) < len(delays):
+            img = r.read()
+            if img.isNull():
+                break
+            total += img.width() * img.height() * 4
+            if total > 400 * 1024 * 1024:      # a huge GIF: show what fits
+                break
+            self._anim_frames.append(img)
+        ends, t = [], 0.0
+        for d in delays[:len(self._anim_frames)]:
+            t += d
+            ends.append(t)
+        self._anim_ends = ends
+
+    def animate(self, clip: E.Clip, local: float):
+        """Show the right frame of an animated GIF (same timing as the export: it loops)."""
+        if clip.kind != "image" or not getattr(self, "_anim_frames", None) or self._anim_path != E.media_path(clip):
+            return
+        import bisect
+        ends = self._anim_ends
+        t = E.gif_time(clip.path, clip.src_at(local))
+        i = min(len(ends) - 1, bisect.bisect_right(ends, t))
+        if i == self._anim_shown:
+            return
+        self._anim_shown = i
+        w, h = self._anim_size
+        if w > 0 and h > 0:
+            self.image.setPixmap(QPixmap.fromImage(self._anim_frames[i]).scaled(
+                w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+
     def _on_frame(self, frame):
         if not self._live or self._lut is None or self._live_busy or self._clip is None:
             return
@@ -334,6 +390,10 @@ class Deck:
             arr = np.frombuffer(img.constBits(), np.uint8, count=bpl * h).reshape(h, bpl // 4, 4)[:, :w]
             out = np.ascontiguousarray(E.apply_lut(arr, self._lut) if self._lut is not True else arr)
             c = self._clip
+            if c.kind == "video" and not E.has_cutout(c) and E.video_alpha(c.path):
+                m = self._live_matte(c, frame, w, h, alpha=True)     # a transparent video's own see-through parts
+                if m is not None:
+                    out = np.ascontiguousarray(cutout_rgba(out, m, "" if self.overlay else "#000000", None))
             if E.has_cutout(c) and c.kind == "video":
                 m = self._live_matte(c, frame, w, h)
                 if m is not None:
@@ -369,13 +429,15 @@ class Deck:
         finally:
             self._live_busy = False
 
-    def _live_matte(self, c, frame, w, h):
-        """The background-removal matte for this video frame, scaled to (w, h)."""
+    def _live_matte(self, c, frame, w, h, alpha=False):
+        """The background-removal matte for this video frame, scaled to (w, h).
+        alpha: the see-through parts of a transparent video instead."""
         import numpy as np
         from PySide6.QtGui import QImage
-        if getattr(self, "_matte_key", None) != c.matte:
-            self._matte_key = c.matte
-            self._matte_pv = X.preview_matte(c.matte)
+        mk = ("alpha", c.path) if alpha else c.matte
+        if getattr(self, "_matte_key", None) != mk or (alpha and self._matte_pv is None):
+            self._matte_key = mk
+            self._matte_pv = X.alpha_preview(c.path) if alpha else X.preview_matte(c.matte)
         pv = self._matte_pv
         if pv is None:
             return None
@@ -414,6 +476,7 @@ class Deck:
 
     def apply_motion(self, clip: E.Clip, local: float):
         """Zoom & pan (and free angle) of a main-track clip, same maths as the export."""
+        self.animate(clip, local)
         frame, zoom = self._motion_tf(clip, local)
         # same order as the export: reframe, turn, then zoom & pan (so zooming in hides the corners)
         self.motion.setTransform(frame * self._turn(clip, local) * zoom)
@@ -564,6 +627,7 @@ class Deck:
         """Position/size/opacity of an overlay clip (picture-in-picture), keyframes included."""
         W, H = self.preview.W, self.preview.H
         self.reset_effect()
+        self.animate(clip, local)
         if clip.kind == "text":           # text positions itself (opacity keyframes in text_frame)
             self.container.setOpacity(1.0 if E.has_kf(clip, "opacity") else max(0.0, min(1.0, clip.opacity)))
             return

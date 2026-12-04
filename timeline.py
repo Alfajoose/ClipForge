@@ -499,12 +499,14 @@ class Timeline(QWidget):
     def join_edge_at(self, pos):
         """(key, side) when pos is on the left/right end of a transition tag (drag to change its length)."""
         for key, r in self.cut_rects():
-            if self.join_length(key) <= 0 or r.width() < 26:
+            if self.join_length(key) <= 0:
                 continue
             if r.top() - 3 <= pos.y() <= r.bottom() + 3:
-                if abs(pos.x() - r.left()) <= 5:
+                # a short tag (zoomed out) keeps its middle for the click that opens the menu
+                grab = 5 if r.width() >= 26 else 4
+                if r.left() - grab <= pos.x() <= r.left() + grab:
                     return key, -1
-                if abs(pos.x() - r.right()) <= 5:
+                if r.right() - grab <= pos.x() <= r.right() + grab:
                     return key, 1
         return None
 
@@ -960,6 +962,21 @@ class Timeline(QWidget):
                         p.drawLine(QPointF(xx, r.top() + 5), QPointF(xx, r.bottom() - 5))
             else:
                 p.drawPixmap(QPointF(r.center().x() - 9, r.center().y() - 9), ic)
+                if has and hl:
+                    p.setPen(QPen(QColor("#fff1dc"), 2))
+                    for xx in (r.left() + 1, r.right() - 1):
+                        p.drawLine(QPointF(xx, r.top() + 6), QPointF(xx, r.bottom() - 6))
+            if self._drag and self._drag.get("mode") == "tlen" and self._drag["key"] == key:
+                # the length while it is dragged, in a bubble above the tag (readable at any zoom)
+                bf = QFont(B.UI_FONT, 9, QFont.Bold)
+                txt = f"{dlen:.2f} s"
+                bw = QFontMetrics(bf).horizontalAdvance(txt) + 14
+                bub = QRectF(r.center().x() - bw / 2, r.top() - 24, bw, 19)
+                bp = QPainterPath(); bp.addRoundedRect(bub, 5, 5)
+                p.fillPath(bp, QColor("#1e1b19"))
+                p.setPen(QPen(QColor("#ffb020"), 1.2)); p.drawPath(bp)
+                p.setFont(bf); p.setPen(QColor("#ffd27a"))
+                p.drawText(bub, Qt.AlignCenter, txt)
 
         main = self.row_for(-1)
         if not self.project.clips:

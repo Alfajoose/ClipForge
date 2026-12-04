@@ -12,10 +12,12 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   circle open/close, zoom, pixelize, radial. Drag one from the *Transitions* tab onto a join
   (while you drag, every join lights up as a place to drop it), or press **Ctrl+Shift+T** for a crossfade at the playhead.
   Cutting a clip never adds a transition. Click a transition's orange tag to change or remove it, or drag its ends to change its length.
-  Each transition is a picture card; hover one to watch it play. Every transition, and clip fades, play live in the preview.
+  Each transition is a picture card; hover one to watch it play. *Cards show* picks what the cards play between: the
+  sample pictures, two frames of your own clips, or two pictures you choose. Every transition, and clip fades, play live in the preview.
   Transitions work on **every video track**, not just the main one: drop one between two clips on an overlay track and
   the clips overlap and blend (a picture-in-picture wipes, slides or dips to black on its own, leaving the rest of the frame alone).
-  The timeline tag shows each transition's **length**; drag either end of it to make it longer or shorter. The Length box and the
+  The timeline tag shows each transition's **length**; drag either end of it to make it longer or shorter (a bubble shows the
+  length as you drag, and short tags can be dragged too when zoomed out). The Length box and the
   menu only offer what can actually play (up to half of the shorter clip), and say what the limit is.
 - **Clip settings panel**: sections with an on/off tick, ↺ reset and ◇ keyframe-all buttons; sliders with
   exact number boxes next to them
@@ -61,8 +63,7 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Zoom & pan / Ken Burns** for main-track clips: one click for a slow zoom-in (or zoom-out) with a drift
 - **Adjustment layers** (Filters → *Add adjustment layer*, Ctrl+Alt+L): a clip on a video track whose look,
   LUT and colour settings change everything on the tracks below it for as long as it lasts. *Amount* (keyframable)
-  and fades blend the grade in and out. The paused and live preview show it on video and photos below
-  (titles below it are graded in the export and smooth playback)
+  and fades blend the grade in and out. The paused and live preview show it on the video, photos and titles below
 - **Free rotation**: *Angle* turns a clip by any amount (Position & size for overlays, titles and stickers;
   Zoom & pan for main-track clips, where zooming in hides the corners). Keyframe it to spin or tilt
 - **Looks**: one-click colour looks (Warm, Cool, Cinematic, Teal & orange, Vintage, Noir…) with a strength slider,
@@ -92,7 +93,10 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Text templates**: intro title, lower third, 3-2-1 countdown, chapter, quote, breaking news, subscribe, the end —
   several animated titles placed at once, each one editable
 - **Stickers**: hearts, stars, likes, fire, arrows, a highlight circle, *Subscribe*, *NEW!*, *Wow!* and more; they pop in
-  and fade out, and can be moved and resized on the preview like any overlay
+  and fade out, and can be moved and resized on the preview like any overlay. **Moving stickers** (beating heart, spinning
+  star, bouncing arrow, ringing bell, twinkle, fire flicker) loop for as long as they last
+- **Moving overlays**: animated **GIFs** play and loop for the length of their clip, and **transparent video**
+  (WebM with alpha, ProRes 4444, QuickTime Animation…) keeps its see-through parts — in the preview and the export
 - **Export presets** as one-click cards: YouTube 1080p / 4K, TikTok / Reels / Shorts, Instagram post and square,
   WhatsApp, GIF, MP3. The dialog shows the expected file size and can fill empty bars with a blurred copy
 - **Size limit**: keep the file under 16 MB (WhatsApp), 10 MB (Discord), 25 MB (email) or any size you type
@@ -149,7 +153,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   *Update now*, which downloads and runs the new installer for you
 - **Content packs** (File → Content packs…): add looks, transitions, title styles, templates, stickers, fonts
   and export presets by installing a `.cfpack` — double-click it, drop it on the window or use *Install…*.
-  Packs are data only (no code), so they're safe to share, and they're ready to use as soon as they're installed. See [Content packs](#content-packs) below
+  Packs are data only (no code), so they're safe to share, and they're ready to use as soon as they're installed.
+  The window's **gallery** shows a card for everything the selected pack adds (looks on a sample picture, transitions,
+  title styles, stickers, fonts, presets); double-click one to use it. See [Content packs](#content-packs) below
 
 ## Install
 Download **`ClipForge-Setup-<version>.exe`** from the [latest release](https://github.com/Alfajoose/ClipForge/releases/latest)
@@ -318,7 +324,7 @@ ClipForge from starting.
 | `transitions` | Transitions drawn from a **shape**: a formula of `x` and `y` (0..1 across and down the frame, plus `aspect`, `pi`, `e`) giving 0..1. The new clip appears where the shape is lowest first. Allowed: `+ - * / % **`, `sin cos tan atan atan2 abs sqrt exp log pow floor ceil min max hypot mod lt gt step clip where mix`. `softness` (0.002–0.5) blurs the edge |
 | `text_styles` | Title styles: `text`, `text_color`, `text_size`, `outline`, `shadow`, `text_box`, `text_anim` (`none` `fade` `slide` `pop` `type`), `pip_x`, `pip_y`, `font`, `bold` |
 | `text_templates` | Several titles/stickers added at once; each item takes the style keys plus `at`, `dur`, `sticker`, `pip_scale` |
-| `stickers` | PNG / JPG / WebP images in the Stickers list |
+| `stickers` | PNG / JPG / WebP images, or a moving GIF, in the Stickers list |
 | `fonts` | TTF / OTF fonts for titles (used by the export too) |
 | `export_presets` | One-click export settings; `resolution` is `WxH` or one of the export window's sizes |
 

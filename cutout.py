@@ -126,6 +126,47 @@ def preview_matte(matte: str):
         return None
 
 
+_ALPHA_JOBS: dict = {}
+
+
+def alpha_preview(path: str):
+    """The see-through parts of a transparent video (WebM alpha, ProRes 4444…) as a small matte for the
+    live preview — Qt's player drops them. Made once in the background: None until it is ready.
+    Same shape as preview_matte: (frames (n, h, w) uint8, fps, start)."""
+    import threading
+    if not E.video_alpha(path):
+        return None
+    key = _key(path, 0, 0)
+    raw = os.path.join(data_dir("mattes"), f"alpha_{key}.raw")
+    meta = os.path.splitext(raw)[0] + ".json"
+    if os.path.isfile(meta):
+        return preview_matte(raw)
+    if key not in _ALPHA_JOBS:
+        def work():
+            try:
+                info = E.probe(path)
+                fps = min(MAX_FPS, info.fps or 30.0) or 30.0
+                w0, h0 = info.width or 640, info.height or 360
+                sc = min(1.0, 320 / max(w0, h0))
+                pw, ph = max(2, int(w0 * sc)), max(2, int(h0 * sc))
+                tmp = raw + ".part"
+                r = subprocess.run([E.find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                                    *E.alpha_decoder(path), "-i", os.path.abspath(path), "-an",
+                                    "-vf", f"fps={fps:.4f},format=rgba,alphaextract,scale={pw}:{ph}",
+                                    "-pix_fmt", "gray", "-f", "rawvideo", tmp],
+                                   capture_output=True, timeout=600, creationflags=E._NO_WINDOW)
+                n = os.path.getsize(tmp) // (pw * ph) if r.returncode == 0 and os.path.isfile(tmp) else 0
+                if n:
+                    os.replace(tmp, raw)
+                    with open(meta, "w", encoding="utf-8") as f:
+                        json.dump({"n": n, "pw": pw, "ph": ph, "fps": fps, "start": 0.0}, f)
+            except Exception:
+                pass
+        _ALPHA_JOBS[key] = threading.Thread(target=work, daemon=True)
+        _ALPHA_JOBS[key].start()
+    return None
+
+
 def make_cutout(c, progress=lambda f: None, cancel=lambda: False) -> dict:
     """Compute the matte for clip c's source range. Returns the fields to set on the clip:
     {matte, matte_start, matte_end, matte_fps}. Cached: the same file and range is never redone."""

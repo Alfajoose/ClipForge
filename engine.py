@@ -322,7 +322,58 @@ def fade_gain(c, local: float) -> float:
 
 def has_cutout(c) -> bool:
     """Background removal is on and its matte has been made."""
-    return bool(c.bg_remove and c.matte and os.path.isfile(c.matte) and c.kind in ("video", "image"))
+    return bool(c.bg_remove and c.matte and os.path.isfile(c.matte) and c.kind in ("video", "image")
+                and not (c.kind == "image" and is_animated(c.path)))
+
+
+_ALPHA: dict = {}
+_DECODERS: set | None = None
+
+
+def _decoders() -> set:
+    global _DECODERS
+    if _DECODERS is None:
+        try:
+            out = run_quiet([find_ffmpeg(), "-hide_banner", "-decoders"]).stdout.decode("utf-8", "replace")
+            _DECODERS = {ln.split()[1] for ln in out.splitlines() if len(ln.split()) > 1 and ln.startswith(" V")}
+        except Exception:
+            _DECODERS = set()
+    return _DECODERS
+
+
+def video_alpha(path: str) -> str:
+    """Does this video have see-through parts? "" (no), "vp9" / "vp8" (WebM with alpha, needs the libvpx
+    decoder) or "yes" (ProRes 4444, QuickTime Animation, PNG-in-MOV… the normal decoder keeps it)."""
+    if not path or os.path.splitext(path)[1].lower() in IMAGE_EXT | AUDIO_EXT:
+        return ""
+    try:
+        key = (os.path.abspath(path), os.path.getmtime(path))
+    except OSError:
+        return ""
+    if key not in _ALPHA:
+        res = ""
+        try:
+            out = run_quiet([find_ffmpeg(), "-hide_banner", "-i", path]).stderr.decode("utf-8", "replace")
+            vline = next((ln for ln in out.splitlines() if "Video:" in ln), "")
+            if re.search(r"alpha_mode\s*:\s*1", out):
+                res = "vp8" if "vp8" in vline else "vp9"
+            elif re.search(r"\b(yuva\w*|rgba\w*|argb|bgra|abgr|gbrap\w*|ya8|ya16\w*)\b", vline) and \
+                    not re.search(r"\b(h264|hevc|mjpeg)\b", vline):
+                res = "yes"
+        except Exception:
+            res = ""
+        _ALPHA[key] = res
+    return _ALPHA[key]
+
+
+def alpha_decoder(path: str) -> list:
+    """Input options that keep a video's transparency (WebM alpha needs the libvpx decoder)."""
+    a = video_alpha(path)
+    if a in ("vp8", "vp9"):
+        dec = "libvpx-vp9" if a == "vp9" else "libvpx"
+        if dec in _decoders():
+            return ["-c:v", dec]
+    return []
 
 
 def needs_grade(c) -> bool:
@@ -485,8 +536,12 @@ def still_command(c, src_t: float, out: str, max_w: int = 960, post=()) -> tuple
     v.append("format=rgba")
     ff = find_ffmpeg()
     args = [ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
+    if c.kind == "video":
+        args += alpha_decoder(c.path)
     if c.kind != "image":
         args += ["-ss", f"{max(0.0, src_t):.4f}"]
+    elif is_animated(c.path):
+        args += ["-ss", f"{gif_time(c.path, src_t):.4f}"]
     args += ["-i", os.path.abspath(media_path(c))]
     if cut and c.kind == "video":
         args += ["-ss", f"{max(0.0, src_t - c.matte_start):.4f}", "-i", os.path.abspath(c.matte)]
@@ -1574,6 +1629,69 @@ def _hex_to_ff(color: str) -> str:
     return "0x" + c if re.fullmatch(r"[0-9a-fA-F]{6}", c) else "white"
 
 
+_GIF_CACHE: dict = {}
+
+
+def gif_delays(path: str) -> list:
+    """Frame lengths (seconds) of a GIF file — more than one means it moves. [] if it isn't a GIF."""
+    try:
+        key = (os.path.abspath(path), os.path.getmtime(path))
+    except OSError:
+        return []
+    if key in _GIF_CACHE:
+        return _GIF_CACHE[key]
+    out = []
+    try:
+        with open(path, "rb") as f:
+            d = f.read(64 * 1024 * 1024)
+        if d[:3] != b"GIF":
+            raise ValueError
+        i = 13
+        if d[10] & 0x80:
+            i += 3 * (2 << (d[10] & 7))
+        delay = 0.1
+        while i < len(d):
+            b = d[i]
+            if b == 0x3B:                      # trailer
+                break
+            if b == 0x21:                      # extension: graphic control holds the next frame's delay
+                if d[i + 1] == 0xF9 and d[i + 2] >= 4:
+                    cs = d[i + 4] | (d[i + 5] << 8)
+                    delay = cs / 100.0 if cs >= 2 else 0.1   # browsers show 0/1 as 0.1 s too
+                i += 2
+                while i < len(d) and d[i]:
+                    i += d[i] + 1
+                i += 1
+            elif b == 0x2C:                    # image: header, optional colour table, then data blocks
+                fl = d[i + 9]
+                i += 10
+                if fl & 0x80:
+                    i += 3 * (2 << (fl & 7))
+                i += 1
+                while i < len(d) and d[i]:
+                    i += d[i] + 1
+                i += 1
+                out.append(delay)
+                delay = 0.1
+            else:
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    _GIF_CACHE[key] = out
+    return out
+
+
+def is_animated(path: str) -> bool:
+    """An animated picture (a GIF with more than one frame): it plays and loops for as long as its clip lasts."""
+    return bool(path) and path.lower().endswith(".gif") and len(gif_delays(path)) > 1
+
+
+def gif_time(path: str, t: float) -> float:
+    """Where in one loop of an animated GIF the time t falls."""
+    total = sum(gif_delays(path)) or 1.0
+    return max(0.0, t) % total
+
+
 def media_path(c) -> str:
     """The picture file to read for c (a photo with its background removed reads the cut-out)."""
     return c.matte if c.kind == "image" and has_cutout(c) else c.path
@@ -1597,11 +1715,16 @@ def _add_input(args: list, c: Clip, fps: int, W: int = 1920, H: int = 1080, hwde
     sdur = max(c.duration, 2.0 / max(1, fps))
     if c.kind == "text":
         args += ["-f", "lavfi", "-t", f"{sdur:.4f}", "-i", f"color=c=black@0.0:s={W}x{H}:r={fps},format=rgba"]
+    elif c.kind == "image" and media_path(c).lower().endswith(".gif"):
+        # GIFs (moving or not) go through the GIF reader, looped for as long as the clip lasts
+        args += ["-stream_loop", "-1", "-t", f"{sdur:.4f}", "-i", os.path.abspath(media_path(c))]
     elif c.kind == "image":
         args += ["-loop", "1", "-framerate", str(fps), "-t", f"{sdur:.4f}", "-i", os.path.abspath(media_path(c))]
     else:
-        if hwdec and c.kind == "video":       # decode on the graphics card too (falls back by itself)
+        dec = alpha_decoder(c.path) if c.kind == "video" else []
+        if hwdec and c.kind == "video" and not dec:       # decode on the graphics card too (falls back by itself)
             args += ["-hwaccel", "auto"]
+        args += dec
         args += ["-ss", f"{c.in_point:.4f}", "-t", f"{c.out_point - c.in_point:.4f}", "-i", os.path.abspath(c.path)]
 
 

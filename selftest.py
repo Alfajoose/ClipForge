@@ -693,6 +693,7 @@ def run_selftest(app, win, app_module) -> None:
             packs_test()
             angle_test()
             adjust_test()
+            moving_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1014,6 +1015,133 @@ def run_selftest(app, win, app_module) -> None:
         rt_ = E.Project.from_dict(json.loads(json.dumps(win.project.to_dict())))
         check([c_.kind for t_ in rt_.tracks for c_ in t_.clips] == ["adjust"], "adjustment layers are saved in the project")
         win._restore(saved_[0]); win.undo_stack[:], win.redo_stack[:] = saved_[1], saved_[2]; win.dirty = saved_[3]
+
+    def pump_until(cond, sec=20.0):
+        import time as time_
+        end_ = time_.time() + sec
+        while time_.time() < end_:
+            app.processEvents()
+            if cond():
+                return True
+            time_.sleep(0.03)
+        return bool(cond())
+
+    def moving_test():
+        """Moving GIFs, moving stickers, transparent video, graded titles, the pack gallery, card pictures,
+        short transition tags."""
+        import numpy as np
+        import ui_base as B
+        from PySide6.QtGui import QColor
+        # a GIF that is red for 0.5 s then green for 0.5 s, looping
+        gif_ = os.path.join(work, "blink.gif")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x48:r=10:d=0.5", "-f", "lavfi",
+                     "-i", "color=lime:s=64x48:r=10:d=0.5", "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0",
+                     "-loop", "0", gif_], timeout=60)
+        png_ = os.path.join(work, "photo.png")
+        check(E.is_animated(gif_) and len(E.gif_delays(gif_)) >= 2 and not E.is_animated(png_)
+              and abs(sum(E.gif_delays(gif_)) - 1.0) < 0.15, f"a moving GIF is recognised ({E.gif_delays(gif_)})")
+        blue_ = os.path.join(work, "mv_blue.png")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=320x180", "-frames:v", "1", blue_])
+        P_ = E.Project(width=320, height=180, fps=30)
+        P_.clips = [E.Clip(path=blue_, kind="image", src_duration=3600, has_audio=False, out_point=2.0)]
+        g_ = E.Clip(path=gif_, kind="image", src_duration=3600, has_audio=False, out_point=2.0, src_w=64, src_h=48)
+        g_.start, g_.pip_scale = 0.0, 0.5
+        P_.tracks = [E.Track(kind="video", clips=[g_])]
+        o_ = os.path.join(work, "moving.mp4")
+        ar_, aw_ = E.build_export_command(P_, o_, "MP4 (H.264)", "Fast")
+        rr_ = E.run_quiet(ar_, cwd=aw_, timeout=120)
+
+        def px_(path_, t_, x_=160, y_=90):
+            b_ = E.run_quiet([ff, "-v", "error", "-ss", f"{t_}", "-i", path_, "-frames:v", "1", "-f", "rawvideo",
+                              "-pix_fmt", "rgb24", "-"], timeout=60).stdout or b""
+            return np.frombuffer(b_, np.uint8).reshape(180, 320, 3)[y_, x_].astype(int) if len(b_) == 172800 else None
+        a1, a2, a3 = px_(o_, 0.2), px_(o_, 0.7), px_(o_, 1.2)
+        check(rr_.returncode == 0 and a1 is not None and a1[0] > 180 and a1[1] < 80 and a2[1] > 180 and a2[0] < 80
+              and a3[0] > 180 and a3[1] < 80, f"a moving GIF plays and loops in the export ({a1}, {a2}, {a3})")
+        # the live preview swaps in the same frames
+        key_ = ("selftest", "gif")
+        d_ = win.preview.overlay_deck(key_)
+        try:
+            d_.load(-7, g_)
+            cols_ = []
+            for t_ in (0.2, 0.7, 1.2):
+                d_.animate(g_, t_)
+                im_ = d_.image.pixmap().toImage()
+                cols_.append(im_.pixelColor(im_.width() // 2, im_.height() // 2).getRgb()[:3] if not im_.isNull() else None)
+            check(None not in cols_ and cols_[0][0] > 180 and cols_[1][1] > 180 and cols_[1][0] < 80 and cols_[2][0] > 180,
+                  f"the preview plays the GIF with the same timing ({cols_})")
+        finally:
+            win.preview.free_overlay(key_)
+        # moving stickers are saved as looping GIFs
+        sp_ = B.sticker_path("Beating heart")
+        check(sp_.endswith(".gif") and len(E.gif_delays(sp_)) == B.ANIM_FRAMES and "Spinning star" in [n for n, *_ in B.STICKERS],
+              f"moving stickers are offered and saved as GIFs ({sp_})")
+        # transparent video (ProRes 4444): left half red, right half see-through
+        tv_ = os.path.join(work, "alpha.mov")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x36:r=10:d=1,format=rgba,"
+                     "geq=r=255:g=0:b=0:a='if(lt(X,32),255,0)'", "-c:v", "prores_ks", "-profile:v", "4444",
+                     "-pix_fmt", "yuva444p10le", tv_], timeout=60)
+        check(E.video_alpha(tv_) == "yes" and not E.video_alpha(o_), f"transparent video is recognised ({E.video_alpha(tv_)!r})")
+        P_.tracks = [E.Track(kind="video", clips=[E.Clip(path=tv_, kind="video", src_duration=1.0, has_audio=False,
+                                                          out_point=1.0, src_w=64, src_h=36)])]
+        P_.tracks[0].clips[0].start, P_.tracks[0].clips[0].pip_scale = 0.0, 1.0
+        rr_ = E.run_quiet(E.build_export_command(P_, o_, "MP4 (H.264)", "Fast")[0], cwd=aw_, timeout=120)
+        l_, r_ = px_(o_, 0.5, 80), px_(o_, 0.5, 240)
+        check(rr_.returncode == 0 and l_ is not None and l_[0] > 180 and l_[2] < 80 and r_[2] > 180 and r_[0] < 80,
+              f"a transparent video's see-through parts show what is below ({l_}, {r_})")
+        import cutout as X
+        ok_ = pump_until(lambda: X.alpha_preview(tv_) is not None, 30)
+        mp_ = X.alpha_preview(tv_)
+        check(ok_ and mp_ is not None and mp_[0][0][:, :mp_[0].shape[2] // 4].min() > 200
+              and mp_[0][0][:, -mp_[0].shape[2] // 4:].max() < 50,
+              "the live preview gets the transparent video's see-through parts")
+        # a title under an adjustment layer takes its colours in the live preview
+        saved_ = (win.project.to_dict(), list(win.undo_stack), list(win.redo_stack), win.dirty)
+        try:
+            tx_ = E.Clip.text_clip("Graded", 2.0); tx_.start = 0.0; tx_.text_color = "#ff0000"
+            ad_ = E.Clip.adjust_clip(2.0); ad_.start = 0.0; ad_.grayscale = True
+            P2 = E.Project(width=320, height=180, fps=30)
+            P2.clips = [E.Clip(path=blue_, kind="image", src_duration=3600, has_audio=False, out_point=2.0)]
+            P2.tracks = [E.Track(kind="video", clips=[tx_]), E.Track(kind="video", clips=[ad_])]
+            win._restore(P2.to_dict())
+            win.pause(); win.t = 0.5
+
+            def title_col():
+                win.render(0.5, False, True)
+                d2 = win.preview.extra.get((0, 0))
+                return d2.tfill.brush().color().getRgb()[:3] if d2 is not None else None
+            pump_until(lambda: (title_col() or (255, 0, 0))[1] > 20, 20)
+            tc_ = title_col()
+            check(tc_ is not None and abs(tc_[0] - tc_[1]) < 20 and abs(tc_[1] - tc_[2]) < 20,
+                  f"a title below an adjustment layer is graded in the preview ({tc_})")
+        finally:
+            win._restore(saved_[0]); win.undo_stack[:], win.redo_stack[:] = saved_[1], saved_[2]; win.dirty = saved_[3]
+        # the transition cards can show your own pictures
+        a_img = os.path.join(work, "card_a.png"); b_img = os.path.join(work, "card_b.png")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=0xff00ff:s=64x36", "-frames:v", "1", a_img])
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=0x00ffff:s=64x36", "-frames:v", "1", b_img])
+        B.set_card_pictures([a_img, b_img])
+        sa_, sb_ = B.transition_shots("fade", 112, 64)
+        ca_, cb_ = sa_.toImage().pixelColor(5, 5).getRgb()[:3], sb_.toImage().pixelColor(5, 5).getRgb()[:3]
+        B.set_card_pictures([])
+        s0_ = B.transition_shots("fade", 112, 64)[0].toImage().pixelColor(5, 5).getRgb()[:3]
+        check(ca_[0] > 220 and ca_[1] < 40 and cb_[1] > 220 and cb_[0] < 40 and s0_ != ca_,
+              f"transition cards show the pictures you choose, then the samples again ({ca_}, {cb_}, {s0_})")
+        check(win.card_pics.count() == 3, "the transition panel offers sample / clip / chosen pictures")
+        # the pack gallery shows a card for everything in the selected pack
+        import packs as PK
+        dlg_ = app_module.PacksDialog(win)
+        try:
+            st_ = next((p_ for p_ in PK.LOADED if p_.id == "starter"), None)
+            for i_ in range(dlg_.tree.topLevelItemCount()):
+                if dlg_.tree.topLevelItem(i_).data(0, Qt.UserRole) == "starter":
+                    dlg_.tree.setCurrentItem(dlg_.tree.topLevelItem(i_))
+            kinds_ = {dlg_.gallery.item(i_).data(Qt.UserRole)[0] for i_ in range(dlg_.gallery.count())}
+            check(st_ is not None and dlg_.gallery.count() == sum(st_.contents.values())
+                  and {"looks", "transitions", "stickers", "export presets"} <= kinds_,
+                  f"the pack gallery shows what the pack adds ({dlg_.gallery.count()} cards, {sorted(kinds_)})")
+        finally:
+            dlg_.close(); dlg_.deleteLater()
 
     def batch4_test():
         """Auto captions, silence / filler removal, audio clean-up, loudness, volume line."""
