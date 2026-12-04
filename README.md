@@ -30,6 +30,10 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Tool row** above the timeline, all icons (hover for the name and shortcut): Select, Split tool, Hand, Zoom, undo / redo,
   split, delete left / right, delete, freeze, reverse, mirror, crop, silences, detach audio, marker, record,
   then the switches Magnet, Snap, Link, Hover preview and Smooth 4K (lit up when on) and the timeline zoom
+- **Group clips** (Ctrl+G, or right-click): grouped clips select, move and delete together, across tracks too.
+  Ctrl+Shift+G ungroups. A ⧉ in the clip's label shows it is grouped
+- **Lock a track** (the padlock in the track header, or Ctrl+Shift+K): its clips can't be selected, moved, trimmed,
+  split or deleted, nothing can be dropped on it, and linked moves on the main track leave it alone
 - **Drag & drop** files from File Explorer onto the media panel (imports them), the timeline (places them where you
   drop), or anywhere else on the window (adds them to the end). Dropping a folder imports everything in it
 - **Clip settings in tabs**: Edit (speed, fades, transition, rotate & crop), Audio, Look (looks, LUTs, colour, green screen),
@@ -71,7 +75,7 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   ones back instantly). Pausing or editing switches back to the live preview. File menu → *Smooth playback*
 - **HDR phone video** (iPhone / Android "HDR", HLG and Dolby Vision / HDR10 PQ) is converted to normal colour, so it
   doesn't look grey and washed out — in the preview, the export and everywhere else
-- **Colour scopes** (View → *Colour scopes*, Ctrl+Shift+K): waveform, RGB parade, vectorscope with a skin-tone
+- **Colour scopes** (View → *Colour scopes*, Ctrl+Alt+K): waveform, RGB parade, vectorscope with a skin-tone
   line, and histogram of what the preview shows, updated while you grade and while it plays
 - **Big projects stay quick**: the timeline is drawn from a cache while playing, so hundreds of clips don't slow
   playback down
@@ -187,6 +191,8 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Ctrl+D | Duplicate clip |
 | Ctrl+A | Select all |
 | Ctrl+Shift+A | Deselect all |
+| Ctrl+G | Group the selected clips (they select and move together) |
+| Ctrl+Shift+G | Ungroup |
 | Ctrl+L | Link audio and overlays to the clip under them |
 | M | Add / remove marker |
 | N | Toggle snapping |
@@ -238,6 +244,7 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Shift+T | Show / hide video thumbnails |
 | Shift+M | Mute the selected clip's track |
 | Shift+H | Hide the selected clip's track |
+| Ctrl+Shift+K | Lock the selected clip's track (press again to unlock) |
 | Ctrl+Shift+V | Add video track |
 | Ctrl+Alt+A | Add audio track |
 
@@ -254,7 +261,7 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | K | Add / remove a keyframe on the selected setting (one with a ◇ button) |
 | Shift+K | Remove that keyframe |
 | Alt+← / Alt+→ | Previous / next keyframe of the clip |
-| Ctrl+Shift+K | Colour scopes |
+| Ctrl+Alt+K | Colour scopes |
 
 **Workspace**
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from ui_base import *  # noqa: F401,F403
 import ui_base as B
-from PySide6.QtGui import QPolygonF
+from PySide6.QtGui import QPolygonF, QBrush
 
 
 
@@ -28,7 +28,8 @@ class Timeline(QWidget):
     zoomChanged = Signal()
     markersChanged = Signal()
     contextRequested = Signal(object)         # clip ref (or None) under a right-click
-    keyMenuRequested = Signal(object, float)  # right-click on a keyframe ◆: (clip ref, key time in clip)
+    keyMenuRequested = Signal(object, float)
+    lockedClicked = Signal(int)               # a click landed on a clip of a locked track  # right-click on a keyframe ◆: (clip ref, key time in clip)
 
     RULER_H = 30
     HEADER = 128
@@ -89,7 +90,8 @@ class Timeline(QWidget):
     # ---------- selection
     @property
     def sel(self):
-        return self._sel
+        r = self._sel
+        return None if r and 0 <= r[0] < len(self.project.tracks) and self.project.tracks[r[0]].locked else r
 
     @sel.setter
     def sel(self, ref):
@@ -126,11 +128,25 @@ class Timeline(QWidget):
             self.selectionChanged.emit()
 
     def selection(self):
-        """All selected clip refs."""
-        refs = [r for r in self.multi if self.clip_of(r) is not None]
-        if self.sel and self.clip_of(self.sel) is not None and self.sel not in refs:
+        """All selected clip refs (never a clip on a locked track)."""
+        refs = [r for r in self.multi if self.clip_of(r) is not None and not self.is_locked(r)]
+        if self.sel and self.clip_of(self.sel) is not None and self.sel not in refs and not self.is_locked(self.sel):
             refs.append(self.sel)
         return refs
+
+    def is_locked(self, ref):
+        return bool(ref) and 0 <= ref[0] < len(self.project.tracks) and self.project.tracks[ref[0]].locked
+
+    def group_of(self, ref):
+        """Every clip ref in the same group as ref (just [ref] when it isn't grouped)."""
+        c = self.clip_of(ref)
+        if c is None or not c.group:
+            return [ref] if c is not None else []
+        out = [(-1, i) for i, x in enumerate(self.project.clips) if x.group == c.group]
+        for ti, tr in enumerate(self.project.tracks):
+            if not tr.locked:
+                out += [(ti, i) for i, x in enumerate(tr.clips) if x.group == c.group]
+        return out
 
     def ref_of(self, clip):
         for i, c in enumerate(self.project.clips):
@@ -143,7 +159,7 @@ class Timeline(QWidget):
         return None
 
     def select_clips(self, clips):
-        refs = [r for r in (self.ref_of(c) for c in clips) if r]
+        refs = [r for r in (self.ref_of(c) for c in clips) if r and not self.is_locked(r)]
         self.multi = refs
         self.sel = refs[-1] if refs else None
         self.selectionChanged.emit()
@@ -383,6 +399,8 @@ class Timeline(QWidget):
         for ref, rect, c in reversed(self.items()):
             if not rect.adjusted(-6, 0, 6, 0).contains(pos) or abs(pos.y() - (rect.bottom() - 7)) > 7:
                 continue
+            if self.is_locked(ref):
+                continue
             for kt in self.key_times(c):
                 if abs(rect.left() + kt * self.pps - pos.x()) <= 6:
                     return ref, self.t_of(rect.left()), kt
@@ -390,9 +408,16 @@ class Timeline(QWidget):
 
     def item_at(self, pos):
         for ref, rect, _c in reversed(self.items()):
-            if rect.contains(pos):
+            if rect.contains(pos) and not self.is_locked(ref):
                 return ref
         return None
+
+    def locked_at(self, pos):
+        """Track index when pos is on a clip of a locked track, else -1."""
+        for ref, rect, _c in reversed(self.items()):
+            if rect.contains(pos):
+                return ref[0] if self.is_locked(ref) else -1
+        return -1
 
     # main-track helpers (kept for transitions & file drops)
     def clip_rects(self):
@@ -494,15 +519,16 @@ class Timeline(QWidget):
         if row["kind"] not in ("video", "audio"):
             return []
         tr = self.project.tracks[row["ti"]]
-        bw, bh = 34, 26
+        bw, bh = 26, 26
         y = row["y"] + row["h"] - bh - 4
         out, x = [], 8
         if tr.kind == "video":
-            out.append(("hide", QRectF(x, y, bw, bh), "hover" if not tr.hidden else "eye_off", not tr.hidden)); x += bw + 4
-        out.append(("mute", QRectF(x, y, bw, bh), "volume" if not tr.muted else "silence", not tr.muted)); x += bw + 4
-        if tr.kind == "audio" and x + bw <= self.HEADER - bw - 10:
-            out.append(("duck", QRectF(x, y, bw, bh), "duck", tr.duck)); x += bw + 4
-        out.append(("delete", QRectF(self.HEADER - bw - 8, y, bw, bh), "close", True))
+            out.append(("hide", QRectF(x, y, bw, bh), "hover" if not tr.hidden else "eye_off", not tr.hidden)); x += bw + 3
+        out.append(("mute", QRectF(x, y, bw, bh), "volume" if not tr.muted else "silence", not tr.muted)); x += bw + 3
+        out.append(("lock", QRectF(x, y, bw, bh), "lock" if tr.locked else "unlock", tr.locked)); x += bw + 3
+        if tr.kind == "audio" and x + bw <= self.HEADER - bw - 6:
+            out.append(("duck", QRectF(x, y, bw, bh), "duck", tr.duck)); x += bw + 3
+        out.append(("delete", QRectF(self.HEADER - bw - 4, y, bw, bh), "close", True))
         return out
 
     def add_track_rect(self):
@@ -734,6 +760,8 @@ class Timeline(QWidget):
             badges.append("T")
         if c.reversed_from:
             badges.append("◀◀")
+        if c.group:
+            badges.append("⧉")
         if badges:
             label = "[" + " ".join(badges) + "] " + label
         fm = QFontMetrics(QFont(B.UI_FONT, 10))
@@ -867,10 +895,13 @@ class Timeline(QWidget):
                               else QColor(255, 255, 255, 60), 1.4, Qt.DashLine))
                 p.setBrush(Qt.NoBrush); p.drawPath(slot)
                 continue
-            self._paint_clip(p, c, rect, ref == self.sel or ref in self.multi, W, vis=vis)
+            self._paint_clip(p, c, rect, (ref == self.sel or ref in self.multi) and not self.is_locked(ref), W, vis=vis)
             tr = self.project.tracks[ref[0]] if ref[0] >= 0 else None
             if tr is not None and (tr.hidden or tr.muted and tr.kind == "audio"):
                 p.fillRect(rect, QColor(23, 20, 18, 150))
+        for r in rows:                 # locked tracks: hatched over, clips can't be touched
+            if r["kind"] in ("video", "audio") and self.project.tracks[r["ti"]].locked:
+                p.fillRect(QRectF(self.HEADER, r["y"], W, r["h"]), QBrush(QColor(255, 255, 255, 26), Qt.BDiagPattern))
 
         # transition markers on the main track
         fm = QFontMetrics(QFont(B.UI_FONT, 9, QFont.Bold))
@@ -1093,7 +1124,7 @@ class Timeline(QWidget):
                 p.setPen(QColor(126, 119, 108)); p.setFont(QFont(B.UI_FONT, 8))
                 p.drawText(QRectF(12, r["y"] + 22, self.HEADER - 18, 16), Qt.AlignLeft | Qt.AlignVCenter, sub)
             for action, br, label, active in self.header_buttons(r):
-                off = not active and action in ("hide", "mute")        # hidden / muted: shown in the accent
+                off = (not active and action in ("hide", "mute")) or (active and action == "lock")  # shown in the accent
                 p.setPen(QPen(QColor(ACCENT), 1) if off else Qt.NoPen)
                 p.setBrush(QColor(58, 34, 22) if off else QColor(52, 48, 43))
                 p.drawRoundedRect(br.adjusted(0.5, 0.5, -0.5, -0.5), 2, 2)
@@ -1252,6 +1283,16 @@ class Timeline(QWidget):
             self.update()
             self.contextRequested.emit(ref)
             return
+        if ref is None and e.button() == Qt.LeftButton:
+            lti = self.locked_at(pos)
+            if lti >= 0:
+                self.lockedClicked.emit(lti)
+        if ref is not None and ref not in self.selection():
+            members = self.group_of(ref)
+            if len(members) > 1:          # a grouped clip: the whole group gets selected
+                self.multi = members
+                self._sel = ref
+                self.selectionChanged.emit()
         group = ref is not None and ref in self.selection() and len(self.selection()) > 1
         if group:
             self.multi = self.selection()
@@ -1347,7 +1388,7 @@ class Timeline(QWidget):
         if row["kind"] == "music":
             return None
         tr = self.project.tracks[row["ti"]]
-        if (tr.kind == "audio") != is_audio:
+        if (tr.kind == "audio") != is_audio or tr.locked:
             return None
         t = self.snap_start(t0, c.duration, exclude=ref)
         return {"kind": "track", "ti": row["ti"], "time": t, "row": row}
@@ -1445,7 +1486,7 @@ class Timeline(QWidget):
             d["mode"] = "box"
         if d["mode"] == "box":
             d["rect"] = QRectF(d["p0"], pos).normalized()
-            self.multi = [ref for ref, rect, _c in self.items() if rect.intersects(d["rect"])]
+            self.multi = [ref for ref, rect, _c in self.items() if rect.intersects(d["rect"]) and not self.is_locked(ref)]
             self.sel = self.multi[-1] if self.multi else None
             self.selectionChanged.emit()
             self.update()
@@ -1577,6 +1618,7 @@ class Timeline(QWidget):
         if moved is None:
             return
         copy_ = moved.copy()
+        copy_.group = ""
         if tr == -1:
             if d.get("live"):
                 # it slid along the main track live: the copy fills the place it left
@@ -1739,6 +1781,8 @@ class Timeline(QWidget):
         if row["kind"] == "music":
             return (-2, 0.0)
         tr = self.project.tracks[row["ti"]]
+        if tr.locked:
+            return None
         if tr.kind == "audio" and "audio" not in kinds and "video" not in kinds:
             return None
         if tr.kind == "video" and kinds == {"audio"}:

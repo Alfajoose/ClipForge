@@ -755,6 +755,34 @@ def run_selftest(app, win, app_module) -> None:
         tl.sel = (-1, 1); tl.multi = [(-1, 1)]; key("Shift+Del")
         check(len(P.clips) == 2 and abs(P.duration - 4.0) < 1e-3, f"Shift+Delete ripple deletes ({P.duration:.2f}s)")
         win.timeline.magnet = True
+        # grouping: Ctrl+G ties clips together, a click selects the group, Ctrl+Shift+G unties them
+        P.tracks.append(E.Track(kind="video", name="V2"))
+        for st_ in (0.0, 1.0):
+            P.tracks[-1].clips.append(E.Clip(path=img, kind="image", src_duration=3600.0, has_audio=False,
+                                             out_point=0.8, start=st_))
+        win._refresh_all(); ti_ = len(P.tracks) - 1
+        tl.multi = [(-1, 0), (ti_, 1)]; tl.sel = (ti_, 1)
+        key("Ctrl+G")
+        g_ = P.clips[0].group
+        check(g_ and P.tracks[ti_].clips[1].group == g_, "Ctrl+G groups clips across tracks")
+        tl.sel = None
+        tl.zoom_to_fit(); QApplication.processEvents()
+        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, tl.rect_of((ti_, 1)).center().toPoint())
+        check(sorted(tl.selection()) == sorted([(-1, 0), (ti_, 1)]), f"clicking a grouped clip selects the group "
+              f"({tl.selection()})")
+        key("Ctrl+Shift+G")
+        check(not P.clips[0].group and not P.tracks[ti_].clips[1].group, "Ctrl+Shift+G ungroups")
+        # track lock: nothing on it can be selected, deleted or split
+        tl.sel = (ti_, 0); key("Ctrl+Shift+K")
+        check(P.tracks[ti_].locked and tl.sel is None, "Ctrl+Shift+K locks the selected clip's track")
+        n_ = len(P.tracks[ti_].clips)
+        key("Ctrl+A"); check(all(r_[0] != ti_ for r_ in tl.selection()), "select all leaves a locked track alone")
+        key("Delete"); win.seek(0.4); tl.sel = None; key("Ctrl+K")
+        check(len(P.tracks[ti_].clips) == n_, "a locked track's clips can't be deleted or split")
+        QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, tl.rect_of((ti_, 1)).center().toPoint())
+        check(not tl.selection(), "clicking a locked clip doesn't select it")
+        check(E.Project.from_dict(P.to_dict()).tracks[ti_].locked, "the lock is saved with the project")
+        key("Ctrl+Shift+K"); check(not P.tracks[ti_].locked, "Ctrl+Shift+K again unlocks it")
         le = QLineEdit(win); le.show(); le.setFocus(); QApplication.processEvents()
         n_ = len(P.clips)
         for k_ in (Qt.Key_Space, Qt.Key_S, Qt.Key_J):

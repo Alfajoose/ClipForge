@@ -68,7 +68,7 @@ ICON_FILES = {
     "delete": "trash-2", "marker": "bookmark", "crop": "crop", "mirror": "flip-horizontal-2", "mic": "mic", "speech": "speech", "beat": "drum", "track": "scan-face", "edit_text": "text-cursor-input",
     "fx_copy": "clipboard-copy", "fx_paste": "clipboard-paste",
     "magnet": "magnet", "snap": "align-center-vertical", "link": "link", "hover": "eye",
-    "fit": "unfold-horizontal", "hand": "hand", "zoom_in": "zoom-in", "zoom_out": "zoom-out", "music": "music",
+    "fit": "unfold-horizontal", "hand": "hand", "lock": "lock", "unlock": "lock-open", "group": "group", "zoom_in": "zoom-in", "zoom_out": "zoom-out", "music": "music",
     "more": "ellipsis", "gear": "settings", "cc": "captions", "silence": "volume-off", "duck": "audio-lines",
     "import": "import", "title": "type", "grid": "layout-grid", "list": "list", "freeze": "snowflake",
     "reverse": "rewind", "detach": "unplug", "transition": "blend", "filter": "wand-sparkles",

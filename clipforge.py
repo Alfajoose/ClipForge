@@ -450,6 +450,7 @@ class MainWindow(QMainWindow):
         self.timeline.filesDropped.connect(self.on_files_dropped)
         self.timeline.addTrackRequested.connect(self.add_track_menu)
         self.timeline.trackAction.connect(self.on_track_action)
+        self.timeline.lockedClicked.connect(self._on_locked_click)
         self.timeline.transitionRequested.connect(self.on_transition_request)
         self.timeline.trackTransitionRequested.connect(self.on_track_transition_request)
         self.timeline.bladeRequested.connect(self.on_blade)
@@ -572,6 +573,9 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         when(act(m, "Select &all clips", lambda: self.timeline.select_all(), "Ctrl+A"), has_clips)
         when(act(m, "Deselect all", self.deselect_all, "Ctrl+Shift+A"), has_sel)
+        when(act(m, "&Group clips", self.group_clips, "Ctrl+G"), lambda: len(self.timeline.selection()) > 1)
+        when(act(m, "Ungroup clips", self.ungroup_clips, "Ctrl+Shift+G"),
+             lambda: any((self.timeline.clip_of(r) or E.Clip(path="")).group for r in self.timeline.selection()))
         m.addSeparator()
         act(m, "Add / remove marker", self.toggle_marker, "M")
 
@@ -612,6 +616,8 @@ class MainWindow(QMainWindow):
              lambda: bool(self.timeline.sel and self.timeline.sel[0] >= 0))
         when(act(tk, "Hide selected clip's track", lambda: self._sel_track_action("hide"), "Shift+H"),
              lambda: bool(self.timeline.sel and self.timeline.sel[0] >= 0))
+        when(act(tk, "Lock / unlock track", self.toggle_track_lock, "Ctrl+Shift+K"),
+             lambda: bool(self.timeline.sel and self.timeline.sel[0] >= 0) or self._lock_target() is not None)
         tk.addSeparator()
         act(tk, "Taller tracks", lambda: self.timeline.set_track_scale(self.timeline.track_scale + 0.2), "Ctrl+Up")
         act(tk, "Shorter tracks", lambda: self.timeline.set_track_scale(self.timeline.track_scale - 0.2), "Ctrl+Down")
@@ -661,7 +667,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self.hover_act = act(m, "Hover preview", lambda: self.hover_btn.toggle())
         self.hover_act.setCheckable(True)
-        act(m, "Colour scopes (waveform, vectorscope, histogram)", self.show_scopes, "Ctrl+Shift+K")
+        act(m, "Colour scopes (waveform, vectorscope, histogram)", self.show_scopes, "Ctrl+Alt+K")
         m.addSeparator()
         z = sub(m, "&Zoom timeline")
         act(z, "Zoom in", lambda: self.timeline.zoom(1.5), ["=", "+", "Ctrl+=", "Ctrl++"])
@@ -824,6 +830,58 @@ class MainWindow(QMainWindow):
                                          "muted or hidden)", 3500)
             return
         self.on_track_action(sel[0], action)
+
+    def group_clips(self):
+        """Ctrl+G: the selected clips select and move together from now on."""
+        refs = self.timeline.selection()
+        if len(refs) < 2:
+            self.statusBar().showMessage("Select two or more clips (Ctrl/Shift-click or drag a box), then Ctrl+G", 3500)
+            return
+        self.snapshot()
+        gid = E.new_group_id()
+        for r in refs:
+            self.timeline.clip_of(r).group = gid
+        self._refresh_all()
+        self.timeline.multi = refs
+        self.statusBar().showMessage(f"Grouped {len(refs)} clips — click any of them to select the group "
+                                     "(Ctrl+Shift+G to ungroup)", 4000)
+
+    def ungroup_clips(self):
+        tl = self.timeline
+        gids = {tl.clip_of(r).group for r in tl.selection() if tl.clip_of(r).group}
+        if not gids:
+            self.statusBar().showMessage("The selection isn't grouped", 2500)
+            return
+        self.snapshot()
+        n = 0
+        for c in list(self.project.clips) + [c for tr in self.project.tracks for c in tr.clips]:
+            if c.group in gids:
+                c.group = ""; n += 1
+        self._refresh_all()
+        self.statusBar().showMessage(f"Ungrouped {n} clips", 2500)
+
+    def _on_locked_click(self, ti):
+        self._lock_hint = ti
+        if 0 <= ti < len(self.project.tracks):
+            self.statusBar().showMessage(f"“{self.project.tracks[ti].name}” is locked — click the lock in its header "
+                                         "or press Ctrl+Shift+K to unlock it", 4000)
+
+    def _lock_target(self):
+        ti = getattr(self, "_lock_hint", None)
+        return ti if ti is not None and 0 <= ti < len(self.project.tracks) else None
+
+    def toggle_track_lock(self):
+        """Ctrl+Shift+K: lock the selected clip's track; press again to unlock it."""
+        sel = self.timeline.sel
+        if sel and sel[0] >= 0 and not self.timeline.is_locked(sel):
+            ti = sel[0]
+        else:
+            ti = self._lock_target()
+        if ti is None:
+            self.statusBar().showMessage("Select a clip on an extra track to lock that track (the main track "
+                                         "can't be locked)", 3500)
+            return
+        self.on_track_action(ti, "lock")
 
     def apply_last_look(self):
         name = getattr(self, "_last_look", None)
@@ -1897,6 +1955,18 @@ class MainWindow(QMainWindow):
                 tr.hidden = not tr.hidden
             elif action == "mute":
                 tr.muted = not tr.muted
+            elif action == "lock":
+                tr.locked = not tr.locked
+                if tr.locked:            # nothing on a locked track stays selected
+                    tl = self.timeline
+                    tl.multi = [r for r in tl.multi if r[0] != ti]
+                    if tl.sel and tl.sel[0] == ti:
+                        tl._sel = tl.multi[-1] if tl.multi else None
+                    self._lock_hint = ti
+                    self._selection_changed()
+                self.statusBar().showMessage(
+                    f"“{tr.name}” locked — its clips can't be moved or changed (click the lock to unlock)"
+                    if tr.locked else f"“{tr.name}” unlocked", 3500)
             elif action == "duck":
                 tr.duck = not tr.duck
                 if tr.duck and self.project.duck == "off":
@@ -1964,7 +2034,7 @@ class MainWindow(QMainWindow):
             order.remove(prefer); order.insert(0, prefer)
         for i in order:
             tr = self.project.tracks[i]
-            if tr.kind == kind and all(c.start + c.duration <= t + 1e-3 or c.start >= t + dur - 1e-3
+            if tr.kind == kind and not tr.locked and all(c.start + c.duration <= t + 1e-3 or c.start >= t + dur - 1e-3
                                        for c in tr.clips):
                 return i
         return None
@@ -2012,6 +2082,8 @@ class MainWindow(QMainWindow):
         self.snapshot()
         proj, t = self.project, self.t
         pasted = []
+        regroup = {}                 # a pasted group is a new group, not part of the one it was copied from
+        fresh = lambda g: regroup.setdefault(g, E.new_group_id()) if g else ""
         # main-track clips go in after the clip under the playhead, in their original order
         mains = [e for e in self.clipboard if e["kind"] == "main"]
         if mains:
@@ -2021,13 +2093,13 @@ class MainWindow(QMainWindow):
             else:
                 pos = 0
             for e in mains:
-                c = e["clip"].copy(); c.gap_before = 0.0
+                c = e["clip"].copy(); c.gap_before = 0.0; c.group = fresh(c.group)
                 proj.clips.insert(pos, c); pos += 1
                 pasted.append(c)
         for e in self.clipboard:
             if e["kind"] == "main":
                 continue
-            c = e["clip"].copy()
+            c = e["clip"].copy(); c.group = fresh(c.group)
             c.start = t + e["offset"]
             ti = e["track"] if (0 <= e["track"] < len(proj.tracks) and proj.tracks[e["track"]].kind == e["kind"]) else None
             if ti is None or self._free_track(e["kind"], c.start, c.duration, prefer=ti) != ti:
@@ -2097,6 +2169,12 @@ class MainWindow(QMainWindow):
         if ref is not None:
             m.addAction("Duplicate", self.duplicate)
             m.addAction(make_icon("delete"), "Delete" + (f" {n} clips" if n > 1 else ""), self.delete_clip)
+            if n > 1:
+                m.addAction(make_icon("group"), f"Group {n} clips", self.group_clips)
+            if any((self.timeline.clip_of(r) or c).group for r in self.timeline.selection()):
+                m.addAction("Ungroup", self.ungroup_clips)
+            if ref[0] >= 0:
+                m.addAction(make_icon("lock"), "Lock this track", lambda: self.on_track_action(ref[0], "lock"))
             m.addSeparator()
             if c.kind == "video" and c.has_audio:
                 m.addAction("Detach audio", self.detach_audio)
@@ -2524,6 +2602,8 @@ class MainWindow(QMainWindow):
         st = proj.starts()
         cap = []
         for tr in proj.tracks:
+            if tr.locked:              # a locked track stays exactly where it is
+                continue
             for c in tr.clips:
                 for s0, m in zip(st, proj.clips):
                     if s0 - 1e-6 <= c.start < s0 + m.duration - 1e-6:
@@ -3235,7 +3315,7 @@ class MainWindow(QMainWindow):
     def _extra_sel_at_playhead(self):
         """Selected clip on an extra track, if the playhead is inside it."""
         sel = self.timeline.sel
-        if sel and sel[0] >= 0:
+        if sel and sel[0] >= 0 and not self.timeline.is_locked(sel):
             c = self.timeline.clip_of(sel)
             if c and c.start + 0.05 < self.t < c.start + c.duration - 0.05:
                 return sel, c
@@ -3246,6 +3326,8 @@ class MainWindow(QMainWindow):
         if c is None:
             # a clip on an extra track under the playhead? (top-most first)
             for ti, ci, cc in reversed(self.project.track_clips_at(self.t)):
+                if self.project.tracks[ti].locked:
+                    continue
                 if cc.start + 0.05 < self.t < cc.start + cc.duration - 0.05 and not self.project.clips:
                     sel, c = (ti, ci), cc
                     break
@@ -3509,7 +3591,7 @@ class MainWindow(QMainWindow):
         if sel and sel[0] >= 0 and self.timeline.clip_of(sel):
             self.snapshot()
             c = self.timeline.clip_of(sel)
-            b = c.copy(); b.start = c.start + c.duration
+            b = c.copy(); b.start = c.start + c.duration; b.group = ""
             lst = self.project.tracks[sel[0]].clips
             lst.append(b); lst.sort(key=lambda x: x.start)
             self.timeline.sel = (sel[0], lst.index(b))
@@ -3519,7 +3601,7 @@ class MainWindow(QMainWindow):
         if i < 0:
             return
         self.snapshot()
-        dup = self.project.clips[i].copy(); dup.gap_before = 0.0
+        dup = self.project.clips[i].copy(); dup.gap_before = 0.0; dup.group = ""
         self.project.clips.insert(i + 1, dup)
         self.timeline.selected = i + 1
         self._refresh_all()
@@ -5014,6 +5096,7 @@ SHORTCUTS = [
         ("Shift+Delete", "Ripple delete (closes the gap)"), ("Alt+drag", "Duplicate a clip as you drag it"),
         ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste at the playhead"), ("Ctrl+D", "Duplicate clip"),
         ("Ctrl+A", "Select all"), ("Ctrl+Shift+A", "Deselect all"),
+        ("Ctrl+G", "Group the selected clips (they select and move together)"), ("Ctrl+Shift+G", "Ungroup"),
         ("Ctrl+L", "Link audio and overlays to the clip under them"), ("M", "Add / remove marker"),
         ("N", "Toggle snapping"), (",", "Insert the media selected in the Media panel at the playhead"),
         ("Q / W", "Delete left / right of the playhead"), ("Ctrl+← / Ctrl+→", "Move clip earlier / later"),
@@ -5033,7 +5116,8 @@ SHORTCUTS = [
         ("+ / −", "Zoom in / out"), ("Shift+Z", "Fit the whole timeline"), ("Alt+Z", "Zoom to selection"),
         ("Ctrl+↑ / Ctrl+↓", "Taller / shorter tracks"), ("Shift+W", "Show / hide audio waveforms"),
         ("Shift+T", "Show / hide video thumbnails"), ("Shift+M", "Mute the selected clip's track"),
-        ("Shift+H", "Hide the selected clip's track"), ("Ctrl+Shift+V", "Add video track"),
+        ("Shift+H", "Hide the selected clip's track"),
+        ("Ctrl+Shift+K", "Lock the selected clip's track (press again to unlock)"), ("Ctrl+Shift+V", "Add video track"),
         ("Ctrl+Alt+A", "Add audio track")]),
     ("Text, captions & effects", [
         ("Ctrl+T", "Add text"), ("Ctrl+Shift+C", "Auto captions"), ("Ctrl+Alt+E", "Edit by text"),
@@ -5041,7 +5125,7 @@ SHORTCUTS = [
         ("Ctrl+5 / Ctrl+6 / Ctrl+7", "Effects / transitions / fonts and titles"),
         ("K", "Add / remove a keyframe on the selected setting (one with a ◇ button)"),
         ("Shift+K", "Remove that keyframe"), ("Alt+← / Alt+→", "Previous / next keyframe of the clip"),
-        ("Ctrl+Shift+K", "Colour scopes")]),
+        ("Ctrl+Alt+K", "Colour scopes")]),
     ("Workspace", [
         ("Ctrl+1 / 2 / 3 / 4", "Media / effects / audio / text panel"),
         ("Ctrl+Shift+F / F11", "Fullscreen preview (Esc to leave)"), ("Ctrl+`", "Show / hide the timeline"),

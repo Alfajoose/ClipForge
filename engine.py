@@ -1109,6 +1109,7 @@ class Clip:
     shadow: bool = True
     text_anim: str = "fade"           # none | fade | slide | pop | type
     reversed_from: str = ""           # original file when this clip plays a reversed copy
+    group: str = ""                   # clips with the same group id select and move together (Ctrl+G)
     stab_from: str = ""               # original file when this clip plays a stabilized copy
     stab_in: float = 0.0              # ... and where in the original that copy starts
     stab_level: str = ""              # Light | Medium | Strong
@@ -1244,6 +1245,11 @@ class Clip:
         return Clip(**asdict(self))
 
 
+def new_group_id() -> str:
+    import uuid
+    return uuid.uuid4().hex[:10]
+
+
 @dataclass
 class Track:
     """An extra track. Video tracks are layered over the main track (later tracks on top);
@@ -1254,6 +1260,7 @@ class Track:
     muted: bool = False
     hidden: bool = False
     duck: bool = False         # audio track: gets quieter under voice-overs (music tracks)
+    locked: bool = False       # locked: its clips can't be selected, moved, trimmed or deleted
 
     def end(self) -> float:
         return max((c.start + c.duration for c in self.clips), default=0.0)
@@ -1430,7 +1437,7 @@ class Project:
             tracks.append(Track(kind=t.get("kind", "video"), name=t.get("name", ""),
                                 clips=[mk(c) for c in t.get("clips", [])],
                                 muted=t.get("muted", False), hidden=t.get("hidden", False),
-                                duck=t.get("duck", False)))
+                                duck=t.get("duck", False), locked=t.get("locked", False)))
         p = cls(clips=clips, tracks=tracks)
         for k in ("music_path", "music_volume", "music_fade_out", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness", "media"):
             if k in d:
