@@ -115,6 +115,8 @@ jobs:
             $running = Get-Process ClipForge -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $old.Id }
             if ($v -eq $want -and $running) { break }
           }
+          $res = Join-Path $env:LOCALAPPDATA "ClipForge/update-result.txt"
+          if (Test-Path $res) { Write-Host "update helper result: $(Get-Content $res -Raw)" } else { Write-Host "update helper left no result" }
           $ilog = Join-Path $env:LOCALAPPDATA "ClipForge/update-install.log"
           if (Test-Path $ilog) { Get-Content $ilog -Tail 25 }
           $alog = Join-Path $env:LOCALAPPDATA "ClipForge/clipforge.log"

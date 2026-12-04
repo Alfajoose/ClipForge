@@ -5483,12 +5483,25 @@ class MainWindow(QMainWindow):
                 log(f"update: ended {n} helper process(es)")
         except Exception as ex:
             log(f"update: could not end helper processes: {ex}")
-        ok = QProcess.startDetached(path, ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/FORCECLOSEAPPLICATIONS",
-                                           "/LOGCLOSEAPPLICATIONS", f"/LOG={install_log}"])
-        if isinstance(ok, tuple):
-            ok = ok[0]
+        result_file = os.path.join(os.path.dirname(LOG_PATH), "update-result.txt")
+        try:
+            os.remove(result_file)
+        except OSError:
+            pass
+        ok = False
+        if sys.platform == "win32":
+            # a helper waits until ClipForge has really closed, then runs the installer and notes how it went
+            app_exe = sys.executable if getattr(sys, "frozen", False) else ""
+            ok = U.start_helper(U.helper_script(path, os.getpid(), install_log, result_file, app_exe))
+            log(f"update: helper started={ok}")
+        if not ok:
+            ok = QProcess.startDetached(path, U.SETUP_ARGS + [f"/LOG={install_log}"])
+            if isinstance(ok, tuple):
+                ok = ok[0]
         if not ok:
             return False
+        self.settings.setValue("update_setup", path)
+        self.settings.setValue("update_result", result_file)
         # remembered so the next start can tell whether the update went in
         self.settings.setValue("update_pending", (self._update_info or {}).get("version", "") or "?")
         self.settings.setValue("update_log", install_log)
@@ -5515,6 +5528,20 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Updated to ClipForge {U.VERSION}", 6000)
             return
         ilog = self.settings.value("update_log", "") or ""
+        setup = self.settings.value("update_setup", "") or ""
+        code, msg = U.read_result(self.settings.value("update_result", "") or "")
+        why = ""
+        if code is None and not msg:
+            why = "The installer never started (an antivirus or Windows may have stopped it)."
+        elif code is None:
+            why = "The installer was still waiting for ClipForge to close."
+        elif code == -2:
+            why = f"Windows would not start the installer: {msg}"
+        elif code in (1, 2, 5):
+            why = "The installer was cancelled (or permission to install was refused)."
+        elif code:
+            why = f"The installer stopped with error {code}."
+        log(f"update result: code={code} msg={msg!r}")
         tail = ""
         try:
             with open(ilog, encoding="utf-8", errors="replace") as f:
@@ -5524,15 +5551,26 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
         log(f"update to {want} did not install; installer log tail:\n{tail}")
+        have_setup = bool(setup) and os.path.isfile(setup)
         box = QMessageBox(QMessageBox.Warning, "Update",
                           f"The update to ClipForge {want} did not finish — you still have {U.VERSION}.\n\n"
-                          "You can run the installer yourself from the releases page."
+                          + (why + "\n\n" if why else "")
+                          + ("Click “Run the installer” to install it with its own window (you'll see what it does)."
+                             if have_setup else "You can run the installer yourself from the releases page.")
                           + (f"\n\nThe installer said:\n{tail}" if tail else ""), parent=self)
-        page_b = box.addButton("Open releases page", QMessageBox.AcceptRole)
+        run_b = box.addButton("Run the installer", QMessageBox.AcceptRole) if have_setup else None
+        page_b = box.addButton("Open releases page", QMessageBox.AcceptRole if not have_setup else QMessageBox.ActionRole)
         log_b = box.addButton("Show installer log", QMessageBox.ActionRole) if ilog and os.path.exists(ilog) else None
         box.addButton(QMessageBox.Close)
         box.exec()
         from PySide6.QtGui import QDesktopServices
+        if run_b is not None and box.clickedButton() is run_b:
+            # the normal installer wizard (not silent), started like a double-click; ClipForge closes for it
+            QDesktopServices.openUrl(QUrl.fromLocalFile(setup))
+            self.settings.setValue("update_pending", want)
+            self.settings.sync()
+            QTimer.singleShot(800, self.close)
+            return
         if box.clickedButton() is page_b:
             QDesktopServices.openUrl(QUrl(U.RELEASES_PAGE))
         elif log_b is not None and box.clickedButton() is log_b:
