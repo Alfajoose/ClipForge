@@ -159,7 +159,8 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 
 ## Install
 Download **`ClipForge-Setup-<version>.exe`** from the [latest release](https://github.com/Alfajoose/ClipForge/releases/latest)
-and run it. It installs for your user only (no admin rights needed), with a Start-menu shortcut, an uninstaller
+and run it. It asks whether to install **for all users** (in `C:\Program Files\ClipForge`; Windows asks for permission,
+also on each update) or **only for you** (in `%LOCALAPPDATA%\Programs\ClipForge`, no admin rights). It adds a Start-menu shortcut, an uninstaller
 (Settings → Apps) and `.cfproj` files opening in ClipForge. The app isn't code-signed, so Windows SmartScreen may say
 "Windows protected your PC": click **More info → Run anyway**.
 The portable `ClipForge-win64.zip` is still available if you'd rather not install.

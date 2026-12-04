@@ -146,8 +146,8 @@ jobs:
             Output/ClipForge-Setup-*.exe
             ClipForge-win64.zip
           body: |
-            **Download `ClipForge-Setup-1.0.${{ github.run_number }}.exe`** and run it. It installs for your user
-            (no admin rights), adds a Start-menu shortcut and an uninstaller, and ClipForge then updates itself
+            **Download `ClipForge-Setup-1.0.${{ github.run_number }}.exe`** and run it. Choose "all users" to put it
+            in Program Files, or "only for me" (no admin rights). It adds a Start-menu shortcut and an uninstaller, and ClipForge then updates itself
             when a new version comes out.
 
             Windows may show "Windows protected your PC" because the app isn't code-signed:

@@ -1,5 +1,6 @@
 ; ClipForge installer (Inno Setup 6). Built by CI:  iscc /DMyAppVersion=1.0.N installer.iss
-; Installs for the current user only (no administrator rights needed), so updates are quick.
+; Asks whether to install for everyone (C:\Program Files, needs admin) or just for you (no admin rights).
+; Updates keep the choice made the first time.
 
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
@@ -15,11 +16,11 @@ AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher=ClipForge
 AppPublisherURL=https://github.com/Alfajoose/ClipForge
 AppUpdatesURL=https://github.com/Alfajoose/ClipForge/releases
-DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 DisableDirPage=auto
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
