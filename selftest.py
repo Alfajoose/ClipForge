@@ -691,6 +691,7 @@ def run_selftest(app, win, app_module) -> None:
                   f"sectioned export has every frame ({nf}, expected {round(sp.duration * 30)})")
             shortcuts_test()
             packs_test()
+            angle_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -890,6 +891,74 @@ def run_selftest(app, win, app_module) -> None:
         finally:
             PK.user_dir = real_dir_
             PK.load_all(None)
+
+    def angle_test():
+        """Free, keyframable rotation: exports turn the picture the way the preview does."""
+        import numpy as np
+        red_ = os.path.join(work, "angle_red.png"); blue_ = os.path.join(work, "angle_blue.png")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=400x100", "-frames:v", "1", red_])
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=320x180", "-frames:v", "1", blue_])
+
+        def export_(P_, name_):
+            o_ = os.path.join(work, name_)
+            a_, w_ = E.build_export_command(P_, o_, "MP4 (H.264)", "Fast")
+            r_ = E.run_quiet(a_, cwd=w_, timeout=120)
+            return o_ if r_.returncode == 0 else None
+
+        def frame_(o_, t_):
+            b_ = E.run_quiet([ff, "-v", "error", "-ss", f"{t_}", "-i", o_, "-frames:v", "1", "-f", "rawvideo",
+                              "-pix_fmt", "rgb24", "-"], timeout=60).stdout or b""
+            return np.frombuffer(b_, np.uint8).reshape(180, 320, 3) if len(b_) == 320 * 180 * 3 else None
+
+        def is_red(px):
+            return px[0] > 150 and px[2] < 100
+
+        def mk(keys=None, angle=0.0):
+            P_ = E.Project(width=320, height=180, fps=30)
+            P_.clips = [E.Clip(path=blue_, kind="image", src_duration=3600, has_audio=False, out_point=2.0)]
+            o_ = E.Clip(path=red_, kind="image", src_duration=3600, has_audio=False, out_point=2.0, pip_scale=0.6)
+            o_.angle = angle
+            o_.keyframes = keys or {}
+            P_.tracks = [E.Track(kind="video", clips=[o_])]
+            return P_
+        f_ = frame_(export_(mk(angle=90), "angle90.mp4") or "", 1.0)
+        # a 192x48 bar turned a quarter: tall and thin through the middle
+        check(f_ is not None and is_red(f_[10, 160]) and is_red(f_[170, 160]) and not is_red(f_[90, 120])
+              and not is_red(f_[90, 200]), "an overlay turned 90° stands upright")
+        P_ = mk({"angle": [[0, 0], [1.0, 60]], "scale": [[0, 0.3], [1.0, 0.6]]})
+        f_ = frame_(export_(P_, "anglekf.mp4") or "", 0.5)
+        o_ = P_.tracks[0].clips[0]
+        a_, s_ = E.kf_value(o_, "angle", 0.5, 0), E.kf_value(o_, "scale", 0.5, 0.6)
+        bw_, bh_ = 320 * s_, 320 * s_ / 4
+        exp_ = np.zeros((180, 320), bool)
+        yy_, xx_ = np.mgrid[0:180, 0:320]
+        ca_, sa_ = np.cos(np.radians(a_)), np.sin(np.radians(a_))
+        u_ = (xx_ - 160) * ca_ + (yy_ - 90) * sa_
+        v_ = -(xx_ - 160) * sa_ + (yy_ - 90) * ca_
+        exp_ = (abs(u_) < bw_ / 2) & (abs(v_) < bh_ / 2)
+        got_ = (f_[:, :, 0] > 150) & (f_[:, :, 2] < 100) if f_ is not None else ~exp_
+        agree_ = (got_ == exp_).mean()
+        check(agree_ > 0.98, f"a spinning, growing overlay turns cleanly with no trail ({agree_:.3f})")
+        P_ = mk(); m_ = P_.clips[0]; m_.angle = 10; m_.zoom = 1.4; P_.tracks = []
+        f_ = frame_(export_(P_, "anglemain.mp4") or "", 1.0)
+        check(f_ is not None and min(f_[2, 2][2], f_[177, 317][2], f_[2, 317][2], f_[177, 2][2]) > 150,
+              "a turned main clip zoomed in has no black corners")
+        tc_ = E.Clip.text_clip(); tc_.text = "TURN"; tc_.out_point = 2.0; tc_.angle = -25; tc_.pip_x, tc_.pip_y = 0.7, 0.3
+        P_ = mk(); P_.tracks = [E.Track(kind="video", clips=[tc_])]
+        f_ = frame_(export_(P_, "angletext.mp4") or "", 1.0)
+        white_ = np.argwhere(f_.min(axis=2) > 200) if f_ is not None else np.zeros((0, 2))
+        cy_, cx_ = white_.mean(axis=0) if len(white_) else (0, 0)
+        check(len(white_) > 50 and abs(cx_ - 224) < 20 and abs(cy_ - 54) < 20,
+              f"a turned title stays where it was put ({cx_:.0f},{cy_:.0f})")
+        # the preview turns it the same way, and the setting is offered with a keyframe button
+        d_ = win.preview.decks[0]
+        o_ = mk({"angle": [[0, 0], [1.0, 60]]}).tracks[0].clips[0]
+        d_.apply_pip(o_, 0.5)
+        check(abs(d_.container.rotation() - 30) < 0.01, "the preview turns an overlay by its keyframed angle")
+        d_.reset_effect()
+        check(d_.container.rotation() == 0, "the angle is cleared for the next clip")
+        check(win.props.pip_a in win.props.kf_btns and win.props.zoom_a in win.props.kf_btns,
+              "Angle can be keyframed in the clip settings")
 
     def batch4_test():
         """Auto captions, silence / filler removal, audio clean-up, loudness, volume line."""

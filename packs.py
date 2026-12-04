@@ -276,7 +276,7 @@ _ADDED = {"looks": [], "transitions": [], "styles": [], "templates": [], "sticke
 
 TEXT_KEYS = {"text": str, "text_color": str, "text_size": (int, float), "outline": (int, float), "shadow": bool,
              "text_box": bool, "text_anim": str, "pip_x": (int, float), "pip_y": (int, float), "font": str,
-             "bold": bool}
+             "bold": bool, "angle": (int, float)}
 TEMPLATE_KEYS = dict(TEXT_KEYS, at=(int, float), dur=(int, float), sticker=str, pip_scale=(int, float))
 TEXT_ANIMS = {"none", "fade", "slide", "pop", "type"}
 

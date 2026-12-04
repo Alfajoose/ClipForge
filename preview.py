@@ -291,6 +291,10 @@ class Deck:
         self.tshadow.setPath(path.translated(4, 4)); self.tshadow.setVisible(c.shadow)
         self.tbox.setRect(cx - maxw / 2 - 18, cy - total / 2 - 18, maxw + 36, total + 36)
         self.tbox.setVisible(c.text_box)
+        px, py = W * E.kf_value(c, "x", local, c.pip_x), H * E.kf_value(c, "y", local, c.pip_y)
+        self.tgroup.setTransform(QTransform().translate(px, py)
+                                 .rotate(E.kf_value(c, "angle", local, c.angle) if E.has_angle(c) else 0.0)
+                                 .translate(-px, -py) if E.has_angle(c) else QTransform())
         if E.has_kf(c, "opacity"):
             alpha *= E.kf_value(c, "opacity", local, c.opacity)
         self.tgroup.setOpacity(max(0.0, min(1.0, alpha)))
@@ -409,11 +413,24 @@ class Deck:
         self.still_key = key
 
     def apply_motion(self, clip: E.Clip, local: float):
-        """Zoom & pan of a main-track clip (static or keyframed), same maths as the export."""
+        """Zoom & pan (and free angle) of a main-track clip, same maths as the export."""
+        frame, zoom = self._motion_tf(clip, local)
+        # same order as the export: reframe, turn, then zoom & pan (so zooming in hides the corners)
+        self.motion.setTransform(frame * self._turn(clip, local) * zoom)
+
+    def _turn(self, clip: E.Clip, local: float) -> QTransform:
+        """The main-track picture turned about the middle of the frame (export: rotate before zoompan)."""
+        if self.overlay or clip.kind not in ("video", "image") or not E.has_angle(clip):
+            return QTransform()
+        W, H = self.preview.W, self.preview.H
+        a = E.kf_value(clip, "angle", local, clip.angle)
+        return QTransform().translate(W / 2, H / 2).rotate(a).translate(-W / 2, -H / 2)
+
+    def _motion_tf(self, clip: E.Clip, local: float):
+        """(reframe, zoom & pan) transforms of a main-track clip."""
         W, H = self.preview.W, self.preview.H
         if self.overlay or clip.kind not in ("video", "image"):
-            self.motion.setTransform(QTransform())
-            return
+            return QTransform(), QTransform()
         tr = QTransform()
         if clip.reframe:
             S = picture_aspect(clip)
@@ -426,12 +443,11 @@ class Deck:
             tr = QTransform().scale(zr, zr).translate(-((W - pw) / 2 + x0 * pw), -((H - ph) / 2 + y0 * ph))
         z = max(1.0, E.kf_value(clip, "scale", local, clip.zoom))
         if z <= 1.0005:
-            self.motion.setTransform(tr)
-            return
+            return tr, QTransform()
         px = min(1.0, max(0.0, E.kf_value(clip, "x", local, clip.pan_x)))
         py = min(1.0, max(0.0, E.kf_value(clip, "y", local, clip.pan_y)))
         ox, oy = (W - W / z) * px, (H - H / z) * py
-        self.motion.setTransform(tr * QTransform().scale(z, z).translate(-ox, -oy))
+        return tr, QTransform().scale(z, z).translate(-ox, -oy)
 
     def update_blur(self, clip: E.Clip, src_t: float, enabled: bool):
         """Fill the letterbox bars with a blurred, zoomed copy of the picture."""
@@ -556,6 +572,7 @@ class Deck:
         c.setPos((E.kf_value(clip, "x", local, clip.pip_x) - 0.5) * W,
                  (E.kf_value(clip, "y", local, clip.pip_y) - 0.5) * H)
         c.setOpacity(max(0.0, min(1.0, E.kf_value(clip, "opacity", local, clip.opacity))))
+        c.setRotation(E.kf_value(clip, "angle", local, clip.angle) if E.has_angle(clip) else 0.0)
 
     def reset_effect(self):
         W, H = self.preview.W, self.preview.H
@@ -566,6 +583,7 @@ class Deck:
         c.setOpacity(1.0)
         c.setTransformOriginPoint(W / 2, H / 2)
         c.setScale(1.0)
+        c.setRotation(0.0)
         c.setVisible(True)
         self.fx.set()
 

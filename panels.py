@@ -260,6 +260,8 @@ class PropertiesPanel(QWidget):
         self.pip_s = dspin(2, 300, 5, 0, " %"); self._pip_s_row = keyed(slid(self.pip_s), "the size", self.pip_s)
         f.addRow("Size", self._pip_s_row)
         self.opac = dspin(0, 100, 5, 0, " %"); f.addRow("Opacity", keyed(slid(self.opac), "the opacity", self.opac))
+        self.pip_a = dspin(-720, 720, 5, 0, "°"); f.addRow("Angle", keyed(slid(self.pip_a), "the angle", self.pip_a))
+        self.pip_a.setToolTip("Turn it by any angle (clockwise). Keyframe it to spin.")
         presets = QWidget(); pg = QHBoxLayout(presets); pg.setContentsMargins(0, 0, 0, 0); pg.setSpacing(4)
         for label, vals, tip in (("Full", (50, 50, 100), "Fill the frame"),
                                  ("↖", (19, 20, 33), "Top-left corner"), ("↗", (81, 20, 33), "Top-right corner"),
@@ -277,6 +279,9 @@ class PropertiesPanel(QWidget):
         self.zoom_s = dspin(100, 400, 5, 0, " %"); f.addRow("Zoom", keyed(slid(self.zoom_s), "the zoom", self.zoom_s))
         self.panx = dspin(0, 100, 5, 0, " %"); f.addRow("Pan left/right", keyed(slid(self.panx), "the pan", self.panx))
         self.pany = dspin(0, 100, 5, 0, " %"); f.addRow("Pan up/down", keyed(slid(self.pany), "the pan", self.pany))
+        self.zoom_a = dspin(-720, 720, 5, 0, "°"); f.addRow("Angle", keyed(slid(self.zoom_a), "the angle", self.zoom_a))
+        self.zoom_a.setToolTip("Turn the picture by any angle (clockwise); zoom in to hide the corners.\n"
+                               "Keyframe it with the zoom for a spin or tilt.")
         zr = QWidget(); zh = QHBoxLayout(zr); zh.setContentsMargins(0, 0, 0, 0); zh.setSpacing(4)
         self.kenburns_b = QPushButton("Ken Burns"); self.kenburns_b.setToolTip("Slow zoom-in with a gentle drift across the whole clip")
         self.kenburns_b.clicked.connect(self._ken_burns)
@@ -466,9 +471,10 @@ class PropertiesPanel(QWidget):
               self.audio_box: (("volume", "muted", "denoise", "voice_enhance"), ("volume",), (self.vol,)),
               self.fade_box: (("fade_in", "fade_out"), (), ()),
               self.trans_box: (("transition", "transition_duration"), (), ()),
-              self.pip_box: (("pip_x", "pip_y", "pip_scale", "opacity"), ("x", "y", "scale", "opacity"),
-                             (self.pip_x, self.pip_y, self.pip_s, self.opac)),
-              self.zoom_box: (("zoom", "pan_x", "pan_y"), ("scale", "x", "y"), (self.zoom_s, self.panx, self.pany)),
+              self.pip_box: (("pip_x", "pip_y", "pip_scale", "opacity", "angle"), ("x", "y", "scale", "opacity", "angle"),
+                             (self.pip_x, self.pip_y, self.pip_s, self.opac, self.pip_a)),
+              self.zoom_box: (("zoom", "pan_x", "pan_y", "angle"), ("scale", "x", "y", "angle"),
+                              (self.zoom_s, self.panx, self.pany, self.zoom_a)),
               self.look_box: (("filter", "filter_strength", "lut_path"), (), ()),
               self.key_box: (("chroma_key", "key_color", "key_similarity", "key_blend"), (), ()),
               self.color_box: (("brightness", "contrast", "saturation", "grayscale"), (), ()),
@@ -489,7 +495,7 @@ class PropertiesPanel(QWidget):
             s.valueChanged.connect(self._commit)
         self.tsize.valueChanged.connect(self._commit)
         self.vol.valueChanged.connect(self._commit)
-        for w in (self.zoom_s, self.panx, self.pany):
+        for w in (self.zoom_s, self.panx, self.pany, self.zoom_a, self.pip_a):
             w.valueChanged.connect(self._commit)
         self.fstrength.valueChanged.connect(self._commit)
         for w in (self.reverb, self.bass, self.treble, self.mask_x, self.mask_y, self.mask_w, self.mask_h,
@@ -713,6 +719,7 @@ class PropertiesPanel(QWidget):
         self.start_s.setValue(clip.start)
         self.pip_x.setValue(clip.pip_x * 100); self.pip_y.setValue(clip.pip_y * 100)
         self.pip_s.setValue(clip.pip_scale * 100); self.opac.setValue(clip.opacity * 100)
+        self.pip_a.setValue(clip.angle); self.zoom_a.setValue(clip.angle)
         if where == "audio":
             self.audio_box.setEnabled(True)
         if self.text.toPlainText() != clip.text:
@@ -750,14 +757,17 @@ class PropertiesPanel(QWidget):
     def _kf_map(self):
         """widget -> (property, widget->value, value->widget) for the current kind of clip."""
         pct = (lambda v: v / 100.0, lambda v: v * 100.0)
+        deg = (lambda v: float(v), lambda v: float(v))
         m = {self.vol: ("volume",) + pct}
         if self.where == "overlay":
             m.update({self.pip_x: ("x",) + pct, self.pip_y: ("y",) + pct,
-                      self.pip_s: ("scale",) + pct, self.opac: ("opacity",) + pct})
+                      self.pip_s: ("scale",) + pct, self.opac: ("opacity",) + pct, self.pip_a: ("angle",) + deg})
         elif self.where == "text":
-            m = {self.pip_x: ("x",) + pct, self.pip_y: ("y",) + pct, self.opac: ("opacity",) + pct}
+            m = {self.pip_x: ("x",) + pct, self.pip_y: ("y",) + pct, self.opac: ("opacity",) + pct,
+                 self.pip_a: ("angle",) + deg}
         elif self.where == "main":
-            m.update({self.zoom_s: ("scale",) + pct, self.panx: ("x",) + pct, self.pany: ("y",) + pct})
+            m.update({self.zoom_s: ("scale",) + pct, self.panx: ("x",) + pct, self.pany: ("y",) + pct,
+                      self.zoom_a: ("angle",) + deg})
         if self.where in ("main", "overlay"):
             m.update({self.mask_x: ("mask_x",) + pct, self.mask_y: ("mask_y",) + pct})
         if self.where == "main":
@@ -806,6 +816,8 @@ class PropertiesPanel(QWidget):
             return c.volume
         if prop == "opacity":
             return c.opacity
+        if prop == "angle":
+            return c.angle
         if self.where == "main":
             return {"scale": c.zoom, "x": c.pan_x, "y": c.pan_y}[prop]
         return {"scale": c.pip_scale, "x": c.pip_x, "y": c.pip_y}[prop]
@@ -841,7 +853,7 @@ class PropertiesPanel(QWidget):
         if c is None:
             return
         d = E.Clip.text_clip() if c.kind == "text" else E.Clip(path="", kind=c.kind)
-        props = set(sec.kf_props) if c.kind != "text" or sec is not self.pip_box else {"x", "y", "opacity"}
+        props = set(sec.kf_props) if c.kind != "text" or sec is not self.pip_box else {"x", "y", "opacity", "angle"}
         if all(getattr(c, f) == getattr(d, f) for f in sec.fields) and not any(E.has_kf(c, p) for p in props):
             return
         self.aboutToChange.emit()
@@ -1038,6 +1050,7 @@ class PropertiesPanel(QWidget):
             if self.pip_x not in keyed: c.pip_x = self.pip_x.value() / 100
             if self.pip_y not in keyed: c.pip_y = self.pip_y.value() / 100
             if self.opac not in keyed: c.opacity = self.opac.value() / 100
+            if self.pip_a not in keyed: c.angle = self.pip_a.value()
         if self.where == "overlay":
             if self.pip_s not in keyed: c.pip_scale = self.pip_s.value() / 100
         if self.where in ("main", "overlay"):
@@ -1049,6 +1062,7 @@ class PropertiesPanel(QWidget):
             if self.zoom_s not in keyed: c.zoom = self.zoom_s.value() / 100
             if self.panx not in keyed: c.pan_x = self.panx.value() / 100
             if self.pany not in keyed: c.pan_y = self.pany.value() / 100
+            if self.zoom_a not in keyed: c.angle = self.zoom_a.value()
         if self.where == "overlay":
             c.chroma_key = self.key_on.isChecked()
             c.key_similarity = self.key_sim.value() / 100.0

@@ -55,10 +55,12 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Magnetic main track** (on by default). Turn it off to place clips freely and keep gaps (gaps export as black)
 - **Linkage**: overlays and audio clips move with the main clip they sit on
 - **Multiple tracks**: extra video tracks (picture-in-picture, logos, B-roll) and audio tracks
-- **Keyframes**: click the ◆ next to position, size, opacity, volume, zoom or pan to animate it.
+- **Keyframes**: click the ◆ next to position, size, opacity, angle, volume, zoom or pan to animate it.
   Set keys at different times and ClipForge animates between them. Keys show as ◆ on the clip; click one to jump to it.
   New keys **ease in and out** smoothly; right-click a ◆ to choose Smooth, Ease in, Ease out or Linear (or delete it)
 - **Zoom & pan / Ken Burns** for main-track clips: one click for a slow zoom-in (or zoom-out) with a drift
+- **Free rotation**: *Angle* turns a clip by any amount (Position & size for overlays, titles and stickers;
+  Zoom & pan for main-track clips, where zooming in hides the corners). Keyframe it to spin or tilt
 - **Looks**: one-click colour looks (Warm, Cool, Cinematic, Teal & orange, Vintage, Noir…) with a strength slider,
   plus your own `.cube` LUTs. Looks, colour and green screen show **live while the video plays**, and exactly when paused
 - **Edit right on the preview**: click a title or overlay to select it, drag it to move it (it snaps to the centre;

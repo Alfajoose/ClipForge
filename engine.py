@@ -5,6 +5,7 @@ This module has no GUI dependencies so it can be tested on its own.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -200,7 +201,7 @@ FILTERS = {
 }
 PACK_LOOK_LUTS: dict = {}      # look name -> .cube file of a content pack look (see packs.py)
 DUCK_LEVELS = {"Light": 0.55, "Medium": 0.3, "Strong": 0.12}
-KF_PROPS = ("scale", "x", "y", "opacity", "volume", "mask_x", "mask_y", "rx", "ry")
+KF_PROPS = ("scale", "x", "y", "opacity", "volume", "mask_x", "mask_y", "rx", "ry", "angle")
 
 
 EASES = {"linear": "Linear", "smooth": "Ease in && out", "in": "Ease in (speed up)", "out": "Ease out (slow down)",
@@ -276,6 +277,29 @@ def kf_expr(c, prop: str, default: float, var: str = "t") -> str:
 
 def has_kf(c, prop: str) -> bool:
     return bool(c.keyframes and c.keyframes.get(prop))
+
+
+def has_angle(c) -> bool:
+    """Is the clip turned by a free angle (fixed or keyframed)?"""
+    return abs(getattr(c, "angle", 0.0)) > 1e-3 or has_kf(c, "angle")
+
+
+def _even(v: float) -> int:
+    return max(2, int(math.ceil(v / 2)) * 2)
+
+
+def _rotate_filter(c, fill: str, box=None) -> str:
+    """ffmpeg rotate for the clip's angle (degrees, clockwise). fill: a colour ('black@0.0' = transparent; never 'none', which leaves the previous frame behind).
+    box=None keeps the frame size; 'fit' grows it to hold the whole turned picture (sized for the widest angle
+    when animated, so the size never changes mid-clip)."""
+    if has_kf(c, "angle"):
+        a = f"({kf_expr(c, 'angle', c.angle)})*PI/180"
+        size = ":ow='ceil(hypot(iw,ih)/2)*2':oh=ow" if box == "fit" else ""
+    else:
+        r = math.radians(c.angle)
+        a = f"{r:.6f}"
+        size = f":ow='ceil(rotw({r:.6f})/2)*2':oh='ceil(roth({r:.6f})/2)*2'" if box == "fit" else ""
+    return f"rotate=a='{a}'{size}:c={fill}:bilinear=1"
 
 
 def shift_keyframes(c, dt: float):
@@ -1111,6 +1135,7 @@ class Clip:
     pip_y: float = 0.5
     pip_scale: float = 1.0            # 1.0 = fit the whole frame
     opacity: float = 1.0
+    angle: float = 0.0                # free rotation in degrees, clockwise (keyframes: "angle")
     # crop, as fractions of the (rotated) source frame
     crop_l: float = 0.0
     crop_r: float = 0.0
@@ -1540,11 +1565,12 @@ def _add_input(args: list, c: Clip, fps: int, W: int = 1920, H: int = 1080, hwde
         args += ["-ss", f"{c.in_point:.4f}", "-t", f"{c.out_point - c.in_point:.4f}", "-i", os.path.abspath(c.path)]
 
 
-def _text_expr(c: Clip, dur: float):
-    """(alpha, x, y, fontsize) drawtext expressions for a text clip's animation."""
+def _text_expr(c: Clip, dur: float, centred: bool = False):
+    """(alpha, x, y, fontsize) drawtext expressions for a text clip's animation.
+    centred: draw around the middle of the layer (a turned title is moved to its place afterwards)."""
     A = min(0.5, dur / 3)
-    x = f"w*({kf_expr(c, 'x', c.pip_x)})-text_w/2"
-    y = f"h*({kf_expr(c, 'y', c.pip_y)})-text_h/2"
+    x = "w*0.5-text_w/2" if centred else f"w*({kf_expr(c, 'x', c.pip_x)})-text_w/2"
+    y = "h*0.5-text_h/2" if centred else f"h*({kf_expr(c, 'y', c.pip_y)})-text_h/2"
     alpha, size = "1", str(int(c.text_size))
     if has_kf(c, "scale"):
         size = f"{int(c.text_size)}*({kf_expr(c, 'scale', 1.0)})"
@@ -1570,6 +1596,7 @@ def _text_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: s
     """A text clip: transparent full-frame layer with the text drawn on it."""
     dur = c.duration
     v = [f"[{k}:v]setpts=PTS-STARTPTS,format=rgba"]
+    turned = has_angle(c)
     font = find_font_file(c.font, c.bold) or font_name
     fname = None
     if font:
@@ -1586,7 +1613,7 @@ def _text_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: s
             # time windows don't overlap, so two prefixes are never drawn at once
             steps = min(n, max(1, int(A * FPS) + 1))
             op = f"min(1,max(0,{kf_expr(c, 'opacity', c.opacity)}))" if has_kf(c, "opacity") else "1"
-            _a, tx, ty, tsz = _text_expr(c, dur)
+            _a, tx, ty, tsz = _text_expr(c, dur, turned)
             for j in range(steps):
                 i = 1 + round(j * (n - 1) / (steps - 1)) if steps > 1 else n
                 txt = f"text{k}_{j}.txt"
@@ -1599,8 +1626,15 @@ def _text_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: s
             txt = f"text{k}.txt"
             with open(os.path.join(workdir, txt), "w", encoding="utf-8") as fh:
                 fh.write(text)
-            alpha, x, y, size = _text_expr(c, dur)
+            alpha, x, y, size = _text_expr(c, dur, turned)
             v.append(_drawtext(c, fname, txt, x, y, size, alpha))
+    if turned:
+        # turn the title about its own middle, then put that middle where the title goes
+        D = _even(math.hypot(W, H))
+        v.append(f"pad={D}:{D}:(ow-iw)/2:(oh-ih)/2:color=black@0.0," + _rotate_filter(c, "black@0.0") + f"[trt{k}];"
+                 f"color=c=black@0.0:s={W}x{H}:r={FPS},format=rgba[trc{k}];"
+                 f"[trc{k}][trt{k}]overlay=x='W*({kf_expr(c, 'x', c.pip_x)})-w/2':y='H*({kf_expr(c, 'y', c.pip_y)})-h/2'"
+                 f":eval=frame:shortest=1:format=auto")
     v.append(f"setsar=1,fps={FPS},format={'yuva420p' if overlay else 'yuv420p'}")
     if c.fade_in > 0:
         v.append(f"fade=t=in:st=0:d={min(c.fade_in, dur):.3f}" + (":alpha=1" if overlay else ""))
@@ -1759,6 +1793,9 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
         v.append(f"scale={W}:{H}:force_original_aspect_ratio=decrease")
         v.append(f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black")
         v.append(f"setsar=1,fps={FPS},format=yuv420p")
+    if not overlay and has_angle(c):
+        # turn the frame first, so zooming in (below) hides the corners
+        v.append(_rotate_filter(c, "black"))
     if not overlay and (abs(c.zoom - 1) > 1e-3 or has_kf(c, "scale") or has_kf(c, "x") or has_kf(c, "y")):
         tv = f"on/{FPS}"
         Z = kf_expr(c, "scale", c.zoom, tv)
@@ -1794,7 +1831,13 @@ def _video_chain(k: int, c: Clip, W: int, H: int, FPS: int, font_name, workdir: 
         v.append(f"geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*min(1,max(0,{OP}))'")
     elif overlay and c.opacity < 0.999:
         v.append(f"colorchannelmixer=aa={max(0.0, c.opacity):.3f}")
-    if overlay and has_kf(c, "scale"):
+    if overlay and has_angle(c):
+        v.append("format=yuva420p," + _rotate_filter(c, "black@0.0", box="fit"))
+    if overlay and has_kf(c, "scale") and has_angle(c):
+        # the turned box was made at the largest size: shrink it by size / largest size, every frame
+        S = kf_expr(c, "scale", c.pip_scale)
+        v.append(f"scale=w='max(2,trunc(iw*({S})/{min(3.0, top):.5f}/2)*2)':h=-2:eval=frame")
+    elif overlay and has_kf(c, "scale"):
         S = kf_expr(c, "scale", c.pip_scale)
         # fit inside (W*S x H*S), keeping the aspect ratio; evaluated every frame
         v.append(f"scale=w='max(2,trunc(min({W}*({S}),{H}*({S})*iw/ih)/2)*2)':h=-2:eval=frame")

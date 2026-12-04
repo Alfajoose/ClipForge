@@ -2448,6 +2448,7 @@ class MainWindow(QMainWindow):
         for attr in ("rotation", "flip_h", "crop_l", "crop_r", "crop_t", "crop_b", "brightness", "contrast",
                      "saturation", "grayscale", "pip_x", "pip_y", "pip_scale", "opacity"):
             setattr(f, attr, getattr(c, attr))
+        f.angle = E.kf_value(c, "angle", local, c.angle)
         self.timeline.sel = ref
         inside = 0.05 < local < c.duration - 0.05
         if inside:
