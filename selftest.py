@@ -690,6 +690,7 @@ def run_selftest(app, win, app_module) -> None:
             check(abs(nf - round(sp.duration * 30)) <= 1,
                   f"sectioned export has every frame ({nf}, expected {round(sp.duration * 30)})")
             shortcuts_test()
+            packs_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -816,6 +817,79 @@ def run_selftest(app, win, app_module) -> None:
         if st.get("handled"):
             then(); return
         QTimer.singleShot(200, guarded(lambda: wait_bg(st, then)))
+
+    def packs_test():
+        """Content packs: the starter pack loads, its transitions export exactly as previewed, bad packs are refused."""
+        import packs as PK, zipfile, json, tempfile, numpy as np
+        import ui_base as B
+        st_ = next((p_ for p_ in PK.LOADED if p_.id == "starter"), None)
+        check(st_ is not None and st_.enabled and not st_.errors and st_.contents.get("transitions") == 6,
+              f"starter pack loads ({st_.errors if st_ else 'missing'})")
+        check("Clock wipe" in E.TRANSITIONS and "Warm print" in E.FILTERS and "Starburst" in B.PACK_STICKERS,
+              "pack transitions, looks and stickers are offered")
+        for n_, k_ in [(n_, k_) for n_, k_ in E.TRANSITIONS.items() if k_.startswith("pk_")]:
+            r_ = E.run_quiet([ff, "-v", "error", "-f", "lavfi", "-i", "color=black:s=160x90:d=3:r=10", "-f", "lavfi",
+                              "-i", "color=white:s=160x90:d=3:r=10", "-filter_complex",
+                              f"[0][1]xfade={E.xfade_arg(k_)}:duration=1:offset=1,format=gray", "-f", "rawvideo", "-"],
+                             timeout=60)
+            raw_ = r_.stdout or b""
+            img_ = np.frombuffer(raw_[15 * 14400:16 * 14400], np.uint8).reshape(90, 160) / 255.0 \
+                if len(raw_) >= 16 * 14400 else None
+            err_ = abs(img_ - E.PACK_TRANSITIONS[k_].amount(0.5, 160, 90)).mean() if img_ is not None else 1.0
+            check(err_ < 0.01, f"pack transition “{n_}” exports exactly as previewed (err {err_:.3f})")
+        # a real export with a pack transition and a LUT look
+        pp_ = E.Project(width=320, height=180, fps=30)
+        pa_ = E.Clip(path=vid, kind="video", src_duration=4.0, out_point=2.0, transition="pk_starter_clock_wipe",
+                     transition_duration=0.8)
+        pa_.filter = "Warm print"
+        pp_.clips += [pa_, E.Clip(path=img, kind="image", src_duration=5.0, out_point=2.0)]
+        po_ = os.path.join(work, "pack.mp4")
+        pa2_, pwd_ = E.build_export_command(pp_, po_, "MP4 (H.264)", "Fast")
+        pr_ = E.run_quiet(pa2_, cwd=pwd_, timeout=120)
+        pi_ = E.probe(po_) if pr_.returncode == 0 else None
+        check(pi_ is not None and abs(pi_.duration - pp_.duration) < 0.1,
+              f"export with a pack transition and LUT look ({pr_.returncode})")
+        # installing: a safe pack goes in, a path-escaping or broken one is refused
+        real_dir_ = PK.user_dir
+        tmp_ = tempfile.mkdtemp()
+        PK.user_dir = lambda: tmp_
+        try:
+            z_ = os.path.join(work, "evil.cfpack")
+            with zipfile.ZipFile(z_, "w") as zf_:
+                zf_.writestr("manifest.json", json.dumps({"name": "Evil", "id": "evil"}))
+                zf_.writestr("../../x.png", "x")
+            try:
+                PK.install(z_); check(False, "a pack with ../ paths is refused")
+            except PK.PackError:
+                check(True, "a pack with ../ paths is refused")
+            z_ = os.path.join(work, "bad.cfpack")
+            with zipfile.ZipFile(z_, "w") as zf_:
+                zf_.writestr("manifest.json", json.dumps({"name": "Bad", "id": "bad",
+                             "transitions": [{"name": "X", "shape": "__import__('os')"}]}))
+            try:
+                PK.install(z_); check(False, "a pack with code in a shape is refused")
+            except PK.PackError:
+                check(True, "a pack with code in a shape is refused")
+            z_ = os.path.join(work, "good.cfpack")
+            with zipfile.ZipFile(z_, "w") as zf_:
+                zf_.writestr("p/manifest.json", json.dumps({"name": "Good", "id": "good",
+                             "looks": [{"name": "Muted", "filter": "eq=saturation=0.5"}]}))
+                zf_.writestr("p/run.exe", "MZ")
+            pid_, _n, _r = PK.install(z_)
+            check(pid_ == "good" and os.path.isfile(os.path.join(tmp_, "good", "manifest.json"))
+                  and not os.path.exists(os.path.join(tmp_, "good", "run.exe")), "a good pack installs (programs dropped)")
+            n_before_ = (len(E.FILTERS), len(E.TRANSITIONS), len(B.STICKERS))
+            PK.load_all(None)
+            check("Muted" in E.FILTERS, "an installed pack loads")
+            PK.load_all(None)
+            check((len(E.FILTERS), len(E.TRANSITIONS), len(B.STICKERS)) == (n_before_[0] + 1,) + n_before_[1:],
+                  "loading packs again adds nothing twice")
+            dlg_ = C.PacksDialog(win)
+            check(dlg_.tree.topLevelItemCount() >= 2, "the packs window lists the packs")
+            dlg_.deleteLater()
+        finally:
+            PK.user_dir = real_dir_
+            PK.load_all(None)
 
     def batch4_test():
         """Auto captions, silence / filler removal, audio clean-up, loudness, volume line."""

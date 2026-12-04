@@ -52,6 +52,20 @@ class _TransitionFx(QGraphicsEffect):
 _DISSOLVE_NOISE = None
 
 
+def pack_shape_path(kind, p, W, H):
+    """Where a content-pack transition shows the new clip at progress p, as a path over a W×H frame."""
+    from PySide6.QtGui import QBitmap, QImage, QRegion, QTransform
+    import numpy as np
+    w = 240
+    h = max(9, int(round(w * H / max(1, W))))
+    on = E.PACK_TRANSITIONS[kind].amount(p, w, h) >= 0.5
+    a = np.where(on, 0, 255).astype(np.uint8)           # QBitmap: black (0) = set
+    img = QImage(np.ascontiguousarray(a).data, w, h, w, QImage.Format_Grayscale8).copy()
+    path = QPainterPath()
+    path.addRegion(QRegion(QBitmap.fromImage(img.convertToFormat(QImage.Format_Mono))))
+    return QTransform.fromScale(W / w, H / h).map(path)
+
+
 def dissolve_mask(p: float):
     """A random-dots mask that lets through about p of the pixels (like ffmpeg's dissolve)."""
     global _DISSOLVE_NOISE
@@ -691,7 +705,10 @@ class Preview(QGraphicsView):
         out_deck.container.setZValue(1); in_deck.container.setZValue(2)
         self.flash.setVisible(False)
         c = in_deck.container
-        if kind in ("wipeleft", "wiperight", "wipeup", "wipedown"):
+        if kind in E.PACK_TRANSITIONS:          # a content-pack shape: soft mask, same maths as the export
+            mh = max(9, int(round(320 * H / max(1, W))))
+            in_deck.fx.set("mask", mask=B.pack_mask(kind, p, 320, mh))
+        elif kind in ("wipeleft", "wiperight", "wipeup", "wipedown"):
             r = {"wipeleft": QRectF(W * (1 - p), 0, W * p, H), "wiperight": QRectF(0, 0, W * p, H),
                  "wipeup": QRectF(0, H * (1 - p), W, H * p), "wipedown": QRectF(0, 0, W, H * p)}[kind]
             path = QPainterPath(); path.addRect(r); c.setPath(path)
@@ -748,7 +765,9 @@ class Preview(QGraphicsView):
         R = (W ** 2 + H ** 2) ** 0.5 / 2
         ctr = QPointF(W / 2, H / 2)
         shape = None
-        if kind in ("wipeleft", "wiperight", "wipeup", "wipedown"):
+        if kind in E.PACK_TRANSITIONS:          # the pack shape over the whole frame, as a region
+            shape = pack_shape_path(kind, p, W, H)
+        elif kind in ("wipeleft", "wiperight", "wipeup", "wipedown"):
             r = {"wipeleft": QRectF(W * (1 - p), 0, W * p, H), "wiperight": QRectF(0, 0, W * p, H),
                  "wipeup": QRectF(0, H * (1 - p), W, H * p), "wipedown": QRectF(0, 0, W, H * p)}[kind]
             shape = QPainterPath(); shape.addRect(r)

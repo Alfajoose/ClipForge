@@ -17,6 +17,7 @@ import traceback
 
 from ui_base import *  # noqa: F401,F403
 import ui_base as B
+import packs as PK
 from PySide6.QtWidgets import QLineEdit
 from timeline import *  # noqa: F401,F403
 from preview import *  # noqa: F401,F403
@@ -28,6 +29,152 @@ from dialogs import *  # noqa: F401,F403
 def _on_start_fail(proc, cb):
     """QProcess sends no finished() when the program cannot start at all: call `cb` then instead."""
     proc.errorOccurred.connect(lambda err: cb() if err == QProcess.FailedToStart else None)
+
+def _zip_has_manifest(path):
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            return any(n.replace("\\", "/").split("/")[-1] == PK.MANIFEST and n.count("/") <= 1 for n in z.namelist())
+    except Exception:
+        return False
+
+
+class PacksDialog(QDialog):
+    """Installed content packs: switch them on or off, install, remove, make your own."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem, QHeaderView
+        self.win = win
+        self.setWindowTitle("Content packs"); self.resize(720, 460)
+        lay = QVBoxLayout(self)
+        intro = QLabel("Packs add looks, transitions, title styles and templates, stickers, fonts and export presets. "
+                       "Drop a <b>.cfpack</b> file on the window or use <b>Install…</b>. Changes are used after a restart.")
+        intro.setWordWrap(True); lay.addWidget(intro)
+        self.tree = QTreeWidget(); self.tree.setColumnCount(3)
+        self.tree.setHeaderLabels(["Pack", "Contents", "By"]); self.tree.setRootIsDecorated(False)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.Stretch)
+        lay.addWidget(self.tree, 1)
+        self.info = QLabel(); self.info.setWordWrap(True); self.info.setStyleSheet("color:#a39d93;")
+        lay.addWidget(self.info)
+        row = QHBoxLayout()
+        for label, slot in (("Install…", self._install), ("Remove", self._remove), ("Make a new pack…", self._make),
+                            ("Share as .cfpack…", self._share), ("Open packs folder", self._open_folder)):
+            b = QPushButton(label); b.clicked.connect(slot); row.addWidget(b)
+            setattr(self, "btn_" + label.split()[0].lower().strip("…"), b)
+        row.addStretch(1)
+        close = QPushButton("Close"); close.clicked.connect(self.accept); row.addWidget(close)
+        lay.addLayout(row)
+        self._item_cls = QTreeWidgetItem
+        self._changed = False
+        self.tree.itemChanged.connect(self._toggled)
+        self.tree.currentItemChanged.connect(lambda *_: self._show_info())
+        self._fill()
+
+    def _fill(self):
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        off = PK.disabled_ids(self.win.settings)
+        for pk in PK.LOADED:
+            it = self._item_cls([f"{pk.name}  {pk.version}".strip(),
+                                 ("⚠ " + pk.errors[0]) if pk.errors else
+                                 (pk.summary() if pk.contents else ("switched off" if not pk.enabled else "—")),
+                                 pk.author or ("comes with ClipForge" if pk.builtin else "")])
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(0, Qt.Unchecked if pk.id in off else Qt.Checked)
+            it.setData(0, Qt.UserRole, pk.id)
+            it.setToolTip(0, pk.path)
+            self.tree.addTopLevelItem(it)
+        self.tree.blockSignals(False)
+        if self.tree.topLevelItemCount():
+            self.tree.setCurrentItem(self.tree.topLevelItem(0))
+        for i in range(3):
+            self.tree.resizeColumnToContents(i)
+        self._show_info()
+
+    def _current(self):
+        it = self.tree.currentItem()
+        if it is None:
+            return None
+        pid = it.data(0, Qt.UserRole)
+        return next((p for p in PK.LOADED if p.id == pid), None)
+
+    def _show_info(self):
+        pk = self._current()
+        if pk is None:
+            self.info.setText("No packs yet. “Make a new pack…” starts one you can edit.")
+            return
+        txt = pk.description or ""
+        if pk.errors:
+            txt = "This pack has a problem and isn't used: " + "; ".join(pk.errors)
+        self.info.setText(txt)
+        self.btn_remove.setEnabled(not pk.builtin)
+
+    def _toggled(self, it, _col):
+        off = PK.disabled_ids(self.win.settings)
+        pid = it.data(0, Qt.UserRole)
+        if it.checkState(0) == Qt.Checked:
+            off.discard(pid)
+        else:
+            off.add(pid)
+        self.win.settings.setValue("packs_disabled", sorted(off))
+        self._changed = True
+
+    def _install(self):
+        if self.win.install_packs():
+            self.accept()
+
+    def _remove(self):
+        pk = self._current()
+        if pk is None or pk.builtin:
+            return
+        if QMessageBox.question(self, "Content packs", f"Remove “{pk.name}”? Clips that use its looks or "
+                                "transitions fall back to no look / a crossfade.") != QMessageBox.Yes:
+            return
+        try:
+            PK.remove(pk)
+        except Exception as ex:
+            QMessageBox.warning(self, "Content packs", f"Couldn't remove it: {ex}")
+            return
+        PK.LOADED.remove(pk)
+        self._changed = True
+        self._fill()
+
+    def _make(self):
+        name, ok = QInputDialog.getText(self, "Make a new pack", "Pack name:", text="My pack")
+        if not ok or not name.strip():
+            return
+        d = PK.make_template(name.strip())
+        QDesktopServices.openUrl(QUrl.fromLocalFile(d))
+        QMessageBox.information(self, "Make a new pack",
+                                f"Made “{name.strip()}” in\n{d}\n\nEdit manifest.json there (it has a look, a "
+                                "transition and a title style to start from), then restart ClipForge to try it. "
+                                "The README explains every setting.")
+        self._changed = True
+
+    def _share(self):
+        pk = self._current()
+        if pk is None:
+            return
+        out, _ = QFileDialog.getSaveFileName(self, "Share pack", os.path.join(
+            self.win.settings.value("last_dir", "") or os.path.expanduser("~"), pk.id + ".cfpack"),
+            "ClipForge pack (*.cfpack)")
+        if out:
+            try:
+                PK.export_pack(pk.path, out)
+                self.win.statusBar().showMessage(f"Saved {os.path.basename(out)}", 4000)
+            except Exception as ex:
+                QMessageBox.warning(self, "Share pack", str(ex))
+
+    def _open_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(PK.user_dir()))
+
+    def done(self, r):
+        super().done(r)
+        if self._changed:
+            self._changed = False
+            self.win.offer_restart("Your content packs changed.")
+
 
 class TypingGuard(QObject):
     """Single-key shortcuts (Space, letters, arrows, Delete…) never fire while you type in a text box or a
@@ -530,6 +677,7 @@ class MainWindow(QMainWindow):
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         m.addSeparator()
         act(m, "&Import media…", self.import_dialog, "Ctrl+I")
+        act(m, "Content &packs…", self.show_packs)
         rec = sub(m, "Recor&d")
         act(rec, "Voice-over…", self.record_voice, "Ctrl+R")
         ex = sub(m, "&Export")
@@ -1109,6 +1257,59 @@ class MainWindow(QMainWindow):
         self.show_side("Media")
         self.statusBar().showMessage("Layout reset", 2000)
 
+    # ---- content packs
+    def show_packs(self):
+        PacksDialog(self).exec()
+
+    def install_packs(self, paths=None):
+        """Install .cfpack files (or pack folders); offers a restart to start using them."""
+        if not paths:
+            paths, _ = QFileDialog.getOpenFileNames(self, "Install a content pack", self.settings.value("last_dir", ""),
+                                                    "ClipForge packs (*.cfpack *.zip)")
+            if not paths:
+                return False
+        done, failed = [], []
+        for p in paths:
+            try:
+                try:
+                    _pid, name, _rep = PK.install(p)
+                except FileExistsError as ex:
+                    if QMessageBox.question(self, "Content packs", f"A pack called “{ex.args[0]}” is already "
+                                            "installed. Replace it with this one?") != QMessageBox.Yes:
+                        continue
+                    _pid, name, _rep = PK.install(p, replace=True)
+                done.append(name)
+                log(f"pack installed: {p} -> {_pid}")
+            except PK.PackError as ex:
+                failed.append(f"{os.path.basename(p)}: {ex}")
+            except Exception as ex:
+                failed.append(f"{os.path.basename(p)}: {ex}")
+                log(f"pack install failed {p}: {ex!r}")
+        if failed:
+            QMessageBox.warning(self, "Content packs", "This pack can't be used:\n\n" + "\n\n".join(failed))
+        if done:
+            self.offer_restart(f"Installed {', '.join('“' + n + '”' for n in done)}.")
+        return bool(done)
+
+    def offer_restart(self, what):
+        box = QMessageBox(self); box.setWindowTitle("Content packs")
+        box.setText(what + "\n\nRestart ClipForge to start using it — your project is kept.")
+        now = box.addButton("Restart now", QMessageBox.AcceptRole); box.addButton("Later", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is now:
+            self.restart_app()
+
+    def restart_app(self):
+        """Close (asking to save as usual) and start ClipForge again, reopening the project if it was saved."""
+        args = [os.path.abspath(sys.argv[0])] if not getattr(sys, "frozen", False) else []
+        if self.project_path and not self.dirty:
+            args.append(self.project_path)
+        self._restarting = True
+        if self.close():
+            QProcess.startDetached(sys.executable, args)
+            QApplication.instance().quit()
+        self._restarting = False
+
     # ---- recent projects
     def _remember_recent(self, path):
         if not path:
@@ -1498,6 +1699,11 @@ class MainWindow(QMainWindow):
         e.setDropAction(Qt.CopyAction); e.accept()
         paths = dropped_paths(e.mimeData(), self)
         if not paths:
+            return
+        packs_ = [p for p in paths if p.lower().endswith(".cfpack") or (
+            p.lower().endswith(".zip") and _zip_has_manifest(p))]
+        if packs_:
+            QTimer.singleShot(0, lambda: self.install_packs(packs_))
             return
         projects = [p for p in paths if p.lower().endswith(".cfproj")]
         if projects:
@@ -5201,6 +5407,7 @@ def main():
     B.STRIPS = FilmstripCache()
     try:
         log("ffmpeg: " + E.find_ffmpeg())
+        PK.load_all(QSettings("ClipForge", "ClipForge"), log)
     except FileNotFoundError as ex:
         log(str(ex))
         QMessageBox.critical(None, APP_NAME, str(ex))
@@ -5231,6 +5438,10 @@ def main():
     QTimer.singleShot(700, win.show_welcome)
     QTimer.singleShot(6000, win.check_updates)
     args = [a for a in sys.argv[1:] if os.path.exists(a)]
+    packs_ = [a for a in args if a.lower().endswith(".cfpack")]
+    if packs_:
+        QTimer.singleShot(300, lambda: win.install_packs(packs_))
+        args = [a for a in args if a not in packs_]
     if args:
         if args[0].lower().endswith(".cfproj"):
             win.open_project(args[0])

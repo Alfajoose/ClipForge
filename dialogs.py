@@ -480,6 +480,9 @@ EXPORT_PRESETS = {
 }
 
 
+PACK_PRESETS: list = []      # names of export presets added by content packs
+
+
 class ExportDialog(QDialog):
     """Pick where the video is going (one click), then fine-tune. Shows the expected file size."""
 
@@ -515,6 +518,13 @@ class ExportDialog(QDialog):
         box.setObjectName("exbox")
         f = QFormLayout(box); f.setContentsMargins(14, 12, 14, 12); f.setVerticalSpacing(8)
         self.preset = QComboBox(); self.preset.addItems(EXPORT_PRESETS.keys()); self.preset.setVisible(False)
+        self.pack_preset = None
+        if PACK_PRESETS:           # presets from content packs
+            self.pack_preset = QComboBox(); self.pack_preset.addItem("—")
+            self.pack_preset.addItems(PACK_PRESETS)
+            self.pack_preset.currentTextChanged.connect(
+                lambda n: self.preset.setCurrentText(n) if n in EXPORT_PRESETS else None)
+            f.addRow("Pack preset", self.pack_preset)
         self.fmt = QComboBox(); self.fmt.addItems(E.FORMATS.keys()); f.addRow("Format", self.fmt)
         self.res = QComboBox(); self.res.addItems(RESOLUTIONS.keys())
         cur = next((k for k, v in RESOLUTIONS.items() if v == (project.width, project.height)), None)

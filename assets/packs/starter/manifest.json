@@ -1,0 +1,124 @@
+{
+  "format": 1,
+  "id": "starter",
+  "name": "Starter pack",
+  "version": "1.0",
+  "author": "ClipForge",
+  "description": "An example pack: four looks (one uses a .cube LUT), six shape transitions, two title styles, a template, a sticker and two export presets. Use it as a guide for making your own.",
+  "looks": [
+    {
+      "name": "Bleach bypass",
+      "filter": "eq=saturation=0.45:contrast=1.25,curves=all='0/0 0.5/0.46 1/1'"
+    },
+    {
+      "name": "Matte film",
+      "filter": "curves=all='0/0.08 0.5/0.5 1/0.93',colorbalance=bs=0.04:bh=-0.03"
+    },
+    {
+      "name": "Night blue",
+      "filter": "colorbalance=rs=-0.1:bs=0.15:rm=-0.05:bm=0.1,eq=brightness=-0.06:saturation=0.8"
+    },
+    {
+      "name": "Warm print",
+      "lut": "luts/warm-print.cube"
+    }
+  ],
+  "transitions": [
+    {
+      "name": "Diamond",
+      "shape": "abs(x-0.5)+abs(y-0.5)",
+      "softness": 0.05
+    },
+    {
+      "name": "Barn doors",
+      "shape": "abs(x-0.5)*2",
+      "softness": 0.03
+    },
+    {
+      "name": "Clock wipe",
+      "shape": "mod(atan2(x-0.5, 0.5-y)/(2*pi)+1, 1)",
+      "softness": 0.01
+    },
+    {
+      "name": "Diagonal",
+      "shape": "(x+y)/2",
+      "softness": 0.08
+    },
+    {
+      "name": "Blinds",
+      "shape": "mod(x*8, 1)",
+      "softness": 0.04
+    },
+    {
+      "name": "Tiles",
+      "shape": "abs(mod(sin(floor(x*16)*12.9898+floor(y*9)*78.233)*43758.5453, 1))",
+      "softness": 0.02
+    }
+  ],
+  "text_styles": [
+    {
+      "name": "Pink pop",
+      "text_color": "#ff6fb1",
+      "text_size": 120,
+      "outline": 6,
+      "shadow": true,
+      "text_anim": "pop"
+    },
+    {
+      "name": "Subtitle bar",
+      "text_color": "#ffffff",
+      "text_size": 54,
+      "text_box": true,
+      "text_anim": "fade",
+      "pip_y": 0.9,
+      "text": "Your subtitle here"
+    }
+  ],
+  "text_templates": [
+    {
+      "name": "Social handle",
+      "items": [
+        {
+          "sticker": "Starburst",
+          "pip_x": 0.16,
+          "pip_y": 0.82,
+          "pip_scale": 0.14,
+          "dur": 4.0
+        },
+        {
+          "text": "@yourname",
+          "text_size": 72,
+          "outline": 4,
+          "shadow": true,
+          "text_anim": "slide",
+          "pip_x": 0.36,
+          "pip_y": 0.82,
+          "at": 0.2,
+          "dur": 3.8
+        }
+      ]
+    }
+  ],
+  "stickers": [
+    {
+      "name": "Starburst",
+      "image": "stickers/starburst.png"
+    }
+  ],
+  "export_presets": [
+    {
+      "name": "X / Twitter 720p",
+      "format": "MP4 (H.264)",
+      "resolution": "1280x720",
+      "fps": 30,
+      "quality": "Balanced"
+    },
+    {
+      "name": "Vimeo 1080p (25 fps)",
+      "format": "MP4 (H.264)",
+      "resolution": "1920x1080",
+      "fps": 25,
+      "quality": "High"
+    }
+  ]
+}

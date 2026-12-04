@@ -56,6 +56,11 @@ Root: HKA; Subkey: "Software\Classes\.cfproj"; ValueType: string; ValueName: "";
 Root: HKA; Subkey: "Software\Classes\ClipForge.Project"; ValueType: string; ValueName: ""; ValueData: "ClipForge project"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\ClipForge.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExe},0"
 Root: HKA; Subkey: "Software\Classes\ClipForge.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExe}"" ""%1"""
+; double-click a .cfpack content pack to install it
+Root: HKA; Subkey: "Software\Classes\.cfpack"; ValueType: string; ValueName: ""; ValueData: "ClipForge.Pack"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\ClipForge.Pack"; ValueType: string; ValueName: ""; ValueData: "ClipForge content pack"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\ClipForge.Pack\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExe},0"
+Root: HKA; Subkey: "Software\Classes\ClipForge.Pack\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExe}"" ""%1"""
 
 [Run]
 ; shown as a "Launch ClipForge" tick box; also runs after a silent update so the app comes back

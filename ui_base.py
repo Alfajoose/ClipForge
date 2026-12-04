@@ -647,6 +647,7 @@ STICKERS = [  # (name, lucide icon or None for a drawn badge, colour)
     ("Sparkles", "sparkles", "#fff3a0"), ("Gift", "gift", "#ff6fb1"), ("Party", "party-popper", "#ff9f43"),
 ]
 _STICKER_IMG: dict = {}
+PACK_STICKERS: dict = {}     # sticker name -> picture file from a content pack
 
 
 def _svg_layer(p, name, fill, stroke, width, rect):
@@ -667,6 +668,15 @@ def sticker_image(name: str):
     from PySide6.QtGui import QImage
     if name in _STICKER_IMG:
         return _STICKER_IMG[name]
+    if name in PACK_STICKERS:
+        img = QImage(PACK_STICKERS[name])
+        if img.isNull():
+            img = QImage(64, 64, QImage.Format_ARGB32_Premultiplied); img.fill(0)
+        elif max(img.width(), img.height()) > 1024:
+            img = img.scaled(1024, 1024, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        img = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        _STICKER_IMG[name] = img
+        return img
     icon, col = next(((i, c) for n, i, c in STICKERS if n == name), (None, "#ffffff"))
     dark = QColor(col).darker(230).name()
     if icon:
@@ -725,6 +735,10 @@ def sticker_path(name: str) -> str:
     """The sticker saved as a PNG (so the export can use it), made once."""
     d = os.path.join(LOG_DIR, "stickers")
     os.makedirs(d, exist_ok=True)
+    if name in PACK_STICKERS:          # a pack's picture, saved as a PNG the export can always read
+        out = os.path.join(d, "pack_" + re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").lower() + ".png")
+        sticker_image(name).save(out)
+        return out
     out = os.path.join(d, re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").lower() + ".png")
     if not os.path.isfile(out):
         sticker_image(name).save(out)
@@ -1302,6 +1316,28 @@ def _scene(p, w, h, which):
     p.drawText(QRectF(w * 0.06, h * 0.04, w * 0.4, h * 0.4), Qt.AlignLeft | Qt.AlignTop, which)
 
 
+def pack_mask(kind: str, p: float, w: int = 320, h: int = 180):
+    """QImage alpha mask (white where the new clip shows) for a content-pack transition at progress p."""
+    import numpy as np
+    from PySide6.QtGui import QImage
+    amt = E.PACK_TRANSITIONS[kind].amount(p, w, h)
+    a = np.zeros((h, w, 4), np.uint8)
+    a[..., :3] = 255
+    a[..., 3] = (amt * 255 + 0.5).astype(np.uint8)
+    return QImage(a.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
+
+
+def pack_transition_image(kind, p, img_b, w, h):
+    """img_b with the pack transition's mask applied (to draw over shot A)."""
+    from PySide6.QtGui import QImage
+    out = img_b.convertToFormat(QImage.Format_ARGB32_Premultiplied).scaled(w, h)
+    q = QPainter(out)
+    q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    q.drawImage(QRectF(0, 0, w, h), pack_mask(kind, p, max(16, w), max(9, h)))
+    q.end()
+    return out
+
+
 def transition_frame(kind: str, t: float, w: int = 112, h: int = 64) -> QPixmap:
     """A picture of transition `kind` at progress t (0 = shot A, 1 = shot B)."""
     t = max(0.0, min(1.0, t))
@@ -1309,7 +1345,10 @@ def transition_frame(kind: str, t: float, w: int = 112, h: int = 64) -> QPixmap:
     b = QPixmap(w, h); pb = QPainter(b); pb.setRenderHint(QPainter.Antialiasing); _scene(pb, w, h, "B"); pb.end()
     out = QPixmap(w, h); out.fill(Qt.black)
     p = QPainter(out); p.setRenderHint(QPainter.Antialiasing); p.setRenderHint(QPainter.SmoothPixmapTransform)
-    if kind in ("fade", "dissolve"):
+    if kind in E.PACK_TRANSITIONS:       # a content-pack shape: the same maths as the export
+        p.drawPixmap(0, 0, a)
+        p.drawImage(QRectF(0, 0, w, h), pack_transition_image(kind, t, b.toImage(), w, h))
+    elif kind in ("fade", "dissolve"):
         p.drawPixmap(0, 0, a); p.setOpacity(t); p.drawPixmap(0, 0, b)
         if kind == "dissolve" and 0 < t < 1:     # grain while dissolving
             import random

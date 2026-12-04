@@ -141,6 +141,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - Save a still frame as PNG/JPG; save and open projects (`.cfproj`)
 - **Quick start guide** on first launch (and in Help); **automatic updates**: when a new version is out, a bar offers
   *Update now*, which downloads and runs the new installer for you
+- **Content packs** (File → Content packs…): add looks, transitions, title styles, templates, stickers, fonts
+  and export presets by installing a `.cfpack` — double-click it, drop it on the window or use *Install…*.
+  Packs are data only (no code), so they're safe to share. See [Content packs](#content-packs) below
 
 ## Install
 Download **`ClipForge-Setup-<version>.exe`** from the [latest release](https://github.com/Alfajoose/ClipForge/releases/latest)
@@ -272,9 +275,54 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Ctrl+` | Show / hide the timeline |
 | Ctrl+Shift+0 | Reset layout |
 
+## Content packs
+A content pack is a folder (or a `.cfpack`, which is that folder zipped) with a `manifest.json` and the files it
+points to. ClipForge ships a **Starter pack** you can copy from (`assets/packs/starter`), and
+*File → Content packs… → Make a new pack…* writes a ready-to-edit one for you. *Share as .cfpack…* zips it up.
+
+Installed packs live in `%LOCALAPPDATA%\ClipForge\packs`. Tick or untick a pack to turn it on or off; changes
+take effect after a restart (your project is kept). A broken pack is listed with what's wrong and never stops
+ClipForge from starting.
+
+```json
+{
+  "format": 1,
+  "id": "my-pack",
+  "name": "My pack",
+  "version": "1.0",
+  "author": "You",
+  "description": "What's inside.",
+  "looks":          [{"name": "Bleach", "filter": "eq=saturation=0.45:contrast=1.25"},
+                     {"name": "Warm print", "lut": "luts/warm.cube"}],
+  "transitions":    [{"name": "Diamond", "shape": "abs(x-0.5)+abs(y-0.5)", "softness": 0.05}],
+  "text_styles":    [{"name": "Pink pop", "text_color": "#ff6fb1", "text_size": 120, "outline": 6, "text_anim": "pop"}],
+  "text_templates": [{"name": "Handle", "items": [{"sticker": "Badge", "pip_x": 0.16, "pip_y": 0.82, "pip_scale": 0.14},
+                                                  {"text": "@you", "pip_x": 0.36, "pip_y": 0.82, "at": 0.2, "dur": 3.8}]}],
+  "stickers":       [{"name": "Badge", "image": "stickers/badge.png"}],
+  "fonts":          [{"family": "My Font", "regular": "fonts/My.ttf", "bold": "fonts/My-Bold.ttf"}],
+  "export_presets": [{"name": "Vimeo 1080p", "format": "MP4 (H.264)", "resolution": "1920x1080", "fps": 25, "quality": "High"}]
+}
+```
+
+| Section | What it adds |
+|---|---|
+| `looks` | Colour looks in the Effects tab. `filter` is a chain of FFmpeg colour filters (`eq`, `curves`, `colorbalance`, `hue`, `huesaturation`, `colortemperature`, `colorchannelmixer`, `exposure`, `vibrance`, `selectivecolor`, `lutrgb`, `lutyuv`, `colorlevels`, `colorcontrast`, `colorize`, `monochrome`, `negate`), and/or `lut` a `.cube` 3D LUT. The preview shows exactly what the export gives |
+| `transitions` | Transitions drawn from a **shape**: a formula of `x` and `y` (0..1 across and down the frame, plus `aspect`, `pi`, `e`) giving 0..1. The new clip appears where the shape is lowest first. Allowed: `+ - * / % **`, `sin cos tan atan atan2 abs sqrt exp log pow floor ceil min max hypot mod lt gt step clip where mix`. `softness` (0.002–0.5) blurs the edge |
+| `text_styles` | Title styles: `text`, `text_color`, `text_size`, `outline`, `shadow`, `text_box`, `text_anim` (`none` `fade` `slide` `pop` `type`), `pip_x`, `pip_y`, `font`, `bold` |
+| `text_templates` | Several titles/stickers added at once; each item takes the style keys plus `at`, `dur`, `sticker`, `pip_scale` |
+| `stickers` | PNG / JPG / WebP images in the Stickers list |
+| `fonts` | TTF / OTF fonts for titles (used by the export too) |
+| `export_presets` | One-click export settings; `resolution` is `WxH` or one of the export window's sizes |
+
+Safety: packs can't run code. Only `.json .cube .png .jpg .jpeg .webp .ttf .otf .txt .md` files are kept,
+paths can't leave the pack folder, packs are limited to 200 MB / 2000 files, looks are checked against the list
+above (no file access, no time-based expressions) and tried in FFmpeg before a pack is installed. If a name is
+already taken, the pack's item gets the pack's name after it, e.g. "Bleach (My pack)".
+
 ## Files
 - `clipforge.py` (main window) with `ui_base.py`, `timeline.py`, `preview.py`, `panels.py`, `dialogs.py`: the application
 - `engine.py`: project model, media probing and the FFmpeg render pipeline (no GUI code)
+- `packs.py`: content packs — finding, checking, installing and registering them
 
 FFmpeg lookup order: `ffmpeg.exe` next to the app → `PATH` → the `imageio-ffmpeg` package.
 

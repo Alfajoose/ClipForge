@@ -198,6 +198,7 @@ FILTERS = {
     "Pastel": "eq=contrast=0.85:saturation=0.75:brightness=0.04",
     "Dreamy": "eq=brightness=0.04:saturation=1.2,curves=all='0/0.06 1/1'",
 }
+PACK_LOOK_LUTS: dict = {}      # look name -> .cube file of a content pack look (see packs.py)
 DUCK_LEVELS = {"Light": 0.55, "Medium": 0.3, "Strong": 0.12}
 KF_PROPS = ("scale", "x", "y", "opacity", "volume", "mask_x", "mask_y", "rx", "ry")
 
@@ -322,6 +323,11 @@ def _color_chain(c, tag: str, workdir: str | None, lut_name: str | None = None, 
             shutil.copyfile(c.lut_path, os.path.join(workdir, name))
         if name:
             look.append(f"lut3d=file={name}")
+    plut = PACK_LOOK_LUTS.get(c.filter)
+    if plut and os.path.isfile(plut) and workdir:
+        pname = f"look_{tag}.cube"
+        shutil.copyfile(plut, os.path.join(workdir, pname))
+        look.append(f"lut3d=file={pname}")
     f = FILTERS.get(c.filter, "")
     if f:
         look.append(f)
@@ -354,7 +360,9 @@ LUT_LEVEL = 8            # hald level 8 = 64 steps per channel (512×512 image)
 
 def grade_key(c) -> tuple:
     """Everything that changes a clip's colour (used to cache its preview LUT)."""
+    plut = PACK_LOOK_LUTS.get(c.filter, "")
     return (c.brightness, c.contrast, c.saturation, c.grayscale, c.filter, round(c.filter_strength, 3),
+            plut, os.path.getmtime(plut) if plut and os.path.isfile(plut) else 0,
             c.lut_path, os.path.getmtime(c.lut_path) if c.lut_path and os.path.isfile(c.lut_path) else 0,
             c.chroma_key, c.key_color, round(c.key_similarity, 3), round(c.key_blend, 3))
 
@@ -604,6 +612,15 @@ TRANSITIONS = {
     "Radial": "radial",
 }
 TRANSITION_LABEL = {v: k for k, v in TRANSITIONS.items()}
+PACK_TRANSITIONS: dict = {}    # "pk_…" kind -> packs.PackTransition (a shape formula from a content pack)
+
+
+def xfade_arg(kind: str) -> str:
+    """The xfade transition option for a transition kind (content-pack shapes become a custom formula)."""
+    tr = PACK_TRANSITIONS.get(kind)
+    if tr is not None:
+        return f"transition=custom:expr='{tr.xfade_expr()}'"
+    return f"transition={kind if kind in TRANSITION_LABEL else 'fade'}"
 
 
 @dataclass
@@ -1948,7 +1965,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
             if kind not in TRANSITION_LABEL:
                 kind = "fade"
             off = max(0.0, clen - d)
-            filters.append(f"{cv}{gv}xfade=transition={kind}:duration={d:.4f}:offset={off:.4f}[xv{g_i}]")
+            filters.append(f"{cv}{gv}xfade={xfade_arg(kind)}:duration={d:.4f}:offset={off:.4f}[xv{g_i}]")
             filters.append(f"{ca}{ga}acrossfade=d={d:.4f}[xa{g_i}]")
             cv, ca, clen = f"[xv{g_i}]", f"[xa{g_i}]", clen + glen - d
         main_len = project.main_duration
@@ -2005,13 +2022,13 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
                             # picture with the chosen kind but keep the outline with a plain crossfade
                             filters.append(f"{cur}split[t{ti}x{j}a][t{ti}x{j}b]")
                             filters.append(f"{layers[j]}split[t{ti}x{j}c][t{ti}x{j}d]")
-                            filters.append(f"[t{ti}x{j}a][t{ti}x{j}c]xfade=transition={kind}:{xf}[t{ti}x{j}p]")
+                            filters.append(f"[t{ti}x{j}a][t{ti}x{j}c]xfade={xfade_arg(kind)}:{xf}[t{ti}x{j}p]")
                             filters.append(f"[t{ti}x{j}b]alphaextract[t{ti}x{j}e]")
                             filters.append(f"[t{ti}x{j}d]alphaextract[t{ti}x{j}f]")
                             filters.append(f"[t{ti}x{j}e][t{ti}x{j}f]xfade=transition=fade:{xf}[t{ti}x{j}m]")
                             filters.append(f"[t{ti}x{j}p][t{ti}x{j}m]alphamerge,format=yuva420p[t{ti}x{j}]")
                         else:
-                            filters.append(f"{cur}{layers[j]}xfade=transition={kind}:{xf}[t{ti}x{j}]")
+                            filters.append(f"{cur}{layers[j]}xfade={xfade_arg(kind)}:{xf}[t{ti}x{j}]")
                         cur, clen = f"[t{ti}x{j}]", clen + tr.clips[j].duration - d
                     s0 = tr.clips[run[0]].start
                     filters.append(f"{cur}setpts=PTS+{s0:.4f}/TB[t{ti}r{run[0]}]")
