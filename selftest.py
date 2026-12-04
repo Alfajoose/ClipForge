@@ -699,6 +699,7 @@ def run_selftest(app, win, app_module) -> None:
             anim_test()
             creator_test()
             caption_anim_test()
+            prefs_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1412,6 +1413,90 @@ def run_selftest(app, win, app_module) -> None:
         win.make_slideshow(o)
         check(abs(P.main_duration - 20.0) < 0.1, f"a slideshow fitted to the song is as long as it ({P.main_duration:.2f} s)")
         win.undo(); win.undo()
+
+    def prefs_test():
+        """Preferences (Ctrl+,) and Project settings: each option changes what ClipForge really does."""
+        import prefs as PF_
+        import shutil as _sh
+        st = win.settings
+        saved = {k: st.value(k) for k in PF_.DEFAULTS}
+        dlg = PF_.PreferencesDialog(win)
+        check(dlg.tabs.count() == 5 and [dlg.tabs.tabText(i) for i in range(5)] ==
+              ["General", "Folders", "Editing", "Storage", "Performance"], "Preferences has its five pages")
+        dlg.title_len.setValue(4.5); dlg.freeze_len.setValue(1.5); dlg.trans_len.setValue(0.6)
+        dlg.photo_len.setValue(3.0); dlg.as_min.setValue(3); dlg.as_on.setChecked(True)
+        dlg.upd.setCurrentText("Once a week"); dlg.backup.setChecked(True)
+        dlg.font.setCurrentFont(QFont("DejaVu Sans"))
+        dlg._ok()
+        check(win.autosave_timer.interval() == 180000 and win.autosave_timer.isActive(),
+              f"auto-save interval follows the preference ({win.autosave_timer.interval() / 60000:.0f} min)")
+        check(E.DEFAULT_IMAGE_SECONDS == 3.0, "photo length preference is used for new photos")
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); win._refresh_all()
+        v1 = os.path.join(work, "pref_a.mp4")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=4", "-f", "lavfi",
+                     "-i", "sine=f=440:d=4", "-shortest", "-pix_fmt", "yuv420p", v1])
+        v2 = os.path.join(work, "pref_b.mp4")
+        _sh.copy(v1, v2)
+        win.add_to_timeline([v1, v2])
+        win.set_transition(0, "fade")
+        check(abs(P.clips[0].transition_duration - 0.6) < 1e-6,
+              f"a new transition gets the default length ({P.clips[0].transition_duration})")
+        win.seek(0.0); win.add_text()
+        tc = win.timeline.clip_of(win.timeline.sel)
+        check(tc is not None and abs(tc.duration - 4.5) < 1e-6 and tc.font == st.value("text_font"),
+              f"new text uses the default length and font ({tc and tc.duration}, {tc and tc.font})")
+        # update schedule
+        st.setValue("last_update_check", time.time())
+        due_now = PF_.update_check_due(st)
+        st.setValue("last_update_check", time.time() - 8 * 86400)
+        check(not due_now and PF_.update_check_due(st), "weekly update check waits a week")
+        # backup copy when saving over a project
+        pp = os.path.join(work, "pref_proj.cfproj")
+        old_path = win.project_path
+        win.project_path = pp
+        win.save_project(); win.save_project()
+        check(os.path.isfile(pp + ".bak"), "saving again keeps the previous version as .bak")
+        win.project_path = old_path
+        # storage page
+        d2 = PF_.PreferencesDialog(win)
+        d2._refresh_storage()
+        check(all(r[0].text() != "…" for r in d2.store_rows.values()), "Storage shows the size of each cache")
+        junk = os.path.join(tempfile.gettempdir(), "clipforge_selftest_junk")
+        os.makedirs(junk, exist_ok=True)
+        open(os.path.join(junk, "x.bin"), "wb").write(b"0" * 1000)
+        os.utime(junk, (time.time() - 20 * 86400,) * 2)
+        n_, _b = PF_.clean_temp(7)
+        check(not os.path.exists(junk) and n_ >= 1, "old temporary files are cleaned up")
+        d2.reject()
+        # project settings: canvas, frame rate, fill, sample rate
+        pdlg = PF_.ProjectSettingsDialog(win, P)
+        pdlg.aspect.setCurrentText("9:16 Vertical (TikTok, Reels, Shorts)")
+        check((pdlg.w.value(), pdlg.h.value()) == (1080, 1920), "picking 9:16 sets 1080 × 1920")
+        pdlg.w.setValue(1080); pdlg.h.setValue(1080)
+        check(pdlg.aspect.currentText() == "1:1 Square", "typing a size finds its aspect ratio")
+        pdlg.fps.setCurrentIndex(1); pdlg.sr.setCurrentIndex(0)
+        v = pdlg.values()
+        check(v == {"width": 1080, "height": 1080, "fps": 25, "bg_fill": P.bg_fill, "sample_rate": 44100},
+              f"project settings values ({v})")
+        pdlg.save_default()
+        check(PF_.new_project_defaults(st)["width"] == 1080 and PF_.new_project_defaults(st)["sample_rate"] == 44100,
+              "Save as default is used for new projects")
+        sp = copy.deepcopy(P)
+        sp.width, sp.height, sp.fps, sp.sample_rate = 320, 320, 25, 44100
+        out = os.path.join(work, "pref_44k.mp4")
+        args, wd = E.build_export_command(sp, out, "MP4 (H.264)", "Fast")
+        E.run_quiet(args, cwd=wd)
+        info_ = E.run_quiet([ff, "-hide_banner", "-i", out]).stderr.decode("utf-8", "replace")
+        check("44100 Hz" in info_ and "320x320" in info_, "export uses the project's sample rate and size")
+        rt = E.Project.from_dict(sp.to_dict())
+        check(rt.sample_rate == 44100, "sample rate is saved with the project")
+        for k, x in saved.items():
+            if x is None:
+                st.remove(k)
+            else:
+                st.setValue(k, x)
+        PF_.apply(win)
 
     def caption_anim_test():
         """Caption animations: shared expressions match ffmpeg, word-by-word captions (karaoke, box, pop)

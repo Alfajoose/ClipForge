@@ -19,6 +19,7 @@ AUDIO_EXT = {".mp3", ".wav", ".aac", ".m4a", ".flac", ".ogg", ".wma", ".opus"}
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".avi", ".wmv", ".webm", ".m4v", ".flv",
              ".mpg", ".mpeg", ".3gp", ".ts", ".mts", ".m2ts"}
 DEFAULT_IMAGE_SECONDS = 5.0
+HW_DECODE = True          # decode video on the graphics card when exporting with it (Preferences → Performance)
 
 # Hide the console window that would otherwise flash up for each ffmpeg call on Windows.
 _NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
@@ -1580,6 +1581,7 @@ class Project:
     duck: str = "off"                               # off | voice | all: lower music under speech
     duck_level: float = 0.3                         # music volume while ducked (fraction)
     loudness: float = 0.0                           # export loudness target in LUFS (0 = off)
+    sample_rate: int = 48000                        # audio sample rate of the exported file
     media: list = field(default_factory=list)       # the media bin, in the order it's shown
 
     def transition_length(self, i: int) -> float:
@@ -1738,7 +1740,7 @@ class Project:
                                 muted=t.get("muted", False), hidden=t.get("hidden", False),
                                 duck=t.get("duck", False), locked=t.get("locked", False)))
         p = cls(clips=clips, tracks=tracks)
-        for k in ("music_path", "music_volume", "music_fade_out", "music_fade_in", "music_offset", "music_muted", "main_volume", "main_muted", "main_hidden", "main_locked", "music_locked", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness", "media"):
+        for k in ("music_path", "music_volume", "music_fade_out", "music_fade_in", "music_offset", "music_muted", "main_volume", "main_muted", "main_hidden", "main_locked", "music_locked", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness", "sample_rate", "media"):
             if k in d:
                 setattr(p, k, d[k])
         return p
@@ -2602,7 +2604,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
     if project.clips:
         vlabels, alabels = [], []
         for i, c in enumerate(project.clips):
-            _add_input(args, c, FPS, W, H, hwdec=bool(encoder))
+            _add_input(args, c, FPS, W, H, hwdec=bool(encoder) and HW_DECODE)
             filters.append(_video_chain(k, c, W, H, FPS, font_name, workdir, overlay=False,
                                         bg=project.bg_fill) + f"[v{i}]")
             ach = None if project.main_muted else _audio_chain(k, c, volume_mult=project.main_volume)
@@ -2688,7 +2690,7 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
                 if tr.kind == "video" and adjust_does_something(c) and c.duration > 0:
                     base_v = _apply_adjust(filters, base_v, c, tag, workdir)
                 continue
-            _add_input(args, c, FPS, W, H, hwdec=bool(encoder))
+            _add_input(args, c, FPS, W, H, hwdec=bool(encoder) and HW_DECODE)
             if ci in run_of:
                 run = run_of[ci]
                 cz = c.copy(); cz.start = 0.0
@@ -2874,10 +2876,18 @@ def build_export_command(project: Project, output: str, fmt: str = "MP4 (H.264)"
         a = list(spec["a"])
         if vkbps and "-b:a" in a:
             a[a.index("-b:a") + 1] = f"{AUDIO_KBPS_SMALL}k"
-        args += a + ["-ar", "48000"]
+        args += a + ["-ar", str(out_sample_rate(project, a))]
     args += spec["extra"]
     args += ["-t", f"{total:.4f}", "-progress", "pipe:1", "-nostats", os.path.abspath(output)]
     return args, workdir
+
+
+def out_sample_rate(project, audio_args) -> int:
+    """The exported file's sample rate (Project settings); Opus (WebM) only does 48 kHz."""
+    sr = getattr(project, "sample_rate", 48000)
+    if sr not in (44100, 48000) or "libopus" in audio_args:
+        return 48000
+    return sr
 
 
 # ---- rendered preview: the timeline is rendered in short pieces (with the export engine, at preview size)
@@ -3081,7 +3091,7 @@ def export_steps(project: Project, output: str, fmt: str = "MP4 (H.264)", qualit
         a = list(spec["a"])
         if vkbps and "-b:a" in a:
             a[a.index("-b:a") + 1] = f"{AUDIO_KBPS_SMALL}k"
-        args += a + ["-ar", "48000"]
+        args += a + ["-ar", str(out_sample_rate(project, a))]
     args += spec["extra"] + ["-t", f"{total:.4f}", "-progress", "pipe:1", "-nostats", os.path.abspath(output)]
     steps.append((args, scratch, total))
     return steps, scratch

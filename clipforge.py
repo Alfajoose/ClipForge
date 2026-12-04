@@ -20,6 +20,7 @@ import ui_base as B
 import packs as PK
 import graph as G
 import anim as A
+import prefs as PF
 from PySide6.QtWidgets import QLineEdit
 from timeline import *  # noqa: F401,F403
 from preview import *  # noqa: F401,F403
@@ -773,6 +774,7 @@ class MainWindow(QMainWindow):
         self._cut_timer = QTimer(self, interval=300, timeout=self._cut_poll)
         self.autosave_timer = QTimer(self, interval=60000, timeout=self.autosave)
         self.autosave_timer.start()
+        PF.apply(self)
         self._link_cap = []
         tll.addWidget(self.timeline, 1)
         vsplit.addWidget(tl)
@@ -838,6 +840,7 @@ class MainWindow(QMainWindow):
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         m.addSeparator()
         act(m, "&Import media…", self.import_dialog, "Ctrl+I")
+        act(m, "Project se&ttings…", self.project_settings, "Ctrl+Shift+,")
         act(m, "Photo &slideshow…", self.slideshow, "Ctrl+Alt+P")
         act(m, "Content &packs…", self.show_packs)
         rec = sub(m, "Recor&d")
@@ -868,6 +871,8 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Edit"); self._watch_menu(m)
         when(act(m, "&Undo", self.undo, "Ctrl+Z"), lambda: bool(self.undo_stack))
         when(act(m, "&Redo", self.redo, ["Ctrl+Shift+Z", "Ctrl+Y"]), lambda: bool(self.redo_stack))
+        m.addSeparator()
+        act(m, "&Preferences…", self.show_preferences, "Ctrl+,")
         m.addSeparator()
         when(act(m, "Cu&t", self.cut_clips, "Ctrl+X"), has_sel)
         when(act(m, "&Copy", self.copy_clips, "Ctrl+C"), has_sel)
@@ -1869,7 +1874,8 @@ class MainWindow(QMainWindow):
         """An adjustment layer at the playhead, on top of everything: its look and colour change all below it."""
         self.pause()
         self.snapshot()
-        c = E.Clip.adjust_clip(min(5.0, max(1.0, self.project.duration - self.t)) if self.project.duration > self.t + 1 else 5.0)
+        al = PF.get(self.settings, "adjust_len")
+        c = E.Clip.adjust_clip(min(al, max(1.0, self.project.duration - self.t)) if self.project.duration > self.t + 1 else al)
         c.start = self.t
         vids = [i for i, tr in enumerate(self.project.tracks) if tr.kind == "video"]
         top = vids[-1] if vids else None
@@ -2752,7 +2758,8 @@ class MainWindow(QMainWindow):
 
     def add_text(self):
         self.pause()
-        c = E.Clip.text_clip("Your text", 3.0)
+        c = E.Clip.text_clip("Your text", PF.get(self.settings, "title_len"))
+        c.font = PF.get(self.settings, "text_font")
         t = self.t
         self.snapshot()
         ti = self._free_track("video", t, c.duration)
@@ -2953,7 +2960,9 @@ class MainWindow(QMainWindow):
         self.timeline.ensure_row_visible(ti)
         self.statusBar().showMessage(f"Audio detached to {self.project.tracks[ti].name} — the video clip is now silent", 4000)
 
-    def freeze_frame(self, length: float = 2.0):
+    def freeze_frame(self, length: float | None = None):
+        if length is None:
+            length = PF.get(self.settings, "freeze_len")
         ref = self.timeline.sel
         c = self.timeline.clip_of(ref)
         if c is None or c.kind != "video":
@@ -4588,6 +4597,8 @@ class MainWindow(QMainWindow):
             return
         self.snapshot()
         c = self.project.clips[cut]
+        if duration is None and c.transition in ("", "none") and kind != "none":
+            duration = PF.get(self.settings, "trans_len")      # a new transition: the default length
         c.transition = kind
         if duration is not None:
             c.transition_duration = duration
@@ -4612,6 +4623,8 @@ class MainWindow(QMainWindow):
         if not (0 <= ti < len(pr.tracks)) or i not in pr.track_joins(ti):
             return
         self.snapshot()
+        if duration is None and pr.tracks[ti].clips[i].transition in ("", "none") and kind != "none":
+            duration = PF.get(self.settings, "trans_len")
         d = pr.set_track_transition(ti, i, kind, duration)
         c = pr.tracks[ti].clips[i]
         if kind != "none":
@@ -5944,7 +5957,9 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard():
             return
         self.pause()
-        self.project.__dict__.update(E.Project().__dict__)
+        self.project.__dict__.update(E.Project(**PF.new_project_defaults(self.settings)).__dict__)
+        self.preview.set_canvas(self.project.width, self.project.height)
+        self._sync_canvas_btn()
         self.project_path = None
         self.undo_stack.clear(); self.redo_stack.clear()
         self.dirty = False
@@ -5965,7 +5980,7 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard():
             return
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self, "Open project", self.settings.value("last_dir", ""),
+            path, _ = QFileDialog.getOpenFileName(self, "Open project", self._project_dir(),
                                                   "ClipForge project (*.cfproj);;JSON (*.json)")
         if not path:
             return
@@ -5992,7 +6007,7 @@ class MainWindow(QMainWindow):
     def save_project(self, save_as=False) -> bool:
         path = self.project_path
         if save_as or not path:
-            path, _ = QFileDialog.getSaveFileName(self, "Save project", self.settings.value("last_dir", ""),
+            path, _ = QFileDialog.getSaveFileName(self, "Save project", self._project_dir(),
                                                   "ClipForge project (*.cfproj)")
             if not path:
                 return False
@@ -6000,6 +6015,11 @@ class MainWindow(QMainWindow):
                 path += ".cfproj"
         try:
             self.project.media = self.bin.ordered_paths()
+            if PF.get(self.settings, "save_backup") and os.path.isfile(path):
+                try:
+                    shutil.copy2(path, path + ".bak")       # the previous save, one step back
+                except OSError as ex:
+                    log(f"backup copy failed: {ex}")
             self.project.save(path)
         except Exception as ex:
             QMessageBox.critical(self, "Save failed", str(ex)); return False
@@ -6020,6 +6040,17 @@ class MainWindow(QMainWindow):
         if self._confirm_discard():
             self.clear_autosave()
             self._rp_init(); self._rp_stop_job()
+            if PF.get(self.settings, "proxies_on_exit"):
+                try:
+                    self._proxy_queue.clear()
+                    if self._proxy_proc is not None:
+                        self._proxy_proc.kill(); self._proxy_proc.waitForFinished(2000)
+                    for d in self.preview.decks:
+                        d.player.stop()
+                    for f in os.listdir(self.proxy_dir()):
+                        PF._remove(os.path.join(self.proxy_dir(), f))
+                except Exception as ex:
+                    log(f"deleting proxies on exit: {ex}")
             for d in self.preview.decks:
                 d.player.stop()
             e.accept()
@@ -6044,6 +6075,10 @@ class MainWindow(QMainWindow):
             return
         self.pause()
         dlg = ExportDialog(self.project, self, self.gpu_encoders)
+        if not PF.get(self.settings, "gpu_encode"):
+            i = dlg.enc.findText("CPU (x264)")
+            if i >= 0:
+                dlg.enc.setCurrentIndex(i)
         if dlg.exec() != QDialog.Accepted:
             return
         if getattr(self, "_bg_export", None) is not None and not dlg.queued:
@@ -6057,7 +6092,7 @@ class MainWindow(QMainWindow):
             self.project.loudness = dlg.loudness(); self.dirty = True
         ext = E.FORMATS[fmt]["ext"]
         base = os.path.splitext(os.path.basename(self.project_path or "my_video"))[0]
-        default = os.path.join(self.settings.value("export_dir", os.path.expanduser("~/Videos")), base + ext)
+        default = os.path.join(self.settings.value("export_dir", "") or os.path.expanduser("~/Videos"), base + ext)
         out, _ = QFileDialog.getSaveFileName(self, "Export to", default, f"{fmt} (*{ext})")
         if not out:
             return
@@ -6315,6 +6350,10 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- updates
     def check_updates(self, manual=False):
         """Ask GitHub for the newest release in the background; show the bar if it is newer."""
+        if not manual and not PF.update_check_due(self.settings):
+            log(f"update check: not due ({PF.get(self.settings, 'update_check')})")
+            return
+        self.settings.setValue("last_update_check", time.time())
         import threading
         res = {}
 
@@ -6350,7 +6389,7 @@ class MainWindow(QMainWindow):
                 self.update_now.setVisible(sys.platform == "win32" and (portable or bool(info["setup_url"])))
                 self.update_bar.setVisible(True)
                 if (not portable and info["setup_url"] and sys.platform == "win32"
-                        and self.settings.value("auto_download_updates", True, type=bool)):
+                        and PF.get(self.settings, "auto_download_updates")):
                     self._start_update_download()
             elif manual:
                 QMessageBox.information(self, "Check for updates",
@@ -6590,8 +6629,37 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(ilog))
 
     # ---------------------------------------------------------------- first run
+    def show_preferences(self):
+        self.pause()
+        PF.PreferencesDialog(self).exec()
+
+    def _project_dir(self) -> str:
+        return PF.get(self.settings, "project_dir") or self.settings.value("last_dir", "") or ""
+
+    def project_settings(self):
+        self.pause()
+        dlg = PF.ProjectSettingsDialog(self, self.project)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        v = dlg.values()
+        P = self.project
+        if all(getattr(P, k) == x for k, x in v.items()):
+            return
+        self.snapshot()
+        for k, x in v.items():
+            setattr(P, k, x)
+        self.dirty = True
+        self.preview.set_canvas(P.width, P.height)
+        self._sync_canvas_btn()
+        self.bg_combo.setCurrentText("Blur" if P.bg_fill == "blur" else "Black")
+        self._refresh_all()
+        self.reload_preview()
+        self._update_title()
+        self.statusBar().showMessage(f"Project: {P.width}×{P.height}, {P.fps} fps, {P.sample_rate} Hz", 3000)
+
     def show_welcome(self, force=False):
-        if not force and self.settings.value("welcomed", False, type=bool):
+        if not force and self.settings.value("welcomed", False, type=bool) \
+                and not PF.get(self.settings, "welcome_every_start"):
             return
         self.settings.setValue("welcomed", True)
         WelcomeDialog(self).exec()
@@ -6624,6 +6692,7 @@ SHORTCUTS = [
     ("General", [
         ("Ctrl+N", "New project"), ("Ctrl+O", "Open project"), ("Ctrl+S", "Save project"),
         ("Ctrl+Shift+S", "Save as"), ("Ctrl+Shift+W", "Close project"), ("Ctrl+I", "Import media"), ("Ctrl+Alt+P", "Photo slideshow"),
+        ("Ctrl+,", "Preferences"), ("Ctrl+Shift+,", "Project settings"),
         ("Ctrl+Z", "Undo"), ("Ctrl+Shift+Z / Ctrl+Y", "Redo"), ("Ctrl+M / Ctrl+E", "Export video"), ("Ctrl+Alt+Q", "Export queue"),
         ("Ctrl+Alt+S", "Save the current frame as an image"), ("Ctrl+R", "Record voice-over"), ("Ctrl+Alt+F", "Sound effects"), ("F1", "This list")]),
     ("Timeline editing", [
@@ -6768,6 +6837,13 @@ def main():
     QTimer.singleShot(400, win.offer_restore)
     QTimer.singleShot(700, win.show_welcome)
     QTimer.singleShot(6000, win.check_updates)
+    if PF.get(win.settings, "temp_auto") and not selftest:
+        import threading
+        def _clean():
+            n, b = PF.clean_temp(PF.get(win.settings, "temp_days"))
+            if n:
+                log(f"cleaned {n} old temporary item(s), {b / 1e6:.0f} MB")
+        threading.Thread(target=_clean, daemon=True).start()
     args = [a for a in sys.argv[1:] if os.path.exists(a)]
     packs_ = [a for a in args if a.lower().endswith(".cfpack")]
     if packs_:

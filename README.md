@@ -206,6 +206,16 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   *Update now*. The new installer downloads **in the background** while you keep editing (the bar shows MB, speed and
   time left), then the bar says *Restart to update*. A dropped or stalled connection, or closing ClipForge, carries on
   where it stopped. Turn it off with *Help → Download updates automatically* (then *Update now* downloads on demand)
+- **Preferences** (Edit → Preferences, Ctrl+,): how often to check for updates and whether to download them in the
+  background; default folders for projects and exports; auto-save every N minutes and a `.bak` of the previous save;
+  default lengths for photos, transitions, text, freeze frames and adjustment layers, and the default text font;
+  **Storage** shows how much space each cache takes (smooth-preview copies, thumbnails, temporary files, downloaded
+  updates, speech models, sound effects) with *Clear* and *Open*, and can clean old temporary files on start-up;
+  **Performance**: graphics-card export and decoding, a *Check my graphics card* test, smooth playback and light
+  copies for heavy footage
+- **Project settings** (File → Project settings…, Ctrl+Shift+,): aspect ratio and resolution (or any size), frame
+  rate, what fills empty space, and the audio sample rate (44.1 or 48 kHz). *Save as default* makes new projects
+  start that way
 - **Content packs** (File → Content packs…): add looks, transitions, title styles, templates, stickers, fonts
   and export presets by installing a `.cfpack` — double-click it, drop it on the window or use *Install…*.
   Packs are data only (no code), so they're safe to share, and they're ready to use as soon as they're installed.
@@ -243,6 +253,8 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Ctrl+Shift+W | Close project |
 | Ctrl+I | Import media |
 | Ctrl+Alt+P | Photo slideshow |
+| Ctrl+, | Preferences |
+| Ctrl+Shift+, | Project settings |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z / Ctrl+Y | Redo |
 | Ctrl+M / Ctrl+E | Export video |
@@ -440,6 +452,7 @@ SmartScreen trusts an EV certificate straight away; an OV certificate builds up 
 | `sfx.py` | The built-in sound effects, synthesised into WAV files on first use (no GUI code) |
 | `speech.py` | Auto captions (offline Whisper), filler words, silence detection, edit by text |
 | `updater.py` | Update check against GitHub releases and installer download |
+| `prefs.py` | The Preferences and Project settings windows, and the defaults they keep |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |
 | `installer.iss` | Inno Setup script for the installer |
 | `assets/` | ClipForge's own icon set and logo (`assets/icons/forge`, `assets/clipforge.svg`), with [Lucide](https://lucide.dev) icons (ISC licence) as the fallback, and the [IBM Plex](https://github.com/IBM/plex) Sans, Sans Condensed and Mono fonts (SIL OFL); the build adds the [MODNet](https://github.com/ZHKKKe/MODNet) portrait-matting model (Apache 2.0) |
