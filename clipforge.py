@@ -742,6 +742,7 @@ class MainWindow(QMainWindow):
         self.timeline.zoomChanged.connect(self._sync_zoom_slider)
         self.timeline.markersChanged.connect(self._refresh_all)
         self.timeline.contextRequested.connect(self.clip_menu)
+        self.timeline.joinMenuRequested.connect(self._transition_menu)
         self.timeline.keyMenuRequested.connect(self.key_menu)
         self.clipboard = []
         self._fx_clip = None
@@ -4036,8 +4037,22 @@ class MainWindow(QMainWindow):
         return menu
 
     def _transition_menu(self, key):
+        """Right-click on a transition tag: just Remove (swap one by dropping another on it)."""
         from PySide6.QtGui import QCursor
-        self.transition_menu_for(key).exec(QCursor.pos())
+        ti, i = key
+        menu = QMenu(self)
+        a = menu.addAction(make_icon("trash-2"), "Remove transition")
+        a.triggered.connect(lambda: self.remove_transition_at(key))
+        menu.exec(QCursor.pos())
+
+    def remove_transition_at(self, key):
+        ti, i = key
+        if ti < 0:
+            self.set_transition(i, "none")
+        else:
+            self.set_track_transition(ti, i, "none")
+        self.timeline.sel_join = None
+        self.timeline.update()
 
     def crossfade_all(self):
         if len(self.project.clips) < 2:
@@ -4075,6 +4090,13 @@ class MainWindow(QMainWindow):
         self._refresh_all()
 
     def delete_clip(self):
+        if self.timeline.sel_join is not None:         # a transition tag is selected: remove that transition
+            key = self.timeline.sel_join
+            ok = (key[0] < 0 and key[1] < len(self.project.clips) - 1) or \
+                 (0 <= key[0] < len(self.project.tracks) and key[1] < len(self.project.tracks[key[0]].clips) - 1)
+            if ok and self.timeline.join_length(key) > 0:
+                return self.remove_transition_at(key)
+            self.timeline.sel_join = None
         refs = self.timeline.selection()
         if len(refs) > 1:
             self.snapshot()

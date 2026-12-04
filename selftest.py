@@ -1777,6 +1777,11 @@ def run_selftest(app, win, app_module) -> None:
                 import re as _re
                 lens_ = [float(m_.group(1)) for a_ in menu_.actions()
                          for m_ in [_re.match(r"(\d+(?:\.\d+)?)\s*s\b", a_.text())] if m_]
+                win.set_transition(0, "fade", 0.5)
+                win.timeline.sel_join = (-1, 0)
+                win.delete_clip()
+                check(win.project.clips[0].transition == "none" and len(win.project.clips) >= 2
+                      and win.timeline.sel_join is None, "Delete on a selected transition tag removes just the transition")
                 check(abs(win.props.trans_d.maximum() - max(0.1, round(mx_ - 0.005, 2))) < 1e-6
                       and lens_ and max(lens_) <= mx_ + 1e-6 and win.props.trans_max.text() != "",
                       f"transition length is capped at {mx_:.2f}s in the clip settings and the menu")

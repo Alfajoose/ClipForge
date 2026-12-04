@@ -28,6 +28,7 @@ class Timeline(QWidget):
     zoomChanged = Signal()
     markersChanged = Signal()
     contextRequested = Signal(object)         # clip ref (or None) under a right-click
+    joinMenuRequested = Signal(object)        # right-click on a transition tag: its join key
     keyMenuRequested = Signal(object, float)
     lockedClicked = Signal(int)               # a click landed on a clip of a locked track  # right-click on a keyframe ◆: (clip ref, key time in clip)
 
@@ -56,6 +57,7 @@ class Timeline(QWidget):
         self._drop_cut = None
         self._tr_drag = False    # a transition is being dragged over the timeline: show where it can go
         self._hover_cut = None
+        self.sel_join = None     # the transition tag clicked last (Delete removes that transition)
         self._snap_x = None
         self.tool = "select"       # "select" | "blade" | "hand" | "zoom"
         self.show_waves = True     # Shift+W
@@ -121,6 +123,7 @@ class Timeline(QWidget):
         return self.project.start_of(i) if tr == -1 else self.clip_of(ref).start
 
     def _select(self, ref):
+        self.sel_join = None
         changed = ref != self.sel or len(self.multi) > 1
         self.multi = [ref] if ref else []
         self._sel = ref
@@ -937,7 +940,9 @@ class Timeline(QWidget):
             path = QPainterPath(); path.addRoundedRect(r, 2, 2)
             hl = self._hover_cut == key
             p.fillPath(path, QColor("#ffb020") if has else QColor(24, 21, 19, 200 if hl else 140))
-            p.setPen(QPen(QColor("#ffd27a") if (has or hl) else QColor(125, 118, 106), 1.5))
+            chosen = has and self.sel_join == key
+            p.setPen(QPen(QColor("#ffffff") if chosen else QColor("#ffd27a") if (has or hl) else QColor(125, 118, 106),
+                          2.5 if chosen else 1.5))
             p.drawPath(path)
             p.setPen(QColor(21, 19, 17) if has else QColor(210, 207, 200))
             p.setFont(QFont(B.UI_FONT, 9, QFont.Bold))
@@ -1268,10 +1273,12 @@ class Timeline(QWidget):
                               "d0": self.join_length(key), "moved": False}
                 return
             for key, r in self.cut_rects():
-                if r.contains(pos):
+                if r.contains(pos):            # a click only selects the transition (Delete removes it)
                     self._drag = None
-                    self.emit_transition(key, "")
+                    self.sel_join = key
+                    self.update()
                     return
+            self.sel_join = None
             edge = self._hit_edge(pos)
             if edge:
                 c = self.clip_of(self.sel)
@@ -1295,6 +1302,13 @@ class Timeline(QWidget):
             self.selectionChanged.emit()
             self.update()
             return
+        if e.button() == Qt.RightButton and pos.x() > self.HEADER:
+            hit = next((k for k, r in self.cut_rects() if r.contains(pos)), None)
+            if hit is not None:
+                self.sel_join = hit
+                self.update()
+                self.joinMenuRequested.emit(hit)
+                return
         if e.button() == Qt.RightButton and self.key_hit(pos) is not None:
             kref, _st, kt = self.key_hit(pos)
             self._select(kref)
@@ -1486,7 +1500,8 @@ class Timeline(QWidget):
                 self.setCursor(Qt.SplitHCursor if over_clip else Qt.ArrowCursor)
                 self.setToolTip("Click a clip to cut it here" if over_clip else "")
             else:
-                self.setToolTip("Click to change or remove this transition" if hov is not None else
+                self.setToolTip("Drag its ends to change the length · drop another transition on it to swap · "
+                                "Delete or right-click to remove" if hov is not None else
                                 "Drag to move (to another track too)" if over_clip else "")
                 if over_clip and not edge and self.vol_hit(pos) is not None:
                     self.setCursor(Qt.SizeVerCursor)
