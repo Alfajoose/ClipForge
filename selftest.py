@@ -695,6 +695,7 @@ def run_selftest(app, win, app_module) -> None:
             adjust_test()
             moving_test()
             sound_test()
+            curves_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1143,6 +1144,110 @@ def run_selftest(app, win, app_module) -> None:
                   f"the pack gallery shows what the pack adds ({dlg_.gallery.count()} cards, {sorted(kinds_)})")
         finally:
             dlg_.close(); dlg_.deleteLater()
+
+    def curves_test():
+        """Animation curves: every ease the same in preview and export, a custom Bézier moving an overlay,
+        the graph editor's handles, presets, "apply to" and dragging keyframes."""
+        import numpy as np
+        import graph as G
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import QPoint
+        # 1) the preview's maths and the export's ffmpeg expressions agree for every curve
+        kinds = list(E.EASES) + ["bez:0.2,1.4,0.4,0.9", "bez:0.9,0,0.1,1"]
+        worst = 0.0
+        for k in kinds:
+            r = E.run_quiet([ff, "-v", "error", "-f", "lavfi", "-i", f"aevalsrc='{E._ease_expr('(t/2)', k)}':s=10:d=2",
+                             "-f", "f64le", "-"], timeout=60)
+            v = np.frombuffer(r.stdout or b"", np.float64)
+            if r.returncode != 0 or len(v) < 20:
+                worst = 9.0; log(f"curve {k} failed: {r.stderr[-200:]!r}"); continue
+            worst = max(worst, max(abs(v[i] - E._ease(i / 20, k)) for i in range(20)))
+        check(worst < 1e-4, f"all {len(kinds)} curves match between preview and export (max error {worst:.1e})")
+        check(abs(E._ease(0.5, "back_out") - E._ease(0.5, E.make_bez(*E.EASE_BEZ["back_out"]))) < 0.05
+              and max(E._ease(u / 50, "back_out") for u in range(51)) > 1.05
+              and E._ease(0.99, "hold") == 0.0 and abs(E._ease(1.0, "bounce_out") - 1) < 1e-9,
+              "overshoot, hold and bounce curves behave")
+        # 2) a red square moved by a custom curve lands where the preview says it is
+        blue_ = os.path.join(work, "cv_blue.png"); red_ = os.path.join(work, "cv_red.png")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=320x180", "-frames:v", "1", blue_])
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=40x40", "-frames:v", "1", red_])
+        P_ = E.Project(width=320, height=180, fps=30)
+        P_.clips = [E.Clip(path=blue_, kind="image", src_duration=3600, has_audio=False, out_point=2.0)]
+        o_ = E.Clip(path=red_, kind="image", src_duration=3600, has_audio=False, out_point=2.0, src_w=40, src_h=40)
+        o_.start, o_.pip_scale = 0.0, 0.125
+        o_.keyframes = {"x": [[0.0, 0.2, "bez:0.1,1.5,0.3,1"], [1.5, 0.8]]}
+        P_.tracks = [E.Track(kind="video", clips=[o_])]
+        out_ = os.path.join(work, "curve.mp4")
+        a_, w_ = E.build_export_command(P_, out_, "MP4 (H.264)", "Fast")
+        rr = E.run_quiet(a_, cwd=w_, timeout=180)
+        errs = []
+        for t_ in (0.3, 0.6, 1.0):
+            b_ = E.run_quiet([ff, "-v", "error", "-ss", f"{t_}", "-i", out_, "-frames:v", "1", "-f", "rawvideo",
+                              "-pix_fmt", "rgb24", "-"], timeout=60).stdout or b""
+            if len(b_) != 172800:
+                errs.append(99); continue
+            im = np.frombuffer(b_, np.uint8).reshape(180, 320, 3).astype(int)
+            xs = np.nonzero((im[:, :, 0] > 150) & (im[:, :, 2] < 100))[1]
+            want = E.kf_value(o_, "x", t_, 0.5) * 320
+            errs.append(abs(xs.mean() - want) if len(xs) else 99)
+        check(rr.returncode == 0 and max(errs) < 6,
+              f"a custom curve moves the overlay where the preview says (off by {[round(e, 1) for e in errs]} px)")
+        # 3) the graph editor
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); P.markers.clear(); P.music_path = ""
+        win._refresh_all()
+        win.add_to_timeline([img])
+        c = P.clips[0]
+        c.keyframes = {"scale": [[0.0, 1.0, "smooth"], [1.0, 1.5, "smooth"], [2.0, 1.2]],
+                       "x": [[0.0, 0.3, "smooth"], [1.5, 0.7]]}
+        win._refresh_all(); win.timeline.select_clips([c]); app.processEvents()
+        cw = win.open_curves(None, "scale", 1.0)
+        cw.resize(1080, 560); app.processEvents()
+        check(cw.graph.sel == ("scale", 1) and cw.plist.count() == 2,
+              f"the graph editor opens on the clicked keyframe ({cw.graph.sel}, {cw.plist.count()} settings)")
+        it = next(cw.presets.item(i) for i in range(cw.presets.count()) if cw.presets.item(i).data(Qt.UserRole) == "bounce_out")
+        cw._preset_clicked(it)
+        c = win.timeline.clip_of(win.timeline.sel)
+        check(c.keyframes["scale"][1][2:] == ["bounce_out"] and c.keyframes["scale"][0][2:] == ["smooth"],
+              "a preset goes onto the picked curve piece only")
+        ed = cw.ease
+        h1 = ed.handles()[0] if ed.handles() else None
+        if h1 is None:                         # bounce has no handles: a drag starts a custom curve
+            h1 = ed.to_px(0.42, 0.0)
+        QTest.mousePress(ed, Qt.LeftButton, Qt.NoModifier, h1.toPoint())
+        QTest.mouseMove(ed, ed.to_px(0.1, 1.3).toPoint())
+        QTest.mouseRelease(ed, Qt.LeftButton, Qt.NoModifier, ed.to_px(0.1, 1.3).toPoint())
+        app.processEvents()
+        c = win.timeline.clip_of(win.timeline.sel)
+        b = E.parse_bez(E.key_ease(c.keyframes["scale"][1]))
+        check(b is not None and abs(b[0] - 0.1) < 0.03 and abs(b[1] - 1.3) < 0.03,
+              f"dragging a handle makes a custom curve ({E.key_ease(c.keyframes['scale'][1])})")
+        cw.apply_to.setCurrentIndex(2)
+        it = next(cw.presets.item(i) for i in range(cw.presets.count()) if cw.presets.item(i).data(Qt.UserRole) == "back_out")
+        cw._preset_clicked(it)
+        c = win.timeline.clip_of(win.timeline.sel)
+        eases = [E.key_ease(k) for p_ in ("scale", "x") for k in sorted(c.keyframes[p_])[:-1]]
+        check(eases == ["back_out"] * 3, f"“Every keyframe on this clip” sets them all ({eases})")
+        cw.apply_to.setCurrentIndex(0)
+        g = cw.graph
+        k1 = sorted(c.keyframes["scale"])[1]
+        p0 = QPoint(int(g.x_of(k1[0])), int(g.y_of("scale", k1[1])))
+        QTest.mousePress(g, Qt.LeftButton, Qt.NoModifier, p0)
+        QTest.mouseMove(g, p0 + QPoint(40, -30))
+        QTest.mouseRelease(g, Qt.LeftButton, Qt.NoModifier, p0 + QPoint(40, -30))
+        app.processEvents()
+        c = win.timeline.clip_of(win.timeline.sel)
+        k1b = sorted(c.keyframes["scale"])[1]
+        check(k1b[0] > k1[0] + 0.05 and k1b[1] > k1[1] + 0.01 and E.key_ease(k1b) == "back_out",
+              f"dragging a keyframe in the graph moves it in time and value ({k1} -> {k1b})")
+        win.undo()
+        c = win.timeline.clip_of(win.timeline.sel) or win.project.clips[0]
+        check(abs(sorted(c.keyframes["scale"])[1][0] - k1[0]) < 1e-6, "graph edits can be undone")
+        cw._save_curve()
+        check(any(E.parse_bez(win.curves_win.presets.item(i).data(Qt.UserRole)) is not None
+                  for i in range(win.curves_win.presets.count())), "save a curve to “my curves”")
+        win.settings.remove("my_curves")
+        cw.close()
 
     def sound_test():
         """Sound controls: Music / Video 1 header sliders, mute, hide, lock; music start, fades, edit-as-clip."""

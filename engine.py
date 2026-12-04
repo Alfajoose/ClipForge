@@ -205,10 +205,68 @@ KF_PROPS = ("scale", "x", "y", "opacity", "volume", "mask_x", "mask_y", "rx", "r
 
 
 EASES = {"linear": "Linear", "smooth": "Ease in && out", "in": "Ease in (speed up)", "out": "Ease out (slow down)",
-         "cubic_in": "Strong ease in", "cubic_out": "Strong ease out", "smoother": "Extra smooth in && out"}
+         "cubic_in": "Strong ease in", "cubic_out": "Strong ease out", "smoother": "Extra smooth in && out",
+         "back_in": "Wind up (back in)", "back_out": "Overshoot (back out)", "back_inout": "Wind up && overshoot",
+         "elastic_out": "Elastic (springy)", "bounce_out": "Bounce", "hold": "Hold (jump at the next keyframe)"}
+# a custom curve is stored as "bez:x1,y1,x2,y2" (a CSS-style cubic Bézier from (0,0) to (1,1); y may go past 0..1)
+BEZ_ITER = 8
+_C1, _C3, _C2 = 1.70158, 2.70158, 1.70158 * 1.525
+
+
+def parse_bez(kind):
+    """(x1, y1, x2, y2) of a custom curve, or None."""
+    if not isinstance(kind, str) or not kind.startswith("bez:"):
+        return None
+    try:
+        x1, y1, x2, y2 = (float(v) for v in kind[4:].split(","))
+    except ValueError:
+        return None
+    return (min(1.0, max(0.0, x1)), max(-2.0, min(3.0, y1)), min(1.0, max(0.0, x2)), max(-2.0, min(3.0, y2)))
+
+
+def make_bez(x1, y1, x2, y2) -> str:
+    b = (min(1.0, max(0.0, x1)), max(-2.0, min(3.0, y1)), min(1.0, max(0.0, x2)), max(-2.0, min(3.0, y2)))
+    return "bez:" + ",".join(f"{v:.3f}".rstrip("0").rstrip(".") if v not in (0, 1) else str(int(v)) for v in b)
+
+
+# the Bézier handles that match each preset (what the curve editor starts from)
+EASE_BEZ = {"linear": (0.0, 0.0, 1.0, 1.0), "smooth": (0.42, 0.0, 0.58, 1.0), "in": (0.55, 0.085, 0.68, 0.53),
+            "out": (0.25, 0.46, 0.45, 0.94), "cubic_in": (0.55, 0.055, 0.675, 0.19),
+            "cubic_out": (0.215, 0.61, 0.355, 1.0), "smoother": (0.645, 0.045, 0.355, 1.0),
+            "back_in": (0.6, -0.28, 0.735, 0.045), "back_out": (0.175, 0.885, 0.32, 1.275),
+            "back_inout": (0.68, -0.55, 0.265, 1.55)}
+
+
+def _bez(u: float, b) -> float:
+    """y at x = u on the cubic Bézier (Newton steps, exactly like the ffmpeg expression)."""
+    x1, y1, x2, y2 = b
+    s = u
+    for _ in range(BEZ_ITER):
+        x = 3 * (1 - s) ** 2 * s * x1 + 3 * (1 - s) * s * s * x2 + s ** 3
+        dx = 3 * (1 - s) ** 2 * x1 + 6 * (1 - s) * s * (x2 - x1) + 3 * s * s * (1 - x2)
+        s = min(1.0, max(0.0, s - (x - u) / max(dx, 1e-3)))
+    return 3 * (1 - s) ** 2 * s * y1 + 3 * (1 - s) * s * s * y2 + s ** 3
+
+
+def _bounce(u: float) -> float:
+    n, d = 7.5625, 2.75
+    if u < 1 / d:
+        return n * u * u
+    if u < 2 / d:
+        u -= 1.5 / d
+        return n * u * u + 0.75
+    if u < 2.5 / d:
+        u -= 2.25 / d
+        return n * u * u + 0.9375
+    u -= 2.625 / d
+    return n * u * u + 0.984375
 
 
 def _ease(u: float, kind: str) -> float:
+    u = min(1.0, max(0.0, u))
+    b = parse_bez(kind)
+    if b is not None:
+        return _bez(u, b)
     if kind == "cubic_in":
         return u ** 3
     if kind == "cubic_out":
@@ -221,10 +279,38 @@ def _ease(u: float, kind: str) -> float:
         return u * u
     if kind == "out":
         return u * (2 - u)
+    if kind == "back_in":
+        return _C3 * u ** 3 - _C1 * u * u
+    if kind == "back_out":
+        return 1 + _C3 * (u - 1) ** 3 + _C1 * (u - 1) ** 2
+    if kind == "back_inout":
+        if u < 0.5:
+            return ((2 * u) ** 2 * ((_C2 + 1) * 2 * u - _C2)) / 2
+        return ((2 * u - 2) ** 2 * ((_C2 + 1) * (u * 2 - 2) + _C2) + 2) / 2
+    if kind == "elastic_out":
+        if u >= 1:
+            return 1.0
+        return 2 ** (-10 * u) * math.sin((u * 10 - 0.75) * (2 * math.pi / 3)) + 1
+    if kind == "bounce_out":
+        return _bounce(u)
+    if kind == "hold":
+        return 1.0 if u >= 1 else 0.0
     return u
 
 
 def _ease_expr(U: str, kind: str) -> str:
+    b = parse_bez(kind)
+    if b is not None:
+        x1, y1, x2, y2 = b
+        # Newton steps on x(s) = u; each step is evaluated after the one inside it (if() runs its condition first)
+        step = "ld(9)"
+        X = (f"(3*pow(1-ld(9),2)*ld(9)*{x1:.5f}+3*(1-ld(9))*ld(9)*ld(9)*{x2:.5f}+pow(ld(9),3))")
+        DX = (f"max(3*pow(1-ld(9),2)*{x1:.5f}+6*(1-ld(9))*ld(9)*({x2 - x1:.5f})+3*ld(9)*ld(9)*({1 - x2:.5f}),0.001)")
+        cur = f"clip({U},0,1)"
+        for _ in range(BEZ_ITER):
+            cur = f"if(isnan(st(9,{cur})),0,clip(ld(9)-({X}-clip({U},0,1))/{DX},0,1))"
+        Y = f"(3*pow(1-ld(9),2)*ld(9)*({y1:.5f})+3*(1-ld(9))*ld(9)*ld(9)*({y2:.5f})+pow(ld(9),3))"
+        return f"if(isnan(st(9,{cur})),0,{Y})"
     if kind == "cubic_in":
         return f"pow(({U}),3)"
     if kind == "cubic_out":
@@ -237,12 +323,36 @@ def _ease_expr(U: str, kind: str) -> str:
         return f"({U})*({U})"
     if kind == "out":
         return f"({U})*(2-({U}))"
+    if kind == "back_in":
+        return f"({_C3}*pow(({U}),3)-{_C1}*pow(({U}),2))"
+    if kind == "back_out":
+        return f"(1+{_C3}*pow(({U})-1,3)+{_C1}*pow(({U})-1,2))"
+    if kind == "back_inout":
+        return (f"if(lt(({U}),0.5),(pow(2*({U}),2)*(({_C2 + 1:.6f})*2*({U})-{_C2:.6f}))/2,"
+                f"(pow(2*({U})-2,2)*(({_C2 + 1:.6f})*(2*({U})-2)+{_C2:.6f})+2)/2)")
+    if kind == "elastic_out":
+        return f"if(gte(({U}),1),1,pow(2,-10*({U}))*sin((({U})*10-0.75)*{2 * math.pi / 3:.8f})+1)"
+    if kind == "bounce_out":
+        n, d = 7.5625, 2.75
+        u = f"({U})"
+        return (f"if(lt({u},{1 / d:.8f}),{n}*{u}*{u},if(lt({u},{2 / d:.8f}),{n}*pow({u}-{1.5 / d:.8f},2)+0.75,"
+                f"if(lt({u},{2.5 / d:.8f}),{n}*pow({u}-{2.25 / d:.8f},2)+0.9375,{n}*pow({u}-{2.625 / d:.8f},2)+0.984375)))")
+    if kind == "hold":
+        return f"gte(({U}),1)"
     return U
+
+
+def ease_label(kind) -> str:
+    if parse_bez(kind) is not None:
+        return "Custom curve"
+    return EASES.get(kind, "Linear").replace("&&", "&")
 
 
 def key_ease(k) -> str:
     """How the curve leaves keyframe k ([time, value] or [time, value, ease])."""
-    return k[2] if len(k) > 2 and k[2] in EASES else "linear"
+    if len(k) > 2 and (k[2] in EASES or parse_bez(k[2]) is not None):
+        return k[2]
+    return "linear"
 
 
 def kf_value(c, prop: str, t: float, default: float) -> float:

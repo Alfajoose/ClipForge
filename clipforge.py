@@ -18,6 +18,7 @@ import traceback
 from ui_base import *  # noqa: F401,F403
 import ui_base as B
 import packs as PK
+import graph as G
 from PySide6.QtWidgets import QLineEdit
 from timeline import *  # noqa: F401,F403
 from preview import *  # noqa: F401,F403
@@ -745,6 +746,7 @@ class MainWindow(QMainWindow):
         self.timeline.joinMenuRequested.connect(self._transition_menu)
         self.timeline.keyMenuRequested.connect(self.key_menu)
         self.timeline.musicMenuRequested.connect(self.music_edit_menu)
+        self.props.curvesRequested.connect(lambda prop: self.open_curves(None, prop, self.props.local_t))
         self.timeline.musicVolumeChanged.connect(self._on_header_sound)
         self.timeline.headerToggled.connect(self._on_header_toggled)
         self.clipboard = []
@@ -958,6 +960,7 @@ class MainWindow(QMainWindow):
         self.hover_act = act(m, "Hover preview", lambda: self.hover_btn.toggle())
         self.hover_act.setCheckable(True)
         act(m, "Colour scopes (waveform, vectorscope, histogram)", self.show_scopes, "Ctrl+Alt+K")
+        act(m, "Animation curves (graph editor)…", lambda: self.open_curves(), "Ctrl+Alt+G")
         m.addSeparator()
         z = sub(m, "&Zoom timeline")
         act(z, "Zoom in", lambda: self.timeline.zoom(1.5), ["=", "+", "Ctrl+=", "Ctrl++"])
@@ -1560,6 +1563,9 @@ class MainWindow(QMainWindow):
         self.timeline.sel = sel if self.timeline.clip_of(sel) is not None else None
         self.timeline.multi = [r for r in self.timeline.multi if self.timeline.clip_of(r) is not None]
         self._refresh_all()
+        cw = getattr(self, "curves_win", None)
+        if cw is not None and cw.isVisible():
+            cw.follow()          # the clips are new objects now
 
     def undo(self):
         if self.undo_stack:
@@ -2019,6 +2025,31 @@ class MainWindow(QMainWindow):
     def _selection_changed(self, *_):
         self._show_props()
         self.timeline.update()
+        cw = getattr(self, "curves_win", None)
+        if cw is not None and cw.isVisible():
+            cw.follow()
+
+    # ---- animation curves (graph editor)
+    def open_curves(self, ref=None, prop=None, kt=None):
+        if getattr(self, "curves_win", None) is None:
+            self.curves_win = G.CurvesWindow(self)
+            self._curve_timer = QTimer(self, singleShot=True, interval=60, timeout=self.reload_preview)
+        if ref is not None and ref != self.timeline.sel:
+            self.timeline.select_clips([self.timeline.clip_of(ref)])
+        self.curves_win.follow(ref, prop, kt)
+        self.curves_win.show(); self.curves_win.raise_(); self.curves_win.activateWindow()
+        return self.curves_win
+
+    def after_curve_edit(self, final=True):
+        """The graph editor changed keyframes: show it in the timeline, the settings panel and the preview."""
+        self.dirty = True
+        self.timeline.update()
+        if final:
+            self._update_title()
+            self._show_props()
+            self.reload_preview()
+        elif not self._curve_timer.isActive():
+            self._curve_timer.start()
 
     def _canvas_changed(self, key):
         w, h = RESOLUTIONS[key]
@@ -2688,6 +2719,8 @@ class MainWindow(QMainWindow):
         if not here:
             return
         cur = {E.key_ease(k) for _p, k in here}
+        if len(cur) == 1 and E.parse_bez(next(iter(cur))) is not None:
+            pass        # a custom curve: none of the presets is ticked
         m = QMenu(self)
         hdr = m.addAction(f"Keyframe at {fmt_time(kt)} — motion after it:"); hdr.setEnabled(False)
         for name, label in E.EASES.items():
@@ -2695,6 +2728,8 @@ class MainWindow(QMainWindow):
             a.setCheckable(True); a.setChecked(cur == {name})
             a.triggered.connect(lambda _=False, n=name: self._set_ease(c, kt, n))
         m.addSeparator()
+        m.addAction("Edit the curve… (graph editor)",
+                    lambda: self.open_curves(ref, here[0][0], kt))
         m.addAction(make_icon("delete"), "Delete this keyframe", lambda: self._delete_key(c, kt))
         m.exec(QCursor.pos())
 
@@ -2705,7 +2740,7 @@ class MainWindow(QMainWindow):
                 if abs(round(k[0], 2) - kt) < 0.006:
                     keys[i] = [k[0], k[1]] if name == "linear" else [k[0], k[1], name]
         self._refresh_all()
-        self.statusBar().showMessage(f"Motion after this keyframe: {E.EASES[name].replace('&&', '&')}", 2500)
+        self.statusBar().showMessage(f"Motion after this keyframe: {E.ease_label(name)}", 2500)
 
     def _delete_key(self, c, kt):
         self.snapshot()
@@ -2724,6 +2759,8 @@ class MainWindow(QMainWindow):
             m.addAction("Cut", self.cut_clips)
         if self.clipboard:
             m.addAction("Paste at playhead", self.paste_clips)
+        if ref is not None and c.keyframes:
+            m.addAction("Animation curves… (graph editor)", lambda: self.open_curves(ref))
         if ref is not None and c.kind != "text":
             m.addAction(make_icon("fx_copy"), "Copy effects", self.copy_effects)
         if ref is not None and self._fx_clip is not None:
@@ -5237,6 +5274,9 @@ class MainWindow(QMainWindow):
     def _update_time(self):
         if self.props.clip is not None:
             self.props.set_time(self.t - self.clip_start(self.timeline.sel))
+            cw = getattr(self, "curves_win", None)
+            if cw is not None and cw.isVisible() and cw.clip is self.props.clip:
+                cw.set_time(self.t - self.clip_start(self.timeline.sel))
         self.timeline.playhead = self.t
         if not self.timeline._drag:      # don't fight the user while they drag in the timeline
             self.timeline.ensure_visible(self.t)
@@ -5807,7 +5847,7 @@ SHORTCUTS = [
         ("Ctrl+5 / Ctrl+6 / Ctrl+7", "Effects / transitions / fonts and titles"),
         ("K", "Add / remove a keyframe on the selected setting (one with a ◇ button)"),
         ("Shift+K", "Remove that keyframe"), ("Alt+← / Alt+→", "Previous / next keyframe of the clip"),
-        ("Ctrl+Alt+K", "Colour scopes")]),
+        ("Ctrl+Alt+K", "Colour scopes"), ("Ctrl+Alt+G", "Animation curves (graph editor)")]),
     ("Workspace", [
         ("Ctrl+1 / 2 / 3 / 4", "Media / effects / audio / text panel"),
         ("Ctrl+Shift+F / F11", "Fullscreen preview (Esc to leave)"), ("Ctrl+`", "Show / hide the timeline"),

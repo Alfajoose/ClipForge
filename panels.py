@@ -53,6 +53,7 @@ class Section(QFrame):
         self.reset_b.setIcon(make_icon("reset", "#938b7e")); self.reset_b.setIconSize(QSize(18, 18))
         self.key_b = hbtn("◇", "Keyframe everything in this section at the playhead")
         self.key_b.setCheckable(True)
+        self.curve_b = hbtn("∿", "Animation curves: shape how this section's keyframes move (graph editor)")
         v.addWidget(hw)
         self.body = QWidget()
         self.form = QFormLayout(self.body)
@@ -88,6 +89,7 @@ class PropertiesPanel(QWidget):
     """Settings of the selected clip, in tabs: Edit / Audio / Look / Motion / Text."""
     changed = Signal()
     aboutToChange = Signal()
+    curvesRequested = Signal(str)        # graph editor for this property
     TABS = ("Edit", "Audio", "Look", "Motion", "Text")
 
     def __init__(self):
@@ -497,6 +499,7 @@ class PropertiesPanel(QWidget):
             if widgets:
                 sec.key_b.setVisible(True)
                 sec.key_b.clicked.connect(lambda _=False, x=sec: self._section_key(x))
+                sec.curve_b.clicked.connect(lambda _=False, x=sec: self._section_curves(x))
         self.sections = list(S_)
 
         for s in (self.in_s, self.out_s, self.speed, self.fin, self.fout, self.bright, self.contrast, self.sat,
@@ -940,6 +943,12 @@ class PropertiesPanel(QWidget):
         self.set_time(self.local_t)
         self.changed.emit()
 
+    def _section_curves(self, sec):
+        m = self._kf_map() if self.clip else {}
+        props = [m[w][0] for w in sec.kf_widgets if w in m and E.has_kf(self.clip, m[w][0])]
+        if props:
+            self.curvesRequested.emit(props[0])
+
     def _sync_section_keys(self):
         m = self._kf_map() if self.clip else {}
         for sec in getattr(self, "sections", []):
@@ -949,6 +958,7 @@ class PropertiesPanel(QWidget):
             any_k = bool(ws) and any(E.has_kf(self.clip, m[w][0]) for w in ws)
             sec.key_b.setChecked(on)
             sec.key_b.setText("◆" if any_k else "◇")
+            sec.curve_b.setVisible(any_k)
 
     def _clear_keys(self):
         if self.clip and self.clip.keyframes:

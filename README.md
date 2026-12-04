@@ -63,7 +63,16 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Multiple tracks**: extra video tracks (picture-in-picture, logos, B-roll) and audio tracks
 - **Keyframes**: click the ◆ next to position, size, opacity, angle, volume, zoom or pan to animate it.
   Set keys at different times and ClipForge animates between them. Keys show as ◆ on the clip; click one to jump to it.
-  New keys **ease in and out** smoothly; right-click a ◆ to choose Smooth, Ease in, Ease out or Linear (or delete it)
+  New keys **ease in and out** smoothly; right-click a ◆ to pick a curve (or delete it)
+- **Animation curves — graph editor** (View → *Animation curves*, Ctrl+Alt+G; the ∿ button on a settings section; or
+  right-click a ◆ → *Edit the curve…*): every animated setting of the clip drawn over time in its own colour.
+  Click a piece of a curve to shape the motion between two keyframes; drag the ◆ dots to move keys in time and value
+  (Shift: value only); click empty graph to move the playhead. The curve editor has two **Bézier handles** you drag
+  (above the top line = overshoot, Shift = no snapping) with a ball that plays the motion, the numbers as
+  `cubic-bezier(…)` (type or paste your own), and 13 ready curves: Linear, Ease in-out, Ease in / out, Strong in / out,
+  Extra smooth, Wind up, Overshoot, Wind & over, Elastic, Bounce and Hold (jump). *Apply to*: this piece, every
+  piece of this setting, or every keyframe on the clip. **Save to my curves** keeps your own curves for later.
+  The export uses exactly the same curves as the preview
 - **Zoom & pan / Ken Burns** for main-track clips: one click for a slow zoom-in (or zoom-out) with a drift
 - **Adjustment layers** (Filters → *Add adjustment layer*, Ctrl+Alt+L): a clip on a video track whose look,
   LUT and colour settings change everything on the tracks below it for as long as it lasts. *Amount* (keyframable)
@@ -280,6 +289,7 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Ctrl+Shift+E | Apply the last look again |
 | Ctrl+5 / Ctrl+6 / Ctrl+7 | Effects / transitions / fonts and titles |
 | K | Add / remove a keyframe on the selected setting (one with a ◇ button) |
+| Ctrl+Alt+G | Animation curves (graph editor) |
 | Shift+K | Remove that keyframe |
 | Alt+← / Alt+→ | Previous / next keyframe of the clip |
 | Ctrl+Alt+K | Colour scopes |
