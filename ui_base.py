@@ -1297,7 +1297,7 @@ TRANSITION_MIME = "application/x-clipforge-transition"
 
 
 def _scene(p, w, h, which):
-    """One of the two sample shots used in transition previews (A = cool sky, B = warm sunset)."""
+    """Drawn stand-in shot (A = cool sky, B = warm sunset), used if the sample pictures are missing."""
     g = QLinearGradient(0, 0, 0, h)
     if which == "A":
         g.setColorAt(0, QColor("#3c7bd9")); g.setColorAt(1, QColor("#173a73"))
@@ -1314,6 +1314,38 @@ def _scene(p, w, h, which):
     f = QFont(); f.setBold(True); f.setPixelSize(int(h * 0.3)); p.setFont(f)
     p.setPen(QColor(255, 255, 255, 215))
     p.drawText(QRectF(w * 0.06, h * 0.04, w * 0.4, h * 0.4), Qt.AlignLeft | Qt.AlignTop, which)
+
+
+SAMPLE_SHOTS = ("treasure-goblin", "forest-goblin", "goblin-king", "goblin-inventor")
+_SHOT_CACHE = {}
+
+
+def _sample_shot(name: str, w: int, h: int):
+    """A sample picture from assets/samples, filled to w×h (None if it can't be read)."""
+    key = (name, w, h)
+    if key not in _SHOT_CACHE:
+        pm = QPixmap(os.path.join(ASSETS, "samples", name + ".jpg"))
+        if not pm.isNull():
+            pm = pm.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            pm = pm.copy((pm.width() - w) // 2, (pm.height() - h) // 2, w, h)
+        _SHOT_CACHE[key] = None if pm.isNull() else pm
+    return _SHOT_CACHE[key]
+
+
+def transition_shots(kind: str, w: int, h: int):
+    """(shot A, shot B) for a transition card: two of the sample pictures, a different pair for neighbouring
+    kinds (the drawn sky / sunset if the pictures are missing)."""
+    import zlib
+    i = zlib.crc32(kind.encode()) % len(SAMPLE_SHOTS)
+    a = _sample_shot(SAMPLE_SHOTS[i], w, h)
+    b = _sample_shot(SAMPLE_SHOTS[(i + 1 + zlib.crc32(kind[::-1].encode()) % (len(SAMPLE_SHOTS) - 1))
+                                  % len(SAMPLE_SHOTS)], w, h)
+    out = []
+    for pm, which in ((a, "A"), (b, "B")):
+        if pm is None:
+            pm = QPixmap(w, h); q = QPainter(pm); q.setRenderHint(QPainter.Antialiasing); _scene(q, w, h, which); q.end()
+        out.append(pm)
+    return out[0], out[1]
 
 
 def pack_mask(kind: str, p: float, w: int = 320, h: int = 180):
@@ -1341,8 +1373,7 @@ def pack_transition_image(kind, p, img_b, w, h):
 def transition_frame(kind: str, t: float, w: int = 112, h: int = 64) -> QPixmap:
     """A picture of transition `kind` at progress t (0 = shot A, 1 = shot B)."""
     t = max(0.0, min(1.0, t))
-    a = QPixmap(w, h); pa = QPainter(a); pa.setRenderHint(QPainter.Antialiasing); _scene(pa, w, h, "A"); pa.end()
-    b = QPixmap(w, h); pb = QPainter(b); pb.setRenderHint(QPainter.Antialiasing); _scene(pb, w, h, "B"); pb.end()
+    a, b = transition_shots(kind, w, h)
     out = QPixmap(w, h); out.fill(Qt.black)
     p = QPainter(out); p.setRenderHint(QPainter.Antialiasing); p.setRenderHint(QPainter.SmoothPixmapTransform)
     if kind in E.PACK_TRANSITIONS:       # a content-pack shape: the same maths as the export
