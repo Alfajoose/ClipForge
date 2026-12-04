@@ -916,6 +916,7 @@ class MainWindow(QMainWindow):
         act(tx, "Add &text", self.add_text, "Ctrl+T")
         when(act(tx, "Auto captions…", self.auto_captions, "Ctrl+Shift+C"), has_clips)
         act(tx, "Restyle all captions…", self.restyle_captions, "Ctrl+Alt+R")
+        act(tx, "Edit all captions…", self.caption_editor, "Ctrl+Alt+J")
         when(act(tx, "Edit by text…", self.edit_by_text, "Ctrl+Alt+E"), has_clips)
         m.addSeparator()
         when(act(m, "&Split at playhead", self.split, ["Ctrl+K", "S"]), has_clips)
@@ -1600,6 +1601,9 @@ class MainWindow(QMainWindow):
         cw = getattr(self, "curves_win", None)
         if cw is not None and cw.isVisible():
             cw.follow()          # the clips are new objects now
+        ce = getattr(self, "capedit_win", None)
+        if ce is not None and ce.isVisible():
+            ce.refresh()
 
     def undo(self):
         if self.undo_stack:
@@ -1691,6 +1695,9 @@ class MainWindow(QMainWindow):
         cl_.addWidget(big_button("Auto captions", "cc", self.auto_captions, True))
         cl_.addWidget(hint("ClipForge listens to the speech in your video and writes timed captions on their own "
                            "track, in 20+ languages. It runs on your PC — nothing is uploaded."))
+        cl_.addWidget(big_button("Edit all captions…", "edit_text", self.caption_editor))
+        cl_.addWidget(hint("Every caption in one list: fix words, find & replace, change case, move the timing."))
+        cl_.addWidget(big_button("Restyle all captions…", "text", self.restyle_captions))
         cl_.addWidget(big_button("Edit by text…", "edit_text", self.edit_by_text))
         cl_.addWidget(hint("Read your video as text: delete words or sentences and the video is cut to match."))
         cl_.addWidget(big_button("Remove silences && filler words…", "silence", self.remove_silences))
@@ -3539,6 +3546,167 @@ class MainWindow(QMainWindow):
         elif ti is not None:
             del tracks[ti]
         return len(made)
+
+    # ---- edit all captions at once
+    def caption_editor(self):
+        if getattr(self, "capedit_win", None) is None:
+            self.capedit_win = CaptionEditorDialog(self)
+        self.capedit_win.refresh()
+        self.capedit_win.show(); self.capedit_win.raise_()
+        return self.capedit_win
+
+    def _captions_changed(self):
+        caps = self._caption_clips()
+        for tr in self.project.tracks:
+            if tr.name == "Captions":
+                tr.clips.sort(key=lambda c: c.start)
+        if any(t.name == "Emoji" for t in self.project.tracks):
+            self._caption_emoji(True)          # the emoji follow the new words and times
+        self.dirty = True
+        self._refresh_all()
+        if getattr(self, "capedit_win", None) is not None and self.capedit_win.isVisible():
+            self.capedit_win.refresh()
+        return caps
+
+    @staticmethod
+    def _set_caption_text(c, text):
+        text = " ".join(ln.strip() for ln in text.split("\n") if ln.strip()) if "\n" in text else text.strip()
+        if len(text.split()) != len(c.text.split()):
+            # different number of words: spread the old timing over the new words
+            old = c.word_times or []
+            n = len(text.split())
+            if old and n:
+                a0, b0 = old[0][0], old[-1][1]
+                c.word_times = [[round(a0 + (b0 - a0) * i / n, 3), round(a0 + (b0 - a0) * (i + 1) / n, 3)]
+                                for i in range(n)]
+            c.emph = [i for i in c.emph if i < n]
+        c.text = text
+
+    def caption_set_text(self, row, text):
+        caps = self._caption_clips()
+        if not (0 <= row < len(caps)) or caps[row].text == text.strip():
+            return
+        self.snapshot()
+        if not text.strip():
+            self._remove_captions([caps[row]])
+        else:
+            self._set_caption_text(caps[row], text)
+        self._captions_changed()
+
+    def captions_replace(self, find, repl, match_case=False, whole=False):
+        import re as _re
+        if not find:
+            return 0
+        pat = _re.compile((r"\b%s\b" if whole else "%s") % _re.escape(find), 0 if match_case else _re.IGNORECASE)
+        caps = self._caption_clips()
+        def sub(m):          # keep the caption's case: MONEY -> CASH, Money -> Cash
+            w = m.group(0)
+            if match_case or not repl:
+                return repl
+            if w.isupper() and len(w) > 1:
+                return repl.upper()
+            if w[:1].isupper():
+                return repl[:1].upper() + repl[1:]
+            return repl
+        hits = [(c, pat.subn(sub, c.text)) for c in caps]
+        n = sum(k for _c, (_t, k) in hits)
+        if not n:
+            self.statusBar().showMessage(f"“{find}” isn't in any caption", 3000)
+            return 0
+        self.snapshot()
+        gone = []
+        for c, (t, k) in hits:
+            if k:
+                if t.strip():
+                    self._set_caption_text(c, t)
+                else:
+                    gone.append(c)
+        self._remove_captions(gone)
+        self._captions_changed()
+        self.statusBar().showMessage(f"Replaced {n} time(s) in the captions", 3000)
+        return n
+
+    def captions_case(self, how):
+        caps = self._caption_clips()
+        if not caps:
+            return
+        self.snapshot()
+        for c in caps:
+            t = c.text
+            c.text = t.upper() if how == "upper" else t.lower() if how == "lower" else (t[:1].upper() + t[1:].lower())
+        self._captions_changed()
+
+    def captions_shift(self, sec):
+        caps = self._caption_clips()
+        if not caps:
+            return
+        self.snapshot()
+        for c in caps:
+            c.start = max(0.0, c.start + sec)
+        self._captions_changed()
+        self.statusBar().showMessage(f"Captions moved {'later' if sec > 0 else 'earlier'} by {abs(sec):.2f} s", 3000)
+
+    def _remove_captions(self, gone):
+        for tr in self.project.tracks:
+            if tr.name == "Captions":
+                tr.clips = [c for c in tr.clips if all(c is not g for g in gone)]
+
+    def captions_delete(self, rows):
+        caps = self._caption_clips()
+        gone = [caps[r] for r in rows if 0 <= r < len(caps)]
+        if not gone:
+            return
+        self.snapshot()
+        self._remove_captions(gone)
+        self.timeline.sel = None
+        self._captions_changed()
+
+    def captions_merge(self, row):
+        caps = self._caption_clips()
+        if not (0 <= row < len(caps) - 1):
+            return
+        a, b = caps[row], caps[row + 1]
+        self.snapshot()
+        off = b.start - a.start
+        wa = a.word_times if len(a.word_times) == len(a.text.split()) else []
+        wb = b.word_times if len(b.word_times) == len(b.text.split()) else []
+        a.word_times = (wa + [[round(x + off, 3), round(y + off, 3)] for x, y in wb]) if wa and wb else []
+        na = len(a.text.split())
+        a.emph = a.emph + [i + na for i in b.emph]
+        a.text = (a.text + " " + b.text).strip()
+        a.out_point = a.in_point + max(a.duration, b.start + b.duration - a.start)
+        self._remove_captions([b])
+        self._captions_changed()
+
+    def captions_split(self, row):
+        caps = self._caption_clips()
+        if not (0 <= row < len(caps)):
+            return
+        c = caps[row]
+        words = c.text.split()
+        if len(words) < 2:
+            self.statusBar().showMessage("A one-word caption can't be split", 2500)
+            return
+        self.snapshot()
+        k = len(words) // 2
+        wt = c.word_times if len(c.word_times) == len(words) else []
+        cut = wt[k][0] if wt else c.duration * k / len(words)
+        cut = min(max(0.1, cut), c.duration - 0.1)
+        b = c.copy()
+        b.start = c.start + cut
+        b.out_point = b.in_point + (c.duration - cut)
+        b.text = " ".join(words[k:])
+        b.word_times = [[round(x - cut, 3), round(y - cut, 3)] for x, y in wt[k:]] if wt else []
+        b.emph = [i - k for i in c.emph if i >= k]
+        b.keyframes = {}
+        c.text = " ".join(words[:k])
+        c.word_times = wt[:k] if wt else []
+        c.emph = [i for i in c.emph if i < k]
+        c.out_point = c.in_point + cut
+        for tr in self.project.tracks:
+            if tr.name == "Captions" and any(x is c for x in tr.clips):
+                tr.clips.append(b)
+        self._captions_changed()
 
     def restyle_captions(self):
         caps = self._caption_clips()
@@ -6410,7 +6578,7 @@ SHORTCUTS = [
         ("Ctrl+Shift+K", "Lock the selected clip's track (press again to unlock)"), ("Ctrl+Shift+V", "Add video track"),
         ("Ctrl+Alt+A", "Add audio track")]),
     ("Text, captions & effects", [
-        ("Ctrl+T", "Add text"), ("Ctrl+Shift+C", "Auto captions"), ("Ctrl+Alt+R", "Restyle all captions"), ("Ctrl+Alt+E", "Edit by text"),
+        ("Ctrl+T", "Add text"), ("Ctrl+Shift+C", "Auto captions"), ("Ctrl+Alt+R", "Restyle all captions"), ("Ctrl+Alt+J", "Edit all captions"), ("Ctrl+Alt+E", "Edit by text"),
         ("Ctrl+Alt+T", "Text panel"), ("Ctrl+Shift+E", "Apply the last look again"),
         ("Ctrl+5 / Ctrl+6 / Ctrl+7", "Effects / transitions / fonts and titles"),
         ("K", "Add / remove a keyframe on the selected setting (one with a ◇ button)"),

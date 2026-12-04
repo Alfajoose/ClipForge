@@ -1631,3 +1631,131 @@ class CaptionRestyleDialog(QDialog):
                 "loop": pick(self.loop, E.TEXT_LOOPS), "fx": pick(self.fx, E.CAPTION_FX),
                 "emph": {1: True, 2: False}.get(self.emph.currentIndex()),
                 "emoji": {1: True, 2: False}.get(self.emoji.currentIndex())}
+
+
+# =========================================================================== caption editor
+class CaptionEditorDialog(QDialog):
+    """Every caption in one list: edit the words, find & replace, change case, shift the timing, merge, split,
+    delete — and jump the playhead to any caption. The main window does the edits (so Ctrl+Z works)."""
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Edit all captions")
+        self.resize(760, 640)
+        self._loading = False
+        lay = QVBoxLayout(self)
+        fr = QHBoxLayout()
+        self.find = QLineEdit(); self.find.setPlaceholderText("Find…")
+        self.repl = QLineEdit(); self.repl.setPlaceholderText("Replace with…")
+        self.case = QCheckBox("Match case"); self.whole = QCheckBox("Whole words")
+        rb = QPushButton("Replace all"); rb.clicked.connect(self._replace)
+        for w_ in (self.find, self.repl):
+            fr.addWidget(w_, 1)
+        fr.addWidget(self.case); fr.addWidget(self.whole); fr.addWidget(rb)
+        lay.addLayout(fr)
+        self.find.textChanged.connect(self._mark)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Start", "End", "Caption (double-click to edit)"])
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                   | QAbstractItemView.AnyKeyPressed)
+        self.table.itemChanged.connect(self._edited)
+        self.table.currentCellChanged.connect(lambda r, *_: self._jump(r))
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        for text, fn, tip in (("Merge with next", self._merge, "Join the selected caption and the one after it"),
+                              ("Split", self._split, "Split the selected caption in two, between its words"),
+                              ("Delete", self._delete, "Remove the selected captions")):
+            b = QPushButton(text); b.setToolTip(tip); b.clicked.connect(fn); row.addWidget(b)
+        row.addStretch(1)
+        row.addWidget(QLabel("Case"))
+        self.casecb = QComboBox(); self.casecb.addItems(["Change…", "UPPER CASE", "lower case", "Sentence case"])
+        self.casecb.activated.connect(self._case)
+        row.addWidget(self.casecb)
+        lay.addLayout(row)
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("Move all captions"))
+        self.shift = QDoubleSpinBox(); self.shift.setRange(-10, 10); self.shift.setSingleStep(0.1)
+        self.shift.setDecimals(2); self.shift.setSuffix(" s"); self.shift.setValue(0.0)
+        sb = QPushButton("Move"); sb.setToolTip("Earlier (−) or later (+), e.g. when the captions are out of sync")
+        sb.clicked.connect(lambda: self.shift.value() and self.win.captions_shift(self.shift.value()))
+        row2.addWidget(self.shift); row2.addWidget(sb); row2.addStretch(1)
+        rs = QPushButton("Restyle all…"); rs.clicked.connect(self.win.restyle_captions)
+        srt = QPushButton("Export .srt…"); srt.clicked.connect(self.win.export_srt)
+        row2.addWidget(rs); row2.addWidget(srt)
+        lay.addLayout(row2)
+        self.info = QLabel(); self.info.setStyleSheet("color:#a8a49b;")
+        lay.addWidget(self.info)
+        self.refresh()
+
+    def refresh(self):
+        caps = self.win._caption_clips()
+        cur = self.table.currentRow()
+        self._loading = True
+        self.table.setRowCount(len(caps))
+        for r, c in enumerate(caps):
+            for col, txt in enumerate((fmt_time(c.start), fmt_time(c.start + c.duration), c.text)):
+                it = QTableWidgetItem(txt)
+                if col < 2:
+                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                    it.setForeground(QColor("#a8a49b"))
+                self.table.setItem(r, col, it)
+        self._loading = False
+        if 0 <= cur < len(caps):
+            self.table.setCurrentCell(cur, 2)
+        words = sum(len(c.text.split()) for c in caps)
+        self.info.setText(f"{len(caps)} captions · {words} words" if caps else
+                          "No captions yet — use Auto captions (Ctrl+Shift+C) first.")
+        self._mark()
+
+    def _rows(self):
+        return sorted({i.row() for i in self.table.selectedIndexes()}) or (
+            [self.table.currentRow()] if self.table.currentRow() >= 0 else [])
+
+    def _edited(self, it):
+        if self._loading or it.column() != 2:
+            return
+        self.win.caption_set_text(it.row(), it.text())
+
+    def _jump(self, r):
+        caps = self.win._caption_clips()
+        if 0 <= r < len(caps):
+            self.win.seek(caps[r].start + 0.01)
+
+    def _replace(self):
+        n = self.win.captions_replace(self.find.text(), self.repl.text(), self.case.isChecked(), self.whole.isChecked())
+        self.info.setText(f"Replaced {n} time(s)")
+
+    def _mark(self, *_):
+        q = self.find.text()
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 2)
+            if it is None:
+                continue
+            hit = bool(q) and (q in it.text() if self.case.isChecked() else q.lower() in it.text().lower())
+            it.setBackground(QColor("#5a4a1f") if hit else QColor(0, 0, 0, 0))
+
+    def _merge(self):
+        rows = self._rows()
+        if rows:
+            self.win.captions_merge(rows[0])
+
+    def _split(self):
+        rows = self._rows()
+        if rows:
+            self.win.captions_split(rows[0])
+
+    def _delete(self):
+        rows = self._rows()
+        if rows:
+            self.win.captions_delete(rows)
+
+    def _case(self, i):
+        if i > 0:
+            self.win.captions_case(("", "upper", "lower", "sentence")[i])
+        self.casecb.setCurrentIndex(0)

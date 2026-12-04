@@ -1532,6 +1532,32 @@ def run_selftest(app, win, app_module) -> None:
         win.undo()
         cl = win._caption_clips()
         check(cl and cl[0].cap_fx == "pill" and any(t.name == "Emoji" for t in P.tracks), "restyle can be undone")
+        # 4) edit all captions at once
+        ce = win.caption_editor(); app.processEvents()
+        n0 = len(win._caption_clips())
+        check(ce.table.rowCount() == n0, f"the caption editor lists every caption ({ce.table.rowCount()} of {n0})")
+        ce.table.item(0, 2).setText("Totally new words here")
+        cl = win._caption_clips()
+        check(cl[0].text == "Totally new words here" and len(cl[0].word_times) == 4,
+              f"editing a caption's text in the list ({cl[0].text!r}, {len(cl[0].word_times)} word times)")
+        before = " ".join(c.text for c in cl).lower().count("crazy")
+        ce.find.setText("crazy"); ce.repl.setText("wild"); ce._replace()
+        cl = win._caption_clips()
+        check(before and " ".join(c.text for c in cl).lower().count("wild") == before
+              and "crazy" not in " ".join(c.text for c in cl).lower(), "find & replace in every caption")
+        st0 = [c.start for c in cl]
+        win.captions_shift(0.25)
+        check(all(abs(c.start - s0 - 0.25) < 1e-6 for c, s0 in zip(win._caption_clips(), st0)), "move all captions later")
+        ce.table.setCurrentCell(0, 2); ce._merge()
+        m = win._caption_clips()
+        check(len(m) == n0 - 1 and len(m[0].word_times) == len(m[0].text.split()), "merge two captions (word times kept)")
+        ce.table.setCurrentCell(0, 2); ce._split()
+        check(len(win._caption_clips()) == n0, "split a caption in two")
+        for _ in range(5):
+            win.undo()
+        check(ce.table.rowCount() == n0 and win._caption_clips()[0].text != "Totally new words here",
+              "caption edits undo, and the list follows")
+        ce.close()
         dlg = CaptionsDialog(win)
         check(dlg.looks.count() == len(S.CAPTION_STYLES) and dlg.looks.item(0).icon().pixmap(64, 36).width() > 0,
               f"auto captions show a card for every look ({dlg.looks.count()})")

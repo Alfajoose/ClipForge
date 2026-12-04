@@ -153,6 +153,10 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   (the spoken word jumps up). Looks built on them: Karaoke yellow, Highlight box, Word pop, Bouncy, Karaoke fill,
   Neon pulse, Big & loud and Minimal karaoke. **Keyword emphasis** makes one key word per caption bigger and in the
   highlight colour; **emoji** (💰 🔥 💡 😂 …) pop in above captions with matching keywords, on an *Emoji* track
+- **Edit all captions** (Captions tab, or Tools → Text, Ctrl+Alt+J): every caption in one list with its times.
+  Double-click to fix the words (click a row to jump there), **find & replace** across all captions (keeps UPPER /
+  Capital case), change the case of all of them, **move all captions** earlier or later when they're out of sync,
+  merge, split or delete. Word timings and emoji follow the changes; Ctrl+Z undoes each step
 - **Restyle all captions** (Tools → Text, Ctrl+Alt+R): change every caption at once — look, font, size, position,
   text and highlight colours, entrance, exit, loop, word effect, keyword emphasis and emoji
 - **Exit and loop animations for any title** (Text tab): *Exit* — fade, slide down, pop out, zoom out, fly up;
@@ -324,6 +328,7 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Ctrl+T | Add text |
 | Ctrl+Shift+C | Auto captions |
 | Ctrl+Alt+R | Restyle all captions |
+| Ctrl+Alt+J | Edit all captions |
 | Ctrl+Alt+E | Edit by text |
 | Ctrl+Alt+T | Text panel |
 | Ctrl+Shift+E | Apply the last look again |
