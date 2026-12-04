@@ -1476,13 +1476,13 @@ class Timeline(QWidget):
         src_tr, src_i = ref
         proj = self.project
         if not snapshot:          # the undo point was taken already
-            self.aboutToEdit.blockSignals(True)
+            self._skip_snapshot = True
             try:
                 return self.move_clip_to(ref, target)
             finally:
-                self.aboutToEdit.blockSignals(False)
+                self._skip_snapshot = False
         if target["kind"] == "main_free":
-            self.aboutToEdit.emit()
+            self._before_move()
             if src_tr == -1:
                 clip = proj.clips[src_i]
             else:
@@ -1500,12 +1500,12 @@ class Timeline(QWidget):
                 dst -= 1
             if dst == src_i:
                 return
-            self.aboutToEdit.emit()
+            self._before_move()
             clip = proj.clips.pop(src_i)
             proj.clips.insert(dst, clip)
             self.sel = (-1, dst)
         else:
-            self.aboutToEdit.emit()
+            self._before_move()
             clip = proj.clips[src_i] if src_tr == -1 else proj.tracks[src_tr].clips[src_i]
             if target["kind"] == "new":
                 kind = "audio" if clip.kind == "audio" else "video"
@@ -1535,6 +1535,10 @@ class Timeline(QWidget):
                 self.sel = (target["ti"], lst.index(clip))
         self.selectionChanged.emit()
         self.edited.emit()
+
+    def _before_move(self):
+        if not getattr(self, "_skip_snapshot", False):
+            self.aboutToEdit.emit()
 
     def wheelEvent(self, e):
         dy, dx = e.angleDelta().y(), e.angleDelta().x()

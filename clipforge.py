@@ -508,7 +508,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         act(m, "Add &text", self.add_text, "Ctrl+T")
         act(m, "Detach audio", self.detach_audio, "Ctrl+Shift+D")
-        act(m, "Freeze frame", self.freeze_frame, "Shift+F")
+        act(m, "Freeze frame", lambda: self.freeze_frame(), "Shift+F")      # (not the menu's "checked" flag as length)
         act(m, "Reverse clip", self.reverse_clip, "Ctrl+Shift+R")
         act(m, "Add / remove marker", self.toggle_marker, "M")
         act(m, "Crop clip…", self.crop_clip, "C")
@@ -949,7 +949,26 @@ class MainWindow(QMainWindow):
         for k, a in self.bg_actions.items():
             a.setChecked((k == "Blur") == (self.project.bg_fill == "blur"))
 
+    def _keep_tracks_sorted(self):
+        """Clips on a track stay in time order (joins, transitions and the preview rely on it) — e.g. after
+        typing a new start time. The selection follows its clip."""
+        tl = self.timeline
+        cur = tl.clip_of(tl.sel) if tl.sel is not None else None
+        multi = [tl.clip_of(r) for r in tl.multi]
+        changed = False
+        for tr in self.project.tracks:
+            if any(a.start > b.start for a, b in zip(tr.clips, tr.clips[1:])):
+                tr.clips.sort(key=lambda x: x.start)
+                changed = True
+        if changed:
+            refs = {id(c): (ti, ci) for ti, tr in enumerate(self.project.tracks) for ci, c in enumerate(tr.clips)}
+            refs.update({id(c): (-1, i) for i, c in enumerate(self.project.clips)})
+            tl.multi = [refs[id(c)] for c in multi if c is not None and id(c) in refs]
+            tl._sel = refs.get(id(cur)) if cur is not None else None
+        return changed
+
     def _clip_edited(self):
+        self._keep_tracks_sorted()
         self._link_apply()
         self.dirty = True
         self._update_title()
@@ -1762,7 +1781,9 @@ class MainWindow(QMainWindow):
             for n, cmd in enumerate(cmds):
                 if job["cancel"]:
                     break
-                pr = subprocess.Popen(cmd, cwd=wd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                # errors go to a file: a damaged file can print one per frame, and an unread pipe would stall ffmpeg
+                errf = open(os.path.join(wd, f"err{n}.txt"), "w+", encoding="utf-8", errors="replace")
+                pr = subprocess.Popen(cmd, cwd=wd, stdout=subprocess.PIPE, stderr=errf, text=True,
                                       creationflags=E._NO_WINDOW)
                 job["proc"] = pr
                 for line in pr.stdout:
@@ -1773,9 +1794,12 @@ class MainWindow(QMainWindow):
                         except ValueError:
                             pass
                 pr.wait()
+                errf.seek(0)
+                err = errf.read()
+                errf.close()
                 if pr.returncode != 0:
                     job["rc"] = pr.returncode
-                    job["err"] = pr.stderr.read()[-600:]
+                    job["err"] = err[-600:]
                     break
             job["done"] = True
         dlg = QProgressDialog("Stabilizing the clip… (the first pass studies the camera's movement)", "Cancel", 0, 100, self)
@@ -2678,9 +2702,13 @@ class MainWindow(QMainWindow):
             c.fade_out = 0; b.fade_in = 0
             c.transition = "none"      # a cut, not a transition: the outgoing one stays with the second half
             lst = self.project.tracks[sel[0]].clips
-            lst.insert(sel[1] + 1, b)
-            self._hand_over_overlays(sel[0], sel[1])
-            self.timeline.sel = (sel[0], sel[1] + 1)
+            pos = sel[1] + 1
+            while pos < len(lst) and lst[pos].start < b.start:     # clips it overlaps stay in time order
+                pos += 1
+            lst.insert(pos, b)
+            if pos == sel[1] + 1:
+                self._hand_over_overlays(sel[0], sel[1])
+            self.timeline.sel = (sel[0], pos)
             self._refresh_all()
             self.statusBar().showMessage("Clip split — drag either piece to move it", 2500)
             return
@@ -2693,8 +2721,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Move the playhead inside a clip to split it", 2500)
             return
         self.snapshot()
-        sp = 1.0 if c.still else c.speed
-        cut = c.in_point + local * sp
+        cut = c.src_at(local)       # speed and speed ramps included
         b = c.copy()
         if c.still:
             b.in_point = 0; b.out_point = c.out_point - local; c.out_point = local

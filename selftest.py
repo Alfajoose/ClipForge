@@ -369,10 +369,41 @@ def run_selftest(app, win, app_module) -> None:
         at = [t for t in P.tracks if t.kind == "audio"]
         check(P.clips[0].muted and at and at[0].clips and at[0].clips[0].kind == "audio", "detach audio")
         n = len(P.clips)
-        tl.sel = (-1, 0); win.seek(1.0); win.freeze_frame()
+        tl.sel = (-1, 0); win.seek(1.0)
+        # through the menu, the way people use it (a menu passes extra arguments to what it calls)
+        next(a for a in win.findChildren(QAction) if a.text() == "Freeze frame").trigger()
         fr = [c for c in P.clips if c.kind == "image" and "freeze_" in c.path]
         check(len(P.clips) == n + 2 and fr and abs(fr[0].duration - 2.0) < 0.01,
               f"freeze frame splits and inserts a 2s still ({len(P.clips)} clips)")
+        # splitting a clip with a speed ramp cuts at the frame under the playhead
+        vi = next((i for i, c in enumerate(P.clips) if c.kind == "video" and c.duration > 1.0), None)
+        if vi is not None:
+            win.snapshot()
+            rc = P.clips[vi]
+            rc.ramp, rc.ramp_in, rc.ramp_out = "Bullet time", rc.in_point, rc.out_point
+            loc = rc.duration * 0.6
+            want = rc.src_at(loc)
+            n0 = len(P.clips)
+            tl.sel = (-1, vi); win.seek(P.start_of(vi) + loc); win.split()
+            a_, b_ = P.clips[vi], P.clips[vi + 1]
+            check(len(P.clips) == n0 + 1 and a_.duration > 0.05 and b_.duration > 0.05
+                  and abs(a_.out_point - want) < 0.02 and abs(b_.in_point - want) < 0.02,
+                  f"split of a speed-ramped clip cuts at the playhead frame ({a_.out_point:.2f}/{b_.in_point:.2f} vs {want:.2f})")
+            win.undo(); win.undo()
+        # clips on a track stay in time order when a start time is typed in
+        vt = next((ti for ti, t_ in enumerate(P.tracks) if t_.kind == "video"), None)
+        if vt is not None:
+            win.snapshot()
+            trk = P.tracks[vt]
+            a1 = E.Clip.text_clip("A", 1.0); a1.start = 1.0
+            a2 = E.Clip.text_clip("B", 1.0); a2.start = 3.0
+            trk.clips += [a1, a2]; trk.clips.sort(key=lambda x: x.start)
+            win._refresh_all()
+            tl.sel = (vt, trk.clips.index(a1)); win._selection_changed()
+            win.props.start_s.setValue(20.0)
+            ok = [c_.start for c_ in trk.clips] == sorted(c_.start for c_ in trk.clips)
+            check(ok and tl.clip_of(tl.sel) is a1, "typing a start time keeps the track in order (selection follows)")
+            win.undo()
         tl.sel = (-1, 0)
         c0 = P.clips[0]; orig = (c0.path, c0.in_point, c0.out_point)
         win.reverse_clip()
