@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from ui_base import *  # noqa: F401,F403
 import ui_base as B
+from PySide6.QtGui import QPolygonF
 
 
 
@@ -68,6 +69,9 @@ class Timeline(QWidget):
         if B.WAVES is None:
             B.WAVES = WaveCache()
         B.WAVES.updated.connect(lambda _p: self.update())
+        # while trimming, the rest of the app (properties, preview) catches up at most ~25×/s
+        self._edit_timer = QTimer(self, singleShot=True, interval=40, timeout=self.edited.emit)
+        self._wave_paths: dict = {}
         self.hbar = QScrollBar(Qt.Horizontal, self)
         self.hbar.valueChanged.connect(self._bar_moved)
         self.hbar.setVisible(False)
@@ -297,30 +301,49 @@ class Timeline(QWidget):
             p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 70), 1))
             p.drawLine(QPointF(x0, mid), QPointF(x1, mid))
             return
-        xs = np.arange(x0, x1 + 1, dtype=np.float64)
-        loc = (xs - r.left()) / self.pps
-        if c.ramp != "None":
-            src = np.array([c.src_at(float(t)) for t in loc])
-        else:
-            src = c.in_point + loc * max(0.01, c.speed)
-        idx = np.clip((src * E.WAVE_RATE).astype(np.int64), 0, len(pk) - 1)
-        lo, hi = idx[:-1], np.minimum(np.maximum(idx[1:], idx[:-1] + 1), len(pk))
-        vals = np.array([pk[a:b].max() if b > a else pk[a] for a, b in zip(lo, hi)], dtype=np.float32)
-        gain = min(1.5, c.volume) if not c.muted else 0.0
-        vals = np.minimum(1.0, np.sqrt(vals) * gain)        # sqrt: quiet parts stay visible
-        path = QPainterPath()
-        if c.kind == "audio":
-            path.moveTo(x0, mid)
-            for i, v in enumerate(vals):
-                path.lineTo(x0 + i, mid - v * amp)
-            for i in range(len(vals) - 1, -1, -1):
-                path.lineTo(x0 + i, mid + vals[i] * amp)
-        else:
-            path.moveTo(x0, bot)
-            for i, v in enumerate(vals):
-                path.lineTo(x0 + i, bot - v * amp)
-            path.lineTo(x0 + len(vals), bot)
-        path.closeSubpath()
+        # the outline only depends on the clip and the zoom: build it once, then just move it around
+        ox, oy = r.left(), r.top()
+        key = (c.path, c.kind, c.in_point, c.speed, c.ramp, c.volume, c.muted, round(self.pps, 5),
+               int(round(x0 - ox)), int(round(x1 - ox)), round(top - oy, 1), round(bot - oy, 1), len(pk), id(pk))
+        path = self._wave_paths.get(key)
+        if path is None:
+            xs = np.arange(x0, x1 + 1, dtype=np.float64)
+            loc = (xs - ox) / self.pps
+            if c.ramp != "None":
+                src = np.array([c.src_at(float(t)) for t in loc])
+            else:
+                src = c.in_point + loc * max(0.01, c.speed)
+            idx = np.clip((src * E.WAVE_RATE).astype(np.int64), 0, len(pk) - 1)
+            lo = idx[:-1]
+            hi = np.minimum(np.maximum(idx[1:], lo + 1), len(pk))
+            if len(lo):
+                # peak of each pixel's slice of the waveform, all at once
+                order_ok = bool(np.all(np.diff(lo) >= 0))
+                if order_ok:
+                    ext = np.append(np.asarray(pk), np.zeros(1, np.asarray(pk).dtype))
+                    vals = np.maximum.reduceat(ext, np.append(lo, hi[-1]))[:-1]
+                else:
+                    vals = np.array([pk[a_:b_].max() for a_, b_ in zip(lo, hi)])
+                vals = vals.astype(np.float32)
+            else:
+                vals = np.zeros(0, np.float32)
+            gain = min(1.5, c.volume) if not c.muted else 0.0
+            vals = np.minimum(1.0, np.sqrt(vals) * gain)        # sqrt: quiet parts stay visible
+            lx0, lmid, lbot, lamp = x0 - ox, mid - oy, bot - oy, amp
+            ix = lx0 + np.arange(len(vals))
+            if c.kind == "audio":
+                pts = ([QPointF(lx0, lmid)] + [QPointF(x, lmid - v * lamp) for x, v in zip(ix, vals)] +
+                       [QPointF(x, lmid + v * lamp) for x, v in zip(ix[::-1], vals[::-1])])
+            else:
+                pts = ([QPointF(lx0, lbot)] + [QPointF(x, lbot - v * lamp) for x, v in zip(ix, vals)] +
+                       [QPointF(lx0 + len(vals), lbot)])
+            path = QPainterPath()
+            path.addPolygon(QPolygonF(pts))
+            path.closeSubpath()
+            if len(self._wave_paths) > 300:
+                self._wave_paths.clear()
+            self._wave_paths[key] = path
+        path = path.translated(ox, oy)
         p.setPen(Qt.NoPen); p.setBrush(col)
         p.drawPath(path)
         p.setBrush(Qt.NoBrush)
@@ -779,6 +802,15 @@ class Timeline(QWidget):
                     x0 = self.x_of(c.start + d0 / 2) if d0 > 0 else rect.left()
                     x1 = self.x_of(cl[i + 1].start + d1 / 2) if d1 > 0 else rect.right()
                     vis = QRectF(x0, rect.top(), max(2.0, x1 - x0), rect.height())
+            dm = self._drag
+            if dm and dm["mode"] == "move" and dm.get("target") is not None and ref == dm["ref"]:
+                # the clip being dragged: an empty slot here (it's drawn under the mouse instead)
+                slot = chamfer_path((vis or rect).adjusted(1, 1, -1, -1), 4)
+                p.fillPath(slot, QColor(255, 255, 255, 14))
+                p.setPen(QPen(QColor(255, 216, 79, 170) if ref[0] == -1 and dm["target"]["kind"] == "main"
+                              else QColor(255, 255, 255, 60), 1.4, Qt.DashLine))
+                p.setBrush(Qt.NoBrush); p.drawPath(slot)
+                continue
             self._paint_clip(p, c, rect, ref == self.sel or ref in self.multi, W, vis=vis)
             tr = self.project.tracks[ref[0]] if ref[0] >= 0 else None
             if tr is not None and (tr.hidden or tr.muted and tr.kind == "audio"):
@@ -870,10 +902,7 @@ class Timeline(QWidget):
             if tgt["kind"] == "main_free":
                 gx = self.x_of(tgt["time"])
             elif tgt["kind"] == "main":
-                x = self.x_of(self.project.start_of(tgt["index"]))
-                p.setPen(QPen(QColor("#ffd84f"), 3))
-                p.drawLine(QPointF(x, tgt["row"]["y"] - 2), QPointF(x, tgt["row"]["y"] + tgt["row"]["h"] + 2))
-                gx = d["pos"].x() - d["grab_px"]
+                gx = d["pos"].x() - d["grab_px"]        # follows the mouse; the dashed slot shows where it lands
             elif tgt["kind"] == "new":
                 gx = self.x_of(tgt["time"])
                 p.setPen(QPen(QColor("#ffd84f"), 2, Qt.DashLine)); p.setBrush(Qt.NoBrush)
@@ -883,7 +912,13 @@ class Timeline(QWidget):
                 gx = self.x_of(tgt["time"])
             gy = tgt["row"]["y"] + 2 if tgt.get("row") else tgt["y"]
             gh = (tgt["row"]["h"] - 4) if tgt.get("row") else 36
-            self._paint_clip(p, c, QRectF(gx, gy, max(2.0, c.duration * self.pps), gh), True, W, ghost=True)
+            gr = QRectF(gx, gy, max(2.0, c.duration * self.pps), gh)
+            p.save()
+            p.setPen(Qt.NoPen)
+            for k, a in ((6, 30), (3, 45)):                      # a soft drop shadow: it's lifted off the track
+                p.setBrush(QColor(0, 0, 0, a)); p.drawRoundedRect(gr.translated(0, k * 0.6).adjusted(-k, -k / 2, k, k), 6, 6)
+            p.restore()
+            self._paint_clip(p, c, gr, True, W)
         if d and d["mode"] == "group":
             dtp = d.get("dt", 0.0) * self.pps
             for r in d["refs"]:
@@ -1336,6 +1371,22 @@ class Timeline(QWidget):
         if d["mode"] == "move":
             d["pos"] = pos
             d["target"] = self._move_target(pos, d["ref"])
+            tgt = d["target"]
+            if tgt is not None and tgt["kind"] == "main" and d["ref"][0] == -1:
+                # the clip really moves: the others slide aside as you drag, so what you see is what you get
+                i = d["ref"][1]
+                others = [k for k in range(len(self.project.clips)) if k != i]
+                dst = sum(1 for k in others if self.rect_of((-1, k)).center().x() < pos.x())
+                if dst != i:
+                    if not d.get("live"):
+                        self.aboutToEdit.emit()
+                        d["live"], d["orig"] = True, i
+                    clip = self.project.clips.pop(i)
+                    self.project.clips.insert(dst, clip)
+                    d["ref"] = (-1, dst)
+                    self._sel = d["ref"]
+                    self.multi = [d["ref"]]
+                tgt["index"] = d["ref"][1]
             self.setCursor(Qt.ClosedHandCursor if d["target"] else Qt.ForbiddenCursor)
             # auto-scroll near the edges
             if pos.x() > self.view_w() - 20:
@@ -1374,7 +1425,8 @@ class Timeline(QWidget):
                     c.gap_before = max(0.0, d["gap"] + delta)
                 elif "next_gap" in d:
                     self.project.clips[self.sel[1] + 1].gap_before = max(0.0, d["next_gap"] + delta)
-            self.edited.emit()
+            if not self._edit_timer.isActive():
+                self._edit_timer.start()
             self.update()
 
     def mouseReleaseEvent(self, e):
@@ -1382,6 +1434,28 @@ class Timeline(QWidget):
         self._drag = None
         self._snap_x = None
         self.setCursor(Qt.ArrowCursor)
+        if d and d["mode"] == "trim" and self._edit_timer.isActive():
+            self._edit_timer.stop()
+            self.edited.emit()
+        if d and d["mode"] == "move" and d.get("live"):
+            tgt = d.get("target")
+            if tgt is not None and tgt["kind"] == "main":
+                # it has been moving for real all along: nothing left to do but tell the app
+                self.selectionChanged.emit()
+                self.edited.emit()
+                self.update()
+                return
+            # dropped somewhere else (or nowhere): put it back where it started, then move it from there
+            clip = self.project.clips.pop(d["ref"][1])
+            self.project.clips.insert(d["orig"], clip)
+            d["ref"] = (-1, d["orig"])
+            self.sel = d["ref"]
+            if tgt is not None:
+                self.move_clip_to(d["ref"], tgt, snapshot=False)
+            else:
+                self.selectionChanged.emit()
+            self.update()
+            return
         if d and d["mode"] == "maybe_move":
             self.seekRequested.emit(d["click_t"])
         if d and d["mode"] == "maybe_box":
@@ -1392,10 +1466,16 @@ class Timeline(QWidget):
             self.move_clip_to(d["ref"], d["target"])
         self.update()
 
-    def move_clip_to(self, ref, target):
+    def move_clip_to(self, ref, target, snapshot=True):
         """Move a clip to: {"kind": "main", "index"} | {"kind": "track", "ti", "time"} | {"kind": "new", "time"}."""
         src_tr, src_i = ref
         proj = self.project
+        if not snapshot:          # the undo point was taken already
+            self.aboutToEdit.blockSignals(True)
+            try:
+                return self.move_clip_to(ref, target)
+            finally:
+                self.aboutToEdit.blockSignals(False)
         if target["kind"] == "main_free":
             self.aboutToEdit.emit()
             if src_tr == -1:
