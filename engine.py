@@ -728,6 +728,8 @@ GPU_ENCODERS = {
     "AMD (AMF)": "h264_amf",
     "Intel (Quick Sync)": "h264_qsv",
 }
+if sys.platform == "win32":     # Windows' own hardware encoder: any vendor's card through its driver
+    GPU_ENCODERS["Windows (Media Foundation)"] = "h264_mf"
 
 
 AUDIO_KBPS_SMALL = 128
@@ -775,7 +777,7 @@ def estimate_mb(project, fmt: str, quality: str, target_mb: float = 0.0, hevc: b
 def _bitrate_mode(va: list, kbps: int) -> list:
     """Turn GPU encoder arguments from constant quality into a bitrate that hits a file size."""
     out, skip = [], 0
-    drop = {"-cq", "-qp_i", "-qp_p", "-global_quality", "-rc", "-b:v"}
+    drop = {"-cq", "-qp_i", "-qp_p", "-global_quality", "-rc", "-b:v", "-rate_control", "-quality"}
     for i, x in enumerate(va):
         if skip:
             skip -= 1; continue
@@ -783,7 +785,8 @@ def _bitrate_mode(va: list, kbps: int) -> list:
             skip = 1; continue
         out.append(x)
     enc = out[out.index("-c:v") + 1] if "-c:v" in out else ""
-    rc = ["-rc", "vbr"] if "nvenc" in enc else (["-rc", "vbr_peak"] if "amf" in enc else [])
+    rc = ["-rc", "vbr"] if "nvenc" in enc else (["-rc", "vbr_peak"] if "amf" in enc else
+                                               (["-rate_control", "u_vbr"] if enc.endswith("_mf") else []))
     return out + rc + ["-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.2)}k", "-bufsize", f"{kbps * 2}k"]
 
 
@@ -795,28 +798,98 @@ def gpu_args(encoder: str, crf: int) -> list:
                 "-pix_fmt", "yuv420p"]
     if encoder == "h264_qsv":
         return ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", str(crf), "-pix_fmt", "nv12"]
+    if encoder == "h264_mf":
+        return ["-c:v", "h264_mf", "-hw_encoding", "1", "-rate_control", "quality",
+                "-quality", str(max(1, min(100, 100 - 2 * crf))), "-pix_fmt", "nv12"]
     return []
 
 
-def detect_gpu_encoders() -> list:
-    """Encoders that actually work on this PC (tested with a tiny encode)."""
-    ok = []
+def graphics_cards() -> list:
+    """[(name, driver version)] of the graphics cards Windows knows about ([] elsewhere or if it can't tell)."""
+    if sys.platform != "win32":
+        return []
+    try:
+        r = run_quiet(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                       "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + '|' + $_.DriverVersion }"],
+                      timeout=20)
+        out = []
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            if "|" in line:
+                n, v = line.strip().split("|", 1)
+                if n and "basic display" not in n.lower() and "remote" not in n.lower():
+                    out.append((n.strip(), v.strip()))
+        return out
+    except Exception:
+        return []
+
+
+def nvidia_driver(win_version: str) -> str:
+    """Windows driver version 31.0.15.5222 -> NVIDIA's own number 552.22."""
+    d = win_version.replace(".", "")[-5:]
+    return f"{d[:3]}.{d[3:]}" if len(d) == 5 and d.isdigit() else win_version
+
+
+def _gpu_reason(enc: str, err: str, cards: list) -> str:
+    """Why an encoder test failed, in plain words."""
+    e = err.lower()
+    nv = next((v for n, v in cards if "nvidia" in n.lower()), None)
+    if "nvenc" in enc:
+        if "api version" in e or "minimum required" in e or "driver does not support" in e:
+            have = f" (you have {nvidia_driver(nv)})" if nv else ""
+            return ("the NVIDIA driver is too old for this encoder" + have +
+                    ". Update it with the NVIDIA app or from nvidia.com (version 570 or newer)")
+        if "nvcuda" in e or "cannot load" in e or "no capable devices" in e or "no nvenc capable" in e:
+            return "no NVIDIA card with a video encoder is active"
+        if "out of memory" in e or "openencodesessionex failed" in e or "incompatible client key" in e:
+            return "the card is busy or limited to a few encodes at once (close other recording/streaming apps)"
+    if "amf" in enc:
+        if "amfrt64" in e or "dll" in e:
+            return "no AMD graphics driver is installed"
+        return "the AMD driver couldn't start its encoder (update AMD Software: Adrenalin Edition)"
+    if "qsv" in enc:
+        if "mfx" in e or "session" in e or "unsupported" in e or "device" in e:
+            return "Intel graphics isn't active (on PCs with another card it is often switched off)"
+    if enc.endswith("_mf"):
+        return "Windows has no hardware H.264 encoder for this card"
+    last = [x for x in err.strip().splitlines() if x.strip()]
+    return last[-1][:160] if last else "it didn't start"
+
+
+def gpu_report() -> dict:
+    """Test every graphics-card encoder with a tiny encode.
+    {"cards": [(name, driver)], "works": [labels], "why": {label: reason it failed}}"""
+    rep = {"cards": graphics_cards(), "works": [], "why": {}}
     try:
         ff = find_ffmpeg()
         listing = run_quiet([ff, "-hide_banner", "-encoders"], timeout=20).stdout.decode("utf-8", "replace")
-    except Exception:
-        return ok
+    except Exception as ex:
+        rep["why"]["ffmpeg"] = str(ex)
+        return rep
     for label, enc in GPU_ENCODERS.items():
         if enc not in listing:
+            rep["why"][label] = "not in this ffmpeg"
             continue
         try:
-            r = run_quiet([ff, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=256x256:r=30",
-                           "-frames:v", "5"] + gpu_args(enc, 23) + ["-f", "null", "-"], timeout=20)
+            r = run_quiet([ff, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                           "color=c=black:s=640x360:r=30", "-frames:v", "10"] + gpu_args(enc, 23) + ["-f", "null", "-"],
+                          timeout=25)
             if r.returncode == 0:
-                ok.append(label)
-        except Exception:
-            pass
-    return ok
+                rep["works"].append(label)
+            else:
+                rep["why"][label] = _gpu_reason(enc, r.stderr.decode("utf-8", "replace"), rep["cards"])
+        except Exception as ex:
+            rep["why"][label] = f"the test didn't finish ({ex.__class__.__name__})"
+    # Windows' generic encoder only matters when the card's own one doesn't work
+    mf = "Windows (Media Foundation)"
+    if mf in rep["works"] and len(rep["works"]) > 1:
+        rep["works"].remove(mf)
+        rep["works"].append(mf)
+    return rep
+
+
+def detect_gpu_encoders() -> list:
+    """Encoders that actually work on this PC (tested with a tiny encode), best first."""
+    return gpu_report()["works"]
 
 
 # --------------------------------------------------------------------------- model

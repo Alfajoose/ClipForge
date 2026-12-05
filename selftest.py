@@ -1447,6 +1447,21 @@ def run_selftest(app, win, app_module) -> None:
         tc = win.timeline.clip_of(win.timeline.sel)
         check(tc is not None and abs(tc.duration - 4.5) < 1e-6 and tc.font == st.value("text_font"),
               f"new text uses the default length and font ({tc and tc.duration}, {tc and tc.font})")
+        # graphics card check: names the card and says why its encoder can't be used
+        why = E._gpu_reason("h264_nvenc", "Driver does not support the required nvenc API version. Required: 13.0",
+                            [("NVIDIA GeForce GTX 1660", "31.0.15.3742")])
+        check("too old" in why and "537.42" in why, f"an old NVIDIA driver is named as the reason ({why})")
+        rep = E.gpu_report()
+        log(f"graphics: {rep}")
+        check(set(rep) == {"cards", "works", "why"} and all(l in E.GPU_ENCODERS for l in rep["works"]),
+              "the graphics card check gives a report")
+        d3 = PF_.PreferencesDialog(win)
+        d3._show_gpus({"cards": [("NVIDIA GeForce GTX 1660", "31.0.15.3742")], "works": [],
+                       "why": {"NVIDIA (NVENC)": why, "AMD (AMF)": "no AMD graphics driver is installed"}})
+        t3 = d3.gpu_lbl.text()
+        check("GTX 1660" in t3 and "537.42" in t3 and "too old" in t3 and "AMD" not in t3,
+              "Preferences shows the card, its driver and why it can't export")
+        d3.reject()
         # update schedule
         st.setValue("last_update_check", time.time())
         due_now = PF_.update_check_due(st)

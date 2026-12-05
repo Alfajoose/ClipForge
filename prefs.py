@@ -363,7 +363,8 @@ class PreferencesDialog(QDialog):
         r = QHBoxLayout()
         b = QPushButton("Check my graphics card"); b.clicked.connect(self._gpu_check)
         self.gpu_lbl = QLabel(); self.gpu_lbl.setWordWrap(True)
-        self._show_gpus(self.win.gpu_encoders, checked=False)
+        self.gpu_lbl.setTextFormat(Qt.RichText)
+        self._show_gpus(getattr(self.win, "gpu_report", None), checked=False)
         r.addWidget(b); r.addWidget(self.gpu_lbl, 1)
         f.addLayout(r)
         f.addWidget(_hint("If a graphics-card export fails, ClipForge finishes it on the CPU by itself."))
@@ -377,27 +378,59 @@ class PreferencesDialog(QDialog):
         f.addWidget(_hint("Exports always use the original files."))
         f.addStretch(1)
 
-    def _show_gpus(self, gpus, checked=True):
-        if gpus:
-            self.gpu_lbl.setText("Works: " + ", ".join(gpus))
-            self.gpu_lbl.setStyleSheet("color:#7fd07f;")
-        else:
-            self.gpu_lbl.setText("No graphics-card encoder works on this PC: exports use the CPU." if checked
-                                 else "Not checked yet (or none found).")
+    def _show_gpus(self, rep, checked=True):
+        """rep: E.gpu_report() (None while the start-up check is still running)."""
+        if rep is None:
+            self.gpu_lbl.setText("Checking your graphics card…" if not checked else "Testing…")
             self.gpu_lbl.setStyleSheet("color:#99968f;")
+            if not checked:
+                QTimer.singleShot(1000, lambda: self._still_here() and self._show_gpus(
+                    getattr(self.win, "gpu_report", None), checked=False))
+            return
+        import html
+        cards = rep.get("cards") or []
+        lines = []
+        if cards:
+            lines.append("<b>Your graphics:</b> " + ", ".join(
+                html.escape(n) + (f" <span style='color:#99968f'>(driver {html.escape(E.nvidia_driver(v) if 'nvidia' in n.lower() else v)})</span>"
+                                  if v else "") for n, v in cards))
+        works = rep.get("works") or []
+        if works:
+            lines.append("<span style='color:#7fd07f'>✓ Exports can use: " + ", ".join(works) + "</span>")
+        else:
+            lines.append("<span style='color:#e8b04a'>No graphics-card encoder works right now — exports use the "
+                         "CPU (slower, same quality).</span>")
+        # why the card's own encoder failed (only for the makers actually in this PC, when we know them)
+        makers = " ".join(n.lower() for n, _v in cards)
+        for label, why in (rep.get("why") or {}).items():
+            vendor = label.split(" ")[0].lower()
+            relevant = (vendor in makers) if cards else (label != "Windows (Media Foundation)")
+            if label in works or not relevant or why == "not in this ffmpeg":
+                continue
+            lines.append(f"<span style='color:#ff9a8a'>✗ {html.escape(label)}: {html.escape(why)}</span>")
+        self.gpu_lbl.setText("<br>".join(lines))
+        self.gpu_lbl.setStyleSheet("")
+
+    def _still_here(self) -> bool:
+        try:
+            return self.isVisible()
+        except RuntimeError:
+            return False
 
     def _gpu_check(self):
         import threading
-        self.gpu_lbl.setText("Testing…"); self.gpu_lbl.setStyleSheet("color:#99968f;")
+        self._show_gpus(None)
         res = {}
-        th = threading.Thread(target=lambda: res.__setitem__("g", E.detect_gpu_encoders()), daemon=True)
+        th = threading.Thread(target=lambda: res.__setitem__("g", E.gpu_report()), daemon=True)
         th.start()
 
         def poll():
             if th.is_alive():
                 QTimer.singleShot(200, poll); return
-            self.win.gpu_encoders = res.get("g") or []
-            self._show_gpus(self.win.gpu_encoders)
+            rep = res.get("g") or {"cards": [], "works": [], "why": {}}
+            self.win.gpu_report, self.win.gpu_encoders = rep, rep["works"]
+            if self._still_here():
+                self._show_gpus(rep)
         QTimer.singleShot(200, poll)
 
     # ---- load / save

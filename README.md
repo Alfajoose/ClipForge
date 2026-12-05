@@ -213,8 +213,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   default lengths for photos, transitions, text, freeze frames and adjustment layers, and the default text font;
   **Storage** shows how much space each cache takes (smooth-preview copies, thumbnails, temporary files, downloaded
   updates, speech models, sound effects) with *Clear* and *Open*, and can clean old temporary files on start-up;
-  **Performance**: graphics-card export and decoding, a *Check my graphics card* test, smooth playback and light
-  copies for heavy footage
+  **Performance**: graphics-card export and decoding, a *Check my graphics card* test that names your card and
+  driver and says why an encoder can't be used (e.g. an NVIDIA driver older than 570), with Windows' own hardware
+  encoder (Media Foundation) as a fallback; smooth playback and light copies for heavy footage
 - **Project settings** (File → Project settings…, Ctrl+Shift+,): aspect ratio and resolution (or any size), frame
   rate, what fills empty space, and the audio sample rate (44.1 or 48 kHz). *Save as default* makes new projects
   start that way

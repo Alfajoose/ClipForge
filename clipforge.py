@@ -366,6 +366,7 @@ class MainWindow(QMainWindow):
         self._clock_ref = None
         self.tick = QTimer(self, interval=30, timeout=self._on_tick)
         self.gpu_encoders: list = []
+        self.gpu_report: dict | None = None     # filled in by the check below
         self.still_timer = QTimer(self, singleShot=True, interval=250, timeout=self._paused_refresh)
         self._still_cache: dict = {}
         self._still_pending: dict = {}
@@ -378,8 +379,10 @@ class MainWindow(QMainWindow):
         import threading
         def _detect():
             try:
-                self.gpu_encoders = E.detect_gpu_encoders()
-                log(f"GPU encoders: {self.gpu_encoders or 'none'}")
+                rep = E.gpu_report()
+                self.gpu_report, self.gpu_encoders = rep, rep["works"]
+                log(f"Graphics cards: {rep['cards'] or 'unknown'}; GPU encoders: {self.gpu_encoders or 'none'}"
+                    + (f"; failed: {rep['why']}" if rep["why"] else ""))
             except Exception as ex:
                 log(f"GPU detection failed: {ex}")
         threading.Thread(target=_detect, daemon=True).start()
