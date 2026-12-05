@@ -719,7 +719,8 @@ class PropertiesPanel(QWidget):
         kind = clip.kind if clip is not None else ""
         visible = {
             "Edit": True,
-            "Audio": where in ("main", "overlay", "audio") and kind not in ("image", "text", "adjust"),
+            "Audio": where == "audio" or (where in ("main", "overlay") and kind not in ("image", "text", "adjust")
+                                          and (clip is None or clip.has_audio)),     # nothing to set on a silent clip
             "Look": (where in ("main", "overlay") and kind in ("video", "image")) or adj,
             "Motion": where in ("main", "overlay", "text") and kind != "audio",
             "Text": where not in ("audio", "adjust"),

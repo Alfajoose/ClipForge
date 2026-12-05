@@ -1945,6 +1945,14 @@ def run_selftest(app, win, app_module) -> None:
               "a picture dropped on a Text track goes on a video track instead")
         check(win.timeline._file_target(QPointF(win.timeline.x_of(1.0), win.timeline.row_for(ti)["y"] + 5), [pic])[0] == -3,
               "the timeline shows media dropped on a Text track landing on a new track")
+        # any clip's edge can be grabbed to trim it, selected or not
+        win.timeline.sel = None; win.timeline.update(); app.processEvents()
+        r_ = win.timeline.rect_of((si, 0))
+        hit_ = win.timeline._hit_any_edge(QPointF(r_.right() - 2, r_.center().y())) if r_ is not None else None
+        check(hit_ is not None and tuple(hit_[0]) == (si, 0) and hit_[1] == "right",
+              f"an unselected clip's edge can be grabbed to trim it ({hit_})")
+        names_ = [r["kind"] for r in win.timeline.rows()]
+        check("video" in names_, "track rows are listed")
         # stickers drag and drop
         it = win.sticker_list.item(0)
         md = win.sticker_list.mimeData([it])

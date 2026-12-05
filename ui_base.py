@@ -44,6 +44,8 @@ ACCENT = "#ff6b2c"
 ACCENT_HOT = "#ffb27a"          # white-hot: the playhead line, hovers on the accent
 CLIP_COLORS = {"video": QColor(150, 84, 52), "image": QColor(122, 88, 132), "audio": QColor(74, 122, 88),
                "text": QColor(176, 132, 58), "adjust": QColor(70, 104, 150)}
+# the stripe on a track's header: what the track is for
+ROLE_COLORS = {"text": QColor(214, 164, 64), "caption": QColor(72, 176, 170), "sticker": QColor(222, 104, 160)}
 
 
 def fmt_time(t: float, frames: bool = True) -> str:

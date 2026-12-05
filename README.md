@@ -262,6 +262,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   Packs are data only (no code), so they're safe to share, and they're ready to use as soon as they're installed.
   The window's **gallery** shows a card for everything the selected pack adds (looks on a sample picture, transitions,
   title styles, stickers, fonts, presets); double-click one to use it. See [Content packs](#content-packs) below
+- **Track headers say what each track is for** (overlay video, text and titles, captions, stickers, adjustment
+  layer, audio) with a coloured stripe. **Trim any clip by its edge** without selecting it first — the selected clip
+  shows grips on both ends. Silent clips don't show an empty Audio tab
 - **Check my PC** (Help menu): ClipForge makes short 1080p, 4K and phone-style HEVC test clips, plays and exports
   them, and tells you in plain words how this PC copes — how smoothly each plays, how long a 1-minute export takes on
   the processor and on the graphics card, and memory. The results are kept and can be copied

@@ -43,7 +43,7 @@ class Timeline(QWidget):
     ATRACK_H = 58
     MUSIC_H = 54
     GAP = 4
-    EDGE = 7
+    EDGE = 9
     SNAP_PX = 9
 
     def __init__(self, project: E.Project):
@@ -978,9 +978,15 @@ class Timeline(QWidget):
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
         p.drawPath(path)
-        if selected and not ghost:  # trim handles
-            p.fillRect(QRectF(r.left() + 1, r.top() + 18, 4, r.height() - 18), QColor(ACCENT))
-            p.fillRect(QRectF(r.right() - 5, r.top() + 18, 4, r.height() - 18), QColor(ACCENT))
+        if selected and not ghost and r.width() > 18:  # trim handles: a grip on each end
+            for x in (r.left() + 1, r.right() - 7):
+                hr = QRectF(x, r.top() + 16, 6, r.height() - 18)
+                p.setPen(Qt.NoPen); p.setBrush(QColor(ACCENT))
+                p.drawRoundedRect(hr, 2, 2)
+                p.setPen(QPen(QColor(255, 255, 255, 170), 1))
+                cy = hr.center().y()
+                for dy in (-4, 0, 4):
+                    p.drawLine(QPointF(hr.left() + 2, cy + dy), QPointF(hr.right() - 2, cy + dy))
         if B.is_offline(c):         # the file is gone: red, striped, and says so
             p.save()
             p.setClipPath(path)
@@ -1347,7 +1353,14 @@ class Timeline(QWidget):
                                         else f"{int(round(self.project.music_volume * 100))}%")
             else:
                 tr = self.project.tracks[r["ti"]]
-                name, sub = tr.name or ("Video" if tr.kind == "video" else "Audio"), ""
+                name = tr.name or ("Video" if tr.kind == "video" else "Audio")
+                sub = ("audio" if tr.kind == "audio" else
+                       {"text": "text and titles", "caption": "captions", "sticker": "stickers"}.get(tr.role, "overlay video"))
+                if tr.kind == "video" and tr.clips and all(c.kind == "adjust" for c in tr.clips):
+                    sub = "adjustment layer"
+                rc = ROLE_COLORS.get(tr.role) if tr.kind == "video" else None
+                if rc is not None:
+                    p.fillRect(QRectF(2, r["y"], 4, r["h"]), rc)
             p.setPen(QColor(232, 229, 222))
             p.setFont(label_font(12.5))
             p.drawText(QRectF(12, r["y"] + 3, self.HEADER - 18, 20), Qt.AlignLeft | Qt.AlignVCenter,
@@ -1395,6 +1408,28 @@ class Timeline(QWidget):
         p.drawEllipse(QPointF(hx, cy), 6.5, 6.5)
 
     # ---------- mouse
+    def _hit_any_edge(self, pos):
+        """(ref, "left" | "right") of a clip edge under pos — the selected clip's first, else any clip's
+        (so a clip can be trimmed without selecting it first). None when no edge is there."""
+        e = self._hit_edge(pos)
+        if e:
+            return self.sel, e
+        if pos.x() <= self.HEADER or pos.y() <= self.RULER_H:
+            return None
+        for dx in (0, -self.EDGE, self.EDGE):
+            ref = self.item_at(QPointF(pos.x() + dx, pos.y()))
+            if ref is None or ref[0] >= 0 and self.project.tracks[ref[0]].locked or \
+                    ref[0] == -1 and self.project.main_locked:
+                continue
+            r = self.rect_of(ref)
+            if r is None or not (r.top() + 18 <= pos.y() <= r.bottom()) or r.width() < 3 * self.EDGE:
+                continue
+            if abs(pos.x() - r.left()) <= self.EDGE:
+                return ref, "left"
+            if abs(pos.x() - r.right()) <= self.EDGE:
+                return ref, "right"
+        return None
+
     def _hit_edge(self, pos):
         if not self.sel or self.clip_of(self.sel) is None:
             return None
@@ -1524,8 +1559,12 @@ class Timeline(QWidget):
                     self.update()
                     return
             self.sel_join = None
-            edge = self._hit_edge(pos)
+            hit = self._hit_any_edge(pos) if not (e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)) else None
+            edge = hit[1] if hit else None
             if edge:
+                if tuple(hit[0]) != tuple(self.sel or ()):
+                    self.sel = hit[0]
+                    self.selectionChanged.emit()
                 c = self.clip_of(self.sel)
                 self.aboutToEdit.emit()
                 self._drag = {"mode": "trim", "edge": edge, "x0": pos.x(), "in": c.in_point,
@@ -1743,7 +1782,7 @@ class Timeline(QWidget):
             self.update()
             return
         if not d:
-            edge = self._hit_edge(pos)
+            edge = self._hit_any_edge(pos)
             je = self.join_edge_at(pos) if pos.x() > self.HEADER else None
             hov = je[0] if je else (next((k for k, r in self.cut_rects() if r.contains(pos)), None)
                                     if pos.x() > self.HEADER else None)
