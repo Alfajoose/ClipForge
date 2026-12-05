@@ -1861,7 +1861,7 @@ def run_selftest(app, win, app_module) -> None:
         P.clips.clear(); P.tracks.clear(); P.name = ""; win._refresh_all()
         dark = os.path.join(work, "dark_photo.png")
         E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=1", "-vf",
-                     "colorchannelmixer=rr=0.7:bb=1.2,eq=brightness=-0.25:contrast=0.6", "-frames:v", "1", dark])
+                     "colorlevels=romax=0.4:gomax=0.4:bomax=0.45", "-frames:v", "1", dark])
         av = E.auto_color_values(dark, 0, True)
         check(av.get("exposure", 0) > 0.1, f"auto colour brightens a dark picture ({av})")
         c = E.Clip(path=dark, kind="image", src_duration=3600.0, has_audio=False, in_point=0.0, out_point=2.0,
