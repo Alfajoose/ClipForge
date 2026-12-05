@@ -1893,6 +1893,16 @@ def run_selftest(app, win, app_module) -> None:
         dlg._done(res); app.processEvents()
         check("Export on the processor" in dlg.view.toPlainText() and os.path.isfile(PCC_.RESULTS_PATH),
               "the PC check shows and keeps its results")
+        slow = {"play_hd": 40.0, "play_4k": 20.0, "play_hevc": 0.0, "play_4k_hw": 0.0, "export_cpu": 2.0,
+                "export_gpu": 1.0, "gpu_encoder": "h264_mf", "secs_hd": 2, "secs_4k": 1}
+        win.settings.setValue("proxy_all", False)
+        dlg._done(slow); app.processEvents()
+        check(not dlg.fix_b.isHidden() and win.settings.value("auto_cpu", False, type=bool),
+              "on a slow PC the check offers light copies, and Auto exports on the faster processor")
+        ed_ = ExportDialog(win.project, win, ["Windows (Media Foundation)"])
+        check(ed_.encoder() == "", "Auto picks the processor when the PC check found it faster")
+        ed_.deleteLater()
+        win.settings.setValue("auto_cpu", False)
         dlg.close()
         win._testing = True
         rd = win.problem_report()

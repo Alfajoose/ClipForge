@@ -42,6 +42,8 @@ DEFAULTS = {
     # Performance
     "gpu_encode": True,
     "gpu_decode": True,
+    "proxy_all": False,          # light preview copies of every video, not only heavy footage (slow PCs)
+    "auto_cpu": False,           # the PC check found the processor exports faster than the graphics card
     # Project defaults (new projects)
     "proj_w": 1920, "proj_h": 1080, "proj_fps": 30, "proj_fill": "black", "proj_sr": 48000,
 }
@@ -375,6 +377,11 @@ class PreferencesDialog(QDialog):
                           "stutter. Uses some CPU while you edit."))
         self.proxies = QCheckBox("Play heavy footage (4K, phone HEVC) from light copies")
         f.addWidget(self.proxies)
+        self.proxy_all = QCheckBox("Use light copies for every video (for slower PCs)")
+        self.proxy_all.setToolTip("Even ordinary 1080p videos play from a light 540p copy, made in the background. "
+                                  "Help → Check my PC suggests this when it would help.")
+        f.addWidget(self.proxy_all)
+        self.proxies.toggled.connect(self.proxy_all.setEnabled)
         f.addWidget(_hint("Exports always use the original files."))
         f.addStretch(1)
 
@@ -453,6 +460,7 @@ class PreferencesDialog(QDialog):
         self.gpu_enc.setChecked(g("gpu_encode")); self.gpu_dec.setChecked(g("gpu_decode"))
         self.smooth.setChecked(bool(getattr(self.win, "_rp_on", True)))
         self.proxies.setChecked(bool(B.USE_PROXIES))
+        self.proxy_all.setChecked(g("proxy_all")); self.proxy_all.setEnabled(bool(B.USE_PROXIES))
 
     def save(self):
         s = self.s
@@ -472,8 +480,12 @@ class PreferencesDialog(QDialog):
         win = self.win
         if self.smooth.isChecked() != bool(getattr(win, "_rp_on", False)) and hasattr(win, "smooth_act"):
             win.smooth_act.setChecked(self.smooth.isChecked())       # runs set_smooth_playback
+        all_was = get(s, "proxy_all")
+        s.setValue("proxy_all", self.proxy_all.isChecked())
         if self.proxies.isChecked() != bool(B.USE_PROXIES):
             win.set_proxies(self.proxies.isChecked())
+        elif self.proxy_all.isChecked() and not all_was and B.USE_PROXIES:
+            win.queue_proxies(list(win.media.values()))
         s.sync()
         apply(win)
         win.statusBar().showMessage("Preferences saved", 2500)

@@ -267,7 +267,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   shows grips on both ends. Silent clips don't show an empty Audio tab
 - **Check my PC** (Help menu): ClipForge makes short 1080p, 4K and phone-style HEVC test clips, plays and exports
   them, and tells you in plain words how this PC copes — how smoothly each plays, how long a 1-minute export takes on
-  the processor and on the graphics card, and memory. The results are kept and can be copied
+  the processor and on the graphics card, and memory. The results are kept and can be copied. ClipForge also uses
+  them: *Auto* export picks whichever of the processor and graphics card was faster, and on a PC that can't keep up
+  with 1080p it offers **light copies for every video** (also in Preferences → Performance)
 - **Make a problem report** (Help menu): one `.zip` with what you write about the problem, ClipForge's log, this PC's
   details, your settings, the PC check results and (if you like) the project — not your videos or photos. Your Windows
   user name is taken out of file paths and nothing is sent anywhere; attach the file to a GitHub issue

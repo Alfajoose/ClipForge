@@ -827,6 +827,9 @@ class ExportDialog(QDialog):
         if t.startswith("GPU: "):
             return E.GPU_ENCODERS.get(t[5:], "")
         if t.startswith("Auto") and self.gpus:
+            st = getattr(self.parent(), "settings", None)
+            if st is not None and st.value("auto_cpu", False, type=bool):
+                return ""          # the PC check found the processor faster than the graphics card here
             return E.GPU_ENCODERS.get(self.gpus[0], "")
         return ""
 

@@ -2451,8 +2451,10 @@ class MainWindow(QMainWindow):
     def queue_proxies(self, infos):
         if not B.USE_PROXIES:
             return
+        every = PF.get(self.settings, "proxy_all")
         for info in infos:
-            if not E.needs_proxy(info):
+            if not (E.needs_proxy(info) or every and info.kind == "video" and info.has_video and info.duration >= 1.0
+                    and info.height > E.PROXY_HEIGHT):
                 continue
             key = os.path.abspath(info.path)
             out = E.proxy_path(info.path, self.proxy_dir())
@@ -7086,6 +7088,16 @@ class MainWindow(QMainWindow):
             return
         self.settings.setValue("welcomed", True)
         WelcomeDialog(self).exec()
+
+    def use_light_copies_for_all(self):
+        """From the PC check: every video plays from a light copy."""
+        self.settings.setValue("proxy_all", True)
+        if not B.USE_PROXIES:
+            self.set_proxies(True)
+        else:
+            self.queue_proxies(list(self.media.values()))
+        self.statusBar().showMessage("Every video now plays from a light copy (made in the background) — "
+                                     "exports still use the originals", 5000)
 
     def pc_check(self):
         """Help → Check my PC: how fast this PC plays and exports video."""

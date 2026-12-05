@@ -310,7 +310,11 @@ class PCCheckDialog(QDialog):
         row = QHBoxLayout()
         self.copy_b = QPushButton("Copy results"); self.copy_b.clicked.connect(self._copy); self.copy_b.setEnabled(False)
         self.report_b = QPushButton("Make a problem report…"); self.report_b.clicked.connect(win.problem_report)
-        row.addWidget(self.copy_b); row.addWidget(self.report_b); row.addStretch(1)
+        self.fix_b = QPushButton("Use light copies for every video")
+        self.fix_b.setToolTip("Ordinary videos play from a light copy too, so the preview keeps up on this PC")
+        self.fix_b.clicked.connect(lambda: (win.use_light_copies_for_all(), self.fix_b.setVisible(False)))
+        self.fix_b.setVisible(False)
+        row.addWidget(self.copy_b); row.addWidget(self.report_b); row.addWidget(self.fix_b); row.addStretch(1)
         self.start_b = QPushButton("Start the check")
         self.start_b.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; border:none; font-weight:600;"
                                    " padding:7px 22px; }")
@@ -366,6 +370,7 @@ class PCCheckDialog(QDialog):
             except OSError:
                 pass
             log("PC check:\n" + self.text)
+            self._apply(res)
             self._show_facts()
             col = {True: "#7bd88f", None: "#e0b050", False: "#ff6b6b"}
             sym = {True: "✓", None: "⚠", False: "✗"}
@@ -378,6 +383,15 @@ class PCCheckDialog(QDialog):
             self.copy_b.setEnabled(True)
         except RuntimeError:
             pass
+
+    def _apply(self, res):
+        """Use what the check found: the faster encoder for Auto, and offer light copies on a slow PC."""
+        st = self.win.settings
+        cpu, gpu = res.get("export_cpu", 0.0), res.get("export_gpu", 0.0)
+        if cpu and gpu:
+            st.setValue("auto_cpu", cpu > gpu * 1.1)
+        slow = 0 < res.get("play_hd", 0.0) < 60
+        self.fix_b.setVisible(slow and not st.value("proxy_all", False, type=bool))
 
     def _copy(self):
         QApplication.clipboard().setText(self.text)
