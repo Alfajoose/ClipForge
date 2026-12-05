@@ -2556,7 +2556,7 @@ def run_selftest(app, win, app_module) -> None:
             win.timeline.sel = (-1, 0); win._selection_changed()
             pp = win.props
             pp.bright.setValue(0.4); pp.bright.editingFinished.emit()
-            pp._reset_section(pp.color_box)
+            pp._reset_section(pp.light_box)
             check(abs(win.project.clips[0].brightness) < 1e-9 and abs(pp.bright.value()) < 1e-9,
                   "section ↺ resets its settings")
             # --- audio presets: one pick sets the clean-up controls; editing one shows Custom
