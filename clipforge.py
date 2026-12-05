@@ -2679,6 +2679,10 @@ class MainWindow(QMainWindow):
     def add_track_menu(self):
         from PySide6.QtGui import QCursor
         menu = QMenu(self)
+        menu.setObjectName("popMenu")
+        head = menu.addAction("Add a track")
+        head.setEnabled(False)
+        menu.addSeparator()
         menu.addAction("🎞  Add video track  (overlay / picture-in-picture)", lambda: self.add_track("video"))
         menu.addAction("🅣  Add text track  (titles and text)", lambda: self.add_track("video", role="text"))
         menu.addAction("🔊  Add audio track  (voice-over / sound effects)", lambda: self.add_track("audio"))

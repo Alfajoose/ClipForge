@@ -1906,9 +1906,13 @@ def apply_dark_theme(app: QApplication):
     app.setFont(f)
     app.setStyleSheet("""
         QToolTip { background: #322e29; color: #f4f1ea; border: 1px solid #444039; border-radius:3px; padding: 6px 9px; }
-        QMenu { background: #282521; border: 1px solid #3b3732; border-radius:3px; padding: 5px; }
+        QMenu { background: #2f2b27; color: #f1ede6; border: 1px solid #5a524a; border-radius:3px; padding: 5px; }
         QMenu::item { border-radius:3px; }
-        QMenu::item:selected { background: #47291b; color: #ffffff; }
+        QMenu::item:selected { background: #5a2f19; color: #ffffff; }
+        QMenu#popMenu { background: #37322c; border: 2px solid #ff6b2c; padding: 6px; }
+        QMenu#popMenu::item { padding: 10px 30px 10px 16px; font-size: 11.5pt; }
+        QMenu#popMenu::item:selected { background: #ff6b2c; color: #1a1410; }
+        QMenu#popMenu::item:disabled { color: #ffb27a; font-weight: 600; padding: 6px 16px 8px 16px; }
         QMenu::separator { height: 1px; background: #3b3732; margin: 5px 8px; }
         QMenuBar { background: #141210; border-bottom: 1px solid #2a2622; }
         QMenuBar::item { background: #221f1b; color: #bdb6aa; margin: 6px 1px 0px 1px;
