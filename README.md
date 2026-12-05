@@ -262,6 +262,12 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   Packs are data only (no code), so they're safe to share, and they're ready to use as soon as they're installed.
   The window's **gallery** shows a card for everything the selected pack adds (looks on a sample picture, transitions,
   title styles, stickers, fonts, presets); double-click one to use it. See [Content packs](#content-packs) below
+- **Check my PC** (Help menu): ClipForge makes short 1080p, 4K and phone-style HEVC test clips, plays and exports
+  them, and tells you in plain words how this PC copes — how smoothly each plays, how long a 1-minute export takes on
+  the processor and on the graphics card, and memory. The results are kept and can be copied
+- **Make a problem report** (Help menu): one `.zip` with what you write about the problem, ClipForge's log, this PC's
+  details, your settings, the PC check results and (if you like) the project — not your videos or photos. Your Windows
+  user name is taken out of file paths and nothing is sent anywhere; attach the file to a GitHub issue
 
 ## Install
 Download **`ClipForge-Setup-<version>.exe`** from the [latest release](https://github.com/Alfajoose/ClipForge/releases/latest)
@@ -502,6 +508,7 @@ SmartScreen trusts an EV certificate straight away; an OV certificate builds up 
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |
 | `installer.iss` | Inno Setup script for the installer |
 | `assets/` | ClipForge's own icon set and logo (`assets/icons/forge`, `assets/clipforge.svg`), with [Lucide](https://lucide.dev) icons (ISC licence) as the fallback, and the [IBM Plex](https://github.com/IBM/plex) Sans, Sans Condensed and Mono fonts (SIL OFL); the build adds the [MODNet](https://github.com/ZHKKKe/MODNet) portrait-matting model (Apache 2.0) |
+| `pccheck.py` | Help → Check my PC (playback and export speed test) and Help → Make a problem report |
 | `cutout.py` | Background removal (MODNet via onnxruntime), mask tracking, finding the person for auto reframe |
 
 ## Licence

@@ -711,6 +711,7 @@ def run_selftest(app, win, app_module) -> None:
             critique_test()
             colour_home_test()
             text_track_test()
+            pc_check_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1879,6 +1880,32 @@ def run_selftest(app, win, app_module) -> None:
             mp.deleteLater()
         finally:
             S_.can_reach_models = real_reach
+
+    def pc_check_test():
+        """Help → Check my PC and Make a problem report."""
+        import zipfile as zf_
+        import pccheck as PCC_
+        dlg = win.pc_check(); app.processEvents()
+        check(dlg.isVisible() and "Processor" in dlg.view.toPlainText(), "Check my PC shows the PC's details")
+        res = PCC_.PCCheck([], short=True)._measure()
+        check(res.get("play_hd", 0) > 0 and res.get("play_4k", 0) > 0 and res.get("export_cpu", 0) > 0,
+              f"the PC check measures playing and exporting ({res})")
+        dlg._done(res); app.processEvents()
+        check("Export on the processor" in dlg.view.toPlainText() and os.path.isfile(PCC_.RESULTS_PATH),
+              "the PC check shows and keeps its results")
+        dlg.close()
+        win._testing = True
+        rd = win.problem_report()
+        rd.what.setPlainText("The preview froze")
+        out = os.path.join(work, "report.zip")
+        rd.save(out)
+        win._testing = False
+        names = zf_.ZipFile(out).namelist() if os.path.isfile(out) else []
+        check({"what_happened.txt", "pc.txt", "clipforge.log", "settings.json", "project.cfproj", "pc_check.txt"}
+              <= set(names), f"a problem report has the log, PC details, settings, project ({names})")
+        body = "".join(zf_.ZipFile(out).read(n).decode("utf-8", "replace") for n in names) if names else ""
+        home_ = os.path.expanduser("~")
+        check(len(home_) < 4 or home_ not in body, "the problem report hides the user name in paths")
 
     def text_track_test():
         """Text goes on Text tracks (never video tracks), stickers on their own track, stickers drag and drop."""

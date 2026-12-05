@@ -24,6 +24,7 @@ import anim as A
 import prefs as PF
 import layouts as LY
 import home as HM
+import pccheck as PCC
 from PySide6.QtWidgets import QLineEdit
 from timeline import *  # noqa: F401,F403
 from preview import *  # noqa: F401,F403
@@ -1066,6 +1067,8 @@ class MainWindow(QMainWindow):
             "auto_download_updates", bool(on)))
         self.auto_dl_act.setCheckable(True)
         self.auto_dl_act.setChecked(self.settings.value("auto_download_updates", True, type=bool))
+        act(m, "Check my PC…", self.pc_check)
+        act(m, "Make a problem report…", self.problem_report)
         act(m, "Open error log", self.open_log)
         act(m, "Open install folder", self.open_install_folder)
         m.addSeparator()
@@ -7083,6 +7086,23 @@ class MainWindow(QMainWindow):
             return
         self.settings.setValue("welcomed", True)
         WelcomeDialog(self).exec()
+
+    def pc_check(self):
+        """Help → Check my PC: how fast this PC plays and exports video."""
+        self.pause()
+        if getattr(self, "pc_check_win", None) is None:
+            self.pc_check_win = PCC.PCCheckDialog(self)
+        self.pc_check_win.show(); self.pc_check_win.raise_()
+        return self.pc_check_win
+
+    def problem_report(self):
+        """Help → Make a problem report: one zip with the log, PC details and the project, to send on."""
+        self.pause()
+        dlg = PCC.ProblemReportDialog(self)
+        if getattr(self, "_testing", False):
+            return dlg
+        dlg.exec()
+        return dlg
 
     def open_log(self):
         from PySide6.QtGui import QDesktopServices
