@@ -437,6 +437,13 @@ class Deck:
             arr = np.frombuffer(img.constBits(), np.uint8, count=bpl * h).reshape(h, bpl // 4, 4)[:, :w]
             out = np.ascontiguousarray(E.apply_lut(arr, self._lut) if self._lut is not True else arr)
             c = self._clip
+            vg = E.color_values(c)["vignette"] if c.kind in ("video", "image") else 0.0
+            if vg > 0.5:                     # vignette: same falloff as the export's
+                mk = (w, h, round(vg, 1))
+                if getattr(self, "_vig_key", None) != mk:
+                    self._vig_key, self._vig = mk, E.vignette_mask(w, h, vg)[..., None]
+                out = out.copy() if not out.flags.writeable else out
+                out[..., :3] = (out[..., :3] * self._vig).astype(np.uint8)
             if c.kind == "video" and not E.has_cutout(c) and E.video_alpha(c.path):
                 m = self._live_matte(c, frame, w, h, alpha=True)     # a transparent video's own see-through parts
                 if m is not None:

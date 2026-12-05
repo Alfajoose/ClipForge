@@ -945,31 +945,128 @@ class AnimPreview(QWidget):
         p.end()
 
 
+_CARD_CACHE: dict = {}
+
+
+def preset_card(tab: str, name: str, data=None, w: int = 112, h: int = 72) -> QIcon:
+    """A picture of an animation: a few faded copies of the picture along its path, the resting picture
+    solid. Drawn from the preset itself, so every preset (and saved / pack animations) gets a true picture."""
+    key = (tab, name, w, h, repr(data)[:200] if data else "")
+    if key in _CARD_CACHE:
+        return _CARD_CACHE[key]
+    demo = E.Clip(path="", kind="image", src_duration=3600.0, has_audio=False, in_point=0.0, out_point=2.4)
+    demo.pip_scale, demo.pip_x, demo.pip_y = 0.42, 0.5, 0.5
+    L = {"In": A.IN_PRESETS, "Out": A.OUT_PRESETS}.get(tab, {}).get(name, (None, 0.6))[1]
+    try:
+        if tab == "In":
+            A.apply_in(demo, name)
+            span = (0.0, L)
+        elif tab == "Out":
+            A.apply_out(demo, name)
+            span = (2.4 - L, 2.4)
+        elif tab == "Loop":
+            demo.out_point = 1.6
+            A.apply_loop(demo, name)
+            span = (0.0, 1.6)
+        elif tab == "In & out":
+            A.apply_combo(demo, name, 0.6)
+            span = (0.0, 2.4)
+        else:
+            if data:
+                A.apply_saved(demo, data, False)
+            span = (0.0, 2.4)
+    except Exception:
+        span = (0.0, 2.4)
+    pm = QPixmap(w * 2, h * 2); pm.fill(Qt.transparent)
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.scale(2, 2)
+    bg = QPainterPath(); bg.addRoundedRect(QRectF(0, 0, w, h), 6, 6)
+    p.fillPath(bg, QColor("#2a2622"))
+    fr = QRectF(w * 0.2, h * 0.18, w * 0.6, h * 0.64)    # the video frame (room around it for off-screen starts)
+    p.setPen(QPen(QColor("#4a443c"), 1, Qt.DashLine)); p.setBrush(Qt.NoBrush)
+    p.drawRect(fr)
+    p.setClipPath(bg)
+
+    def state(t):
+        g = lambda prop, d: E.kf_value(demo, prop, t, d)
+        return (g("x", demo.pip_x), g("y", demo.pip_y), g("scale", demo.pip_scale),
+                max(0.0, min(1.0, g("opacity", demo.opacity))), g("angle", demo.angle))
+
+    def centre(st):
+        return QPointF(fr.left() + fr.width() * st[0], fr.top() + fr.height() * st[1])
+
+    def draw(st, alpha, solid, fade=False):
+        x, y, sc, op, ang = st
+        rw, rh = fr.width() * sc, fr.height() * sc
+        p.save()
+        p.translate(centre(st))
+        p.rotate(ang)
+        a = int(255 * alpha * (1.0 if fade else max(0.3, op)))
+        r = QRectF(-rw / 2, -rh / 2, rw, rh)
+        if fade:                       # a fade: the picture going from see-through to solid
+            g = QLinearGradient(r.topLeft(), r.topRight())
+            g.setColorAt(0, QColor(255, 150, 80, 20)); g.setColorAt(1, QColor(255, 150, 80, 255))
+            p.setBrush(QBrush(g)); p.setPen(QPen(QColor(255, 210, 170, 160), 1.2, Qt.DotLine))
+        elif solid:
+            p.setBrush(QColor(255, 150, 80, a)); p.setPen(QPen(QColor(255, 220, 190, a), 1.4))
+        else:
+            p.setBrush(QColor(230, 220, 205, int(a * 0.3))); p.setPen(QPen(QColor(235, 228, 215, a), 1))
+        p.drawRoundedRect(r, 2, 2)
+        p.restore()
+
+    n = 6
+    t0, t1 = span
+    times = [t0 + (t1 - t0) * i / (n - 1) for i in range(n)]
+    if tab == "Out":
+        times = times[::-1]           # an out starts from the resting picture
+    if tab == "In & out":
+        times = [0.0, 0.2, 0.4, 0.6, 1.2, 1.8, 2.0, 2.2, 2.4]
+    sts = [state(t) for t in times]
+    rest = state(1.2) if tab in ("In & out", "Loop") else (sts[0] if tab == "Out" else sts[-1])
+    moves = any(abs(a_[k] - rest[k]) > 1e-3 for a_ in sts for k in (0, 1, 2, 4))
+    if not moves and any(abs(a_[3] - rest[3]) > 0.05 for a_ in sts):
+        draw(rest, 1.0, True, fade=True)
+    else:
+        # the path the picture travels, then faded copies along it, the resting picture on top
+        p.setPen(QPen(QColor(255, 190, 140, 150), 1, Qt.DotLine)); p.setBrush(Qt.NoBrush)
+        pts = [centre(a_) for a_ in sts]
+        for a_, b_ in zip(pts, pts[1:]):
+            p.drawLine(a_, b_)
+        ghosts = [a_ for a_ in sts if a_ is not rest]
+        for i, st in enumerate(ghosts):
+            draw(st, 0.35 + 0.45 * i / max(1, len(ghosts) - 1), False)
+        draw(rest, 1.0, True)
+    p.end()
+    ic = QIcon(pm)
+    _CARD_CACHE[key] = ic
+    return ic
+
+
 class AnimDialog(QDialog):
     """In / Out / Loop animation presets and your own animations, with a live preview."""
-    TABS = ("In", "Out", "Loop", "My animations")
+    TABS = ("In", "Out", "In & out", "Loop", "My animations")
 
     def __init__(self, main, clip, on_main):
         super().__init__(main)
         self.main, self.clip, self.on_main = main, clip, on_main
         self.setWindowTitle("Animate")
-        self.resize(640, 460)
+        self.resize(900, 580)
         v = QVBoxLayout(self)
         self.tabs = QTabWidget()
         self.lists = {}
         for t in self.TABS:
             lw = QListWidget()
+            lw.setViewMode(QListWidget.IconMode); lw.setIconSize(QSize(112, 72))
+            lw.setGridSize(QSize(128, 112)); lw.setResizeMode(QListWidget.Adjust)
+            lw.setMovement(QListWidget.Static); lw.setWordWrap(True); lw.setUniformItemSizes(True)
             lw.currentItemChanged.connect(lambda *_: self._default_length())
             lw.itemDoubleClicked.connect(lambda *_: self.apply())
             self.lists[t] = lw
-            self.tabs.addTab(lw, t)
+            self.tabs.addTab(lw, t.replace("&", "&&"))
         self.tabs.currentChanged.connect(lambda *_: self._default_length())
-        for n in A.IN_PRESETS:
-            self.lists["In"].addItem(n)
-        for n in A.OUT_PRESETS:
-            self.lists["Out"].addItem(n)
-        for n in A.LOOP_PRESETS:
-            self.lists["Loop"].addItem(n)
+        for tab, names in (("In", A.IN_PRESETS), ("Out", A.OUT_PRESETS), ("In & out", A.COMBOS),
+                           ("Loop", A.LOOP_PRESETS)):
+            for n in names:
+                self.lists[tab].addItem(QListWidgetItem(preset_card(tab, n), n))
         self._fill_mine()
         h = QHBoxLayout()
         h.addWidget(self.tabs, 1)
@@ -1010,10 +1107,12 @@ class AnimDialog(QDialog):
 
     def _fill_mine(self):
         lw = self.lists["My animations"]; lw.clear()
-        for n in sorted(self._mine()):
-            lw.addItem(n)
+        mine = self._mine()
+        for n in sorted(mine):
+            lw.addItem(QListWidgetItem(preset_card("My animations", n, mine[n]), n))
         for n in A.PACK_ANIMS:                  # from content packs
-            it = QListWidgetItem(f"{n}  (pack)"); it.setData(Qt.UserRole, n); lw.addItem(it)
+            it = QListWidgetItem(preset_card("My animations", n, A.PACK_ANIMS[n]), f"{n}  (pack)")
+            it.setData(Qt.UserRole, n); lw.addItem(it)
 
     def _choice(self):
         tab = self.TABS[self.tabs.currentIndex()]
@@ -1027,6 +1126,8 @@ class AnimDialog(QDialog):
             return A.apply_out(c, name, self.length.value(), self.on_main)
         if tab == "Loop":
             return A.apply_loop(c, name, self.on_main)
+        if tab == "In & out":
+            return A.apply_combo(c, name, self.length.value(), self.on_main)
         it = self.lists["My animations"].currentItem()
         key = it.data(Qt.UserRole) if it is not None and it.data(Qt.UserRole) else name
         data = self._mine().get(key) or A.PACK_ANIMS.get(key)
@@ -1035,13 +1136,15 @@ class AnimDialog(QDialog):
     def _default_length(self):
         tab, name = self._choice()
         table = {"In": A.IN_PRESETS, "Out": A.OUT_PRESETS}.get(tab, {})
+        if tab == "In & out" and name in A.COMBOS:
+            table, name = A.IN_PRESETS, A.COMBOS[name][0]
         if name in table:
             self.length.blockSignals(True); self.length.setValue(table[name][1]); self.length.blockSignals(False)
         self._preview()
 
     def _preview(self):
         tab, name = self._choice()
-        self.length.setEnabled(tab in ("In", "Out"))
+        self.length.setEnabled(tab in ("In", "Out", "In & out"))
         self.save_b.setVisible(tab == "My animations"); self.del_b.setVisible(tab == "My animations")
         if name is None:
             self.pv.set_clip(None); return

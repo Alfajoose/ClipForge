@@ -7,7 +7,7 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Timeline** with thumbnails: drag clips to reorder, drag clip edges to trim, click the ruler to scrub, Ctrl+wheel to zoom
 - **Edit**: split at playhead, trim to playhead, duplicate, delete, unlimited undo/redo
 - **Per-clip settings**: in/out points, speed (0.1×–16×, audio pitch-preserved), volume, mute,
-  fade in/out, brightness/contrast/saturation, black & white, rotate, mirror
+  fade in/out, colour (see below), black & white, rotate, mirror
 - **Transitions** between clips: crossfade, dissolve, fade to black/white, wipes, slides,
   circle open/close, zoom, pixelize, radial. Drag one from the *Transitions* tab onto a join
   (while you drag, every join lights up as a place to drop it), or press **Ctrl+Shift+T** for a crossfade at the playhead.
@@ -79,8 +79,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   its path on the preview — a dashed line with a bead every 0.1 s (close beads = slow, far apart = fast). Drag a ◆ on
   the path to move that key
 - **Animate presets** (Clip → *Animate*, Ctrl+Alt+N): one click **In** (fade, slide from any side, pop, zoom, spin,
-  drop & bounce, rise, swing, settle), **Out** (the same, reversed) and **Loop** (pulse, float, wiggle, shake, spin,
-  blink, heartbeat) animations, with a live preview and a length you choose. **Save** your own animation from any clip
+  drop & bounce, rise, swing, settle), **Out** (the same, reversed), **In & out** (in, hold, then out — slide through,
+  pop in & out, zoom in & out…) and **Loop** (pulse, float, wiggle, shake, spin, blink, heartbeat) animations, shown as
+  **picture cards** of the movement, with a live preview and a length you choose. **Save** your own animation from any clip
   and use it again under *My animations*. **Copy / paste animation** (Ctrl+Alt+Shift+C / V) moves all keyframes to
   other clips, stretched to fit each clip's length
 - **Blend modes** for overlays (Position & size → *Blend*): Normal, Screen, Add, Lighten, Multiply, Darken, Overlay
@@ -107,6 +108,10 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   Zoom & pan for main-track clips, where zooming in hides the corners). Keyframe it to spin or tilt
 - **Looks**: one-click colour looks (Warm, Cool, Cinematic, Teal & orange, Vintage, Noir…) with a strength slider,
   plus your own `.cube` LUTs. Looks, colour and green screen show **live while the video plays**, and exactly when paused
+- **Colour** (Look tab), in groups you can switch off without losing the values: **Auto colour** with a strength slider
+  (exposure, black and white points, white balance and dull colours, judged on the frame under the playhead);
+  **Colour**: temperature, tint, vibrance, saturation, black & white; **Light**: exposure, brightness, contrast,
+  highlights, shadows, whites, blacks; **Detail**: sharpen and vignette. Adjustment layers have them too
 - **Edit right on the preview**: click a title or overlay to select it, drag it to move it (it snaps to the centre;
   hold Alt to stop snapping), drag a corner or turn the mouse wheel to resize, double-click a title to edit the words.
   On animated clips this sets a keyframe at the playhead
@@ -219,6 +224,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Project settings** (File → Project settings…, Ctrl+Shift+,): aspect ratio and resolution (or any size), frame
   rate, what fills empty space, and the audio sample rate (44.1 or 48 kHz). *Save as default* makes new projects
   start that way
+- **Start screen** when ClipForge opens (and File → Start screen, Ctrl+Shift+H): *New project* in the shape you pick
+  (16:9, 9:16, 1:1, 4:5, 21:9), quick starts (template, photo slideshow, import, voice-over) and your **recent projects
+  as picture cards** with search; right-click to show one in its folder or remove it from the list
 - **Templates** (File → New from template…, Ctrl+Shift+N): ready-made project layouts — YouTube video, TikTok /
   Reels / Shorts, Instagram post, Memories slideshow, Interview, Square promo. Each sets the video shape and frame
   rate and adds an intro, name strap, call to action and ending (plus a look and crossfades for the slideshow). Pick
@@ -271,6 +279,7 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Ctrl+Shift+W | Close project |
 | Ctrl+I | Import media |
 | Ctrl+Shift+N | New from template |
+| Ctrl+Shift+H | Start screen |
 | Ctrl+Alt+P | Photo slideshow |
 | Ctrl+, | Preferences |
 | Ctrl+Shift+, | Project settings |
@@ -472,6 +481,7 @@ SmartScreen trusts an EV certificate straight away; an OV certificate builds up 
 | `sfx.py` | The built-in sound effects, synthesised into WAV files on first use (no GUI code) |
 | `speech.py` | Auto captions (offline Whisper), filler words, silence detection, edit by text |
 | `updater.py` | Update check against GitHub releases and installer download |
+| `home.py` | The start screen (new project, quick starts, recent projects with pictures) |
 | `layouts.py` | Project templates (layouts that fit their titles to your video) and the New from template window |
 | `prefs.py` | The Preferences and Project settings windows, and the defaults they keep |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |

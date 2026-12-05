@@ -23,6 +23,7 @@ import graph as G
 import anim as A
 import prefs as PF
 import layouts as LY
+import home as HM
 from PySide6.QtWidgets import QLineEdit
 from timeline import *  # noqa: F401,F403
 from preview import *  # noqa: F401,F403
@@ -390,6 +391,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self.setAcceptDrops(True)
         self._build_actions()
+        self.home = HM.StartScreen(self)
         self.resize(1500, 920)
         self.showMaximized()
         self._refresh_all()
@@ -850,6 +852,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&File"); self._watch_menu(m)
         act(m, "&New project", self.new_project, "Ctrl+N")
         act(m, "New from &template…", self.new_from_template, "Ctrl+Shift+N")
+        act(m, "Start &screen", lambda: self.home.open(), "Ctrl+Shift+H")
         m.addSeparator()
         act(m, "&Open project…", self.open_project, "Ctrl+O")
         self.recent_menu = sub(m, "Open &recent")
@@ -1976,6 +1979,21 @@ class MainWindow(QMainWindow):
             "click a title to change its words" if P.clips else
             "drop your videos on Video 1; the ending titles are at 20 s until you do"), 7000)
 
+    def auto_color_values_for(self, c) -> dict:
+        """Auto colour for a clip, judged on the frame under the playhead (or its middle)."""
+        local = c.duration / 2
+        ref = self.timeline.sel
+        if ref is not None and self.timeline.clip_of(ref) is c:
+            lt = self.t - self.clip_start(ref)
+            if 0 <= lt < c.duration:
+                local = lt
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            return E.auto_color_values(E.media_path(c) if hasattr(E, "media_path") else c.path, c.src_at(local),
+                                       c.kind == "image")
+        finally:
+            QApplication.restoreOverrideCursor()
+
     def _look_target(self):
         ref = self.timeline.sel
         c = self.timeline.clip_of(ref) if ref is not None else None
@@ -2237,7 +2255,8 @@ class MainWindow(QMainWindow):
         n = 0
         for _ref, c, on_main in ts:
             done = (A.apply_in(c, name, None, on_main) if tab == "In" else
-                    A.apply_out(c, name, None, on_main) if tab == "Out" else A.apply_loop(c, name, on_main))
+                    A.apply_out(c, name, None, on_main) if tab == "Out" else
+                    A.apply_combo(c, name, None, on_main) if tab == "In & out" else A.apply_loop(c, name, on_main))
             n += bool(done)
         self.after_curve_edit(final=True)
         self.statusBar().showMessage(f"{name}: {n} clip(s) animated" if n else
@@ -2330,6 +2349,8 @@ class MainWindow(QMainWindow):
         keeps responding; a progress bar with Cancel appears when it takes more than a moment.
         New files go first in the bin (front=True, in the order given) or last (front=False, opening a project)."""
         from concurrent.futures import ThreadPoolExecutor
+        if getattr(self, "home", None) is not None and self.home.isVisible() and paths:
+            self.home.hide()
         if getattr(self, "_importing", False):     # a second drop while one import is running: do it right after
             QTimer.singleShot(300, lambda: self.import_files(paths, front))
             return []
@@ -3017,10 +3038,11 @@ class MainWindow(QMainWindow):
             am = m.addMenu("Animate")
             on_main = ref[0] == -1
             for title, names, fn in (("In", A.IN_PRESETS, A.apply_in), ("Out", A.OUT_PRESETS, A.apply_out),
-                                     ("Loop", A.LOOP_PRESETS, None)):
+                                     ("In & out", A.COMBOS, A.apply_combo), ("Loop", A.LOOP_PRESETS, None)):
                 sm = am.addMenu(title)
                 for n in names:
-                    sm.addAction(n, lambda _=False, n=n, t=title: self.quick_animate(t, n))
+                    sm.addAction(G.preset_card(title, n, w=48, h=30), n,
+                                 lambda _=False, n=n, t=title: self.quick_animate(t, n))
             am.addSeparator()
             am.addAction("More… (with preview)", lambda: self.animate_dialog(ref))
             if c.keyframes:
@@ -3111,8 +3133,10 @@ class MainWindow(QMainWindow):
         f = E.Clip.from_media(E.probe(out))
         f.out_point = length
         for attr in ("rotation", "flip_h", "crop_l", "crop_r", "crop_t", "crop_b", "brightness", "contrast",
-                     "saturation", "grayscale", "pip_x", "pip_y", "pip_scale", "opacity"):
+                     "saturation", "grayscale", "pip_x", "pip_y", "pip_scale", "opacity") + E.COLOR_FIELDS + (
+                     "sharpen", "vignette", "color_on", "light_on", "detail_on", "auto_color"):
             setattr(f, attr, getattr(c, attr))
+        f.auto_vals = dict(c.auto_vals)
         f.angle = E.kf_value(c, "angle", local, c.angle)
         self.timeline.sel = ref
         inside = 0.05 < local < c.duration - 0.05
@@ -6252,6 +6276,8 @@ class MainWindow(QMainWindow):
         self.project.__dict__.update(p.__dict__)
         self.project_path = path
         self._remember_recent(path)
+        if getattr(self, "home", None) is not None:
+            self.home.hide()
         self.undo_stack.clear(); self.redo_stack.clear()
         self.dirty = False
         self._import_project_media(p, media)
@@ -6297,6 +6323,11 @@ class MainWindow(QMainWindow):
         self.dirty = False
         self._update_title()
         self._remember_recent(path)
+        try:
+            if self.project.clips or self.project.tracks:
+                HM.save_thumb(path, self.preview.viewport().grab())
+        except Exception as ex:
+            log(f"project picture: {ex}")
         self.clear_autosave()
         self.statusBar().showMessage(f"Saved {path}", 3000)
         self.saved_lbl.setText("✓  Saved " + time.strftime("%H:%M"))
@@ -7130,6 +7161,9 @@ def main():
         return app.exec()
     QTimer.singleShot(300, win.check_update_result)
     QTimer.singleShot(400, win.offer_restore)
+    if not selftest and not [a for a in sys.argv[1:] if os.path.exists(a)] and \
+            win.settings.value("home_at_start", True, type=bool):
+        win.home.open()
     QTimer.singleShot(700, win.show_welcome)
     QTimer.singleShot(6000, win.check_updates)
     if PF.get(win.settings, "temp_auto") and not selftest:

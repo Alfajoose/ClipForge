@@ -211,6 +211,30 @@ def apply_out(c, name, length=None, on_main=False):
     return done
 
 
+# In, hold, then out: both ends at once (the picture rests in between)
+COMBOS = {
+    "Fade in & out": ("Fade in", "Fade out"),
+    "Slide through (left → right)": ("Slide in from left", "Slide out to right"),
+    "Slide through (right → left)": ("Slide in from right", "Slide out to left"),
+    "Drop in, rise away": ("Slide in from top", "Slide out to top"),
+    "Rise up & sink": ("Rise up", "Sink down"),
+    "Pop in & out": ("Pop in", "Pop out"),
+    "Zoom in & out": ("Zoom in", "Zoom out"),
+    "Spin in & out": ("Spin in", "Spin out"),
+    "Bounce in, fall away": ("Drop & bounce", "Fall away"),
+    "Swing in & out": ("Swing in", "Swing out"),
+}
+
+
+def apply_combo(c, name, length=None, on_main=False):
+    """An In at the start and an Out at the end (each at most a third of the clip, so it holds in between)."""
+    i, o = COMBOS[name]
+    d = min(length or IN_PRESETS[i][1], max(0.05, c.duration / 3))
+    done = apply_in(c, i, d, on_main)
+    done += apply_out(c, o, d, on_main)
+    return list(dict.fromkeys(done))
+
+
 def apply_loop(c, name, on_main=False):
     w = where_of(c, on_main)
     b = _bases(c, w)

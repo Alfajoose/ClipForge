@@ -422,12 +422,52 @@ class PropertiesPanel(QWidget):
         f.addRow(self.cut_lbl)
         lay.addWidget(g)
 
-        g = Section("Adjust colour"); f = g.form
+        g = Section("Auto colour"); f = g.form
+        self.auto_box = g
+        self.auto_on = QCheckBox(); g.set_check(self.auto_on)
+        self.auto_on.setToolTip("Corrects exposure, black and white points, white balance and dull colour\n"
+                                "from the frame under the playhead. Your own sliders below still apply on top.")
+        self.auto_amt = dspin(0, 100, 5, 0, " %"); self.auto_amt.setValue(80)
+        f.addRow("Strength", slid(self.auto_amt, 1))
+        self.auto_lbl = QLabel(""); self.auto_lbl.setWordWrap(True); self.auto_lbl.setStyleSheet("color:#99968f;")
+        f.addRow(self.auto_lbl)
+        lay.addWidget(g)
+
+        g = Section("Colour"); f = g.form
         self.color_box = g
-        self.bright = dspin(-1, 1, 0.05); f.addRow("Brightness", slid(self.bright, 100))
-        self.contrast = dspin(0, 3, 0.05); f.addRow("Contrast", slid(self.contrast, 100))
+        self.color_on = QCheckBox(); g.set_check(self.color_on)
+        self.temp = dspin(-100, 100, 1, 0); f.addRow("Temperature", slid(self.temp, 1))
+        self.temp.setToolTip("Cooler (blue) ← → warmer (orange)")
+        self.tint = dspin(-100, 100, 1, 0); f.addRow("Tint", slid(self.tint, 1))
+        self.tint.setToolTip("Greener ← → more magenta")
+        self.vib = dspin(-100, 100, 1, 0); f.addRow("Vibrance", slid(self.vib, 1))
+        self.vib.setToolTip("Boosts the dull colours more than the strong ones (skin stays natural)")
         self.sat = dspin(0, 3, 0.05); f.addRow("Saturation", slid(self.sat, 100))
         self.gray = QCheckBox("Black && white"); f.addRow("", self.gray)
+        lay.addWidget(g)
+
+        g = Section("Light"); f = g.form
+        self.light_box = g
+        self.light_on = QCheckBox(); g.set_check(self.light_on)
+        self.expo = dspin(-2, 2, 0.05); f.addRow("Exposure", slid(self.expo, 100))
+        self.expo.setToolTip("In stops: +1 is twice as bright")
+        self.bright = dspin(-1, 1, 0.05); f.addRow("Brightness", slid(self.bright, 100))
+        self.contrast = dspin(0, 3, 0.05); f.addRow("Contrast", slid(self.contrast, 100))
+        self.hi = dspin(-100, 100, 1, 0); f.addRow("Highlights", slid(self.hi, 1))
+        self.sh = dspin(-100, 100, 1, 0); f.addRow("Shadows", slid(self.sh, 1))
+        self.wh = dspin(-100, 100, 1, 0); f.addRow("Whites", slid(self.wh, 1))
+        self.bl = dspin(-100, 100, 1, 0); f.addRow("Blacks", slid(self.bl, 1))
+        lay.addWidget(g)
+
+        g = Section("Detail"); f = g.form
+        self.detail_box = g
+        self.detail_on = QCheckBox(); g.set_check(self.detail_on)
+        self.sharp = dspin(0, 100, 1, 0); f.addRow("Sharpen", slid(self.sharp, 1))
+        self.vig = dspin(0, 100, 1, 0); f.addRow("Vignette", slid(self.vig, 1))
+        self.vig.setToolTip("Darkens the corners to pull the eye to the middle")
+        hint = QLabel("Sharpen shows when paused and in the export.")
+        hint.setWordWrap(True); hint.setStyleSheet("color:#99968f;")
+        f.addRow(hint)
         lay.addWidget(g)
 
         g = Section("Rotate && crop"); f = g.form
@@ -481,7 +521,7 @@ class PropertiesPanel(QWidget):
         placement = {
             "Edit": [self.timing_box, self.fade_box, self.trans_box, self.transform_box],
             "Audio": [self.audio_box, self.fx_box],
-            "Look": [self.adj_box, self.look_box, self.color_box, self.cut_box, self.mask_box, self.key_box],
+            "Look": [self.adj_box, self.look_box, self.auto_box, self.color_box, self.light_box, self.detail_box, self.cut_box, self.mask_box, self.key_box],
             "Motion": [self.reframe_box, self.pip_box, self.zoom_box],
             "Text": [self.title_box],
         }
@@ -509,7 +549,11 @@ class PropertiesPanel(QWidget):
               self.look_box: (("filter", "filter_strength", "lut_path"), (), ()),
               self.adj_box: (("opacity",), ("opacity",), (self.adj_amt,)),
               self.key_box: (("chroma_key", "key_color", "key_similarity", "key_blend"), (), ()),
-              self.color_box: (("brightness", "contrast", "saturation", "grayscale"), (), ()),
+              self.auto_box: (("auto_color", "auto_vals"), (), ()),
+              self.color_box: (("temperature", "tint", "vibrance", "saturation", "grayscale", "color_on"), (), ()),
+              self.light_box: (("exposure", "brightness", "contrast", "highlights", "shadows", "whites", "blacks",
+                                "light_on"), (), ()),
+              self.detail_box: (("sharpen", "vignette", "detail_on"), (), ()),
               self.transform_box: (("rotation", "flip_h", "crop_l", "crop_r", "crop_t", "crop_b"), (), ()),
               self.title_box: (("font", "bold", "outline", "shadow", "text_anim", "text_size", "text_color", "text_box",
                                 "text_out", "text_loop", "cap_fx", "hl_color", "emph"),
@@ -524,6 +568,12 @@ class PropertiesPanel(QWidget):
                 sec.curve_b.clicked.connect(lambda _=False, x=sec: self._section_curves(x))
         self.sections = list(S_)
 
+        for w_ in (self.temp, self.tint, self.vib, self.expo, self.hi, self.sh, self.wh, self.bl, self.sharp, self.vig):
+            w_.valueChanged.connect(self._commit)
+        for w_ in (self.color_on, self.light_on, self.detail_on):
+            w_.toggled.connect(self._commit)
+        self.auto_on.toggled.connect(self._auto_toggled)
+        self.auto_amt.valueChanged.connect(self._commit)
         for s in (self.in_s, self.out_s, self.speed, self.fin, self.fout, self.bright, self.contrast, self.sat,
                   self.start_s, self.pip_x, self.pip_y, self.pip_s, self.opac):
             s.valueChanged.connect(self._commit)
@@ -695,7 +745,8 @@ class PropertiesPanel(QWidget):
         jf = getattr(self.window(), "current_join", None)
         self._join = jf() if jf else None
         self.trans_box.setVisible(self._join is not None)
-        self.color_box.setVisible(where not in ("audio", "text"))
+        for b_ in (self.auto_box, self.color_box, self.light_box, self.detail_box):
+            b_.setVisible(where not in ("audio", "text"))
         self.zoom_box.setVisible(where == "main")
         self.look_box.setVisible(where in ("main", "overlay", "adjust"))
         self.adj_box.setVisible(adj)
@@ -760,6 +811,16 @@ class PropertiesPanel(QWidget):
         self.fin.setValue(clip.fade_in); self.fout.setValue(clip.fade_out)
         self.bright.setValue(clip.brightness); self.contrast.setValue(clip.contrast); self.sat.setValue(clip.saturation)
         self.gray.setChecked(clip.grayscale)
+        for w_, f_ in ((self.temp, "temperature"), (self.tint, "tint"), (self.vib, "vibrance"), (self.expo, "exposure"),
+                       (self.hi, "highlights"), (self.sh, "shadows"), (self.wh, "whites"), (self.bl, "blacks"),
+                       (self.sharp, "sharpen"), (self.vig, "vignette")):
+            w_.setValue(getattr(clip, f_))
+        for w_, f_ in ((self.color_on, "color_on"), (self.light_on, "light_on"), (self.detail_on, "detail_on")):
+            w_.setChecked(getattr(clip, f_))
+        self.auto_on.setChecked(clip.auto_color > 0)
+        self.auto_amt.setValue(int(round((clip.auto_color or 0.8) * 100)))
+        self.auto_box.body.setEnabled(clip.auto_color > 0)
+        self._auto_label(clip)
         self.rot.setCurrentIndex((clip.rotation // 90) % 4)
         self.flip.setChecked(clip.flip_h)
         self.trans.setCurrentText(E.TRANSITION_LABEL.get(clip.transition, "None (cut)"))
@@ -938,6 +999,33 @@ class PropertiesPanel(QWidget):
             keys.sort(key=lambda k: k[0])
         self.set_time(self.local_t)
         self.changed.emit()
+
+    def _auto_label(self, c):
+        names = {"exposure": "exposure", "blacks": "blacks", "whites": "whites", "temperature": "temperature",
+                 "tint": "tint", "vibrance": "vibrance"}
+        if c.auto_color > 0 and c.auto_vals:
+            parts = [f"{names[k]} {v:+g}" for k, v in c.auto_vals.items() if k in names]
+            self.auto_lbl.setText("Corrected: " + (", ".join(parts) if parts else "this picture already looks right"))
+        else:
+            self.auto_lbl.setText("Tick to correct the colour of this clip automatically.")
+
+    def _auto_toggled(self, on):
+        if self._loading or self.clip is None:
+            return
+        c = self.clip
+        if on and not c.auto_vals:
+            fn = getattr(self.window(), "auto_color_values_for", None)
+            vals = fn(c) if fn else {}
+            self.aboutToChange.emit()
+            c.auto_vals = vals or {"_none": 0.0}
+            c.auto_color = self.auto_amt.value() / 100.0
+            self.auto_box.body.setEnabled(True)
+            self._auto_label(c)
+            self.changed.emit()
+            return
+        self.auto_box.body.setEnabled(on)
+        self._commit()
+        self._auto_label(c)
 
     def _reset_section(self, sec):
         c = self.clip
@@ -1131,6 +1219,12 @@ class PropertiesPanel(QWidget):
         c.fade_in, c.fade_out = self.fin.value(), self.fout.value()
         c.brightness, c.contrast, c.saturation = self.bright.value(), self.contrast.value(), self.sat.value()
         c.grayscale = self.gray.isChecked()
+        c.temperature, c.tint, c.vibrance = self.temp.value(), self.tint.value(), self.vib.value()
+        c.exposure, c.highlights, c.shadows = self.expo.value(), self.hi.value(), self.sh.value()
+        c.whites, c.blacks, c.sharpen, c.vignette = self.wh.value(), self.bl.value(), self.sharp.value(), self.vig.value()
+        c.color_on, c.light_on, c.detail_on = (self.color_on.isChecked(), self.light_on.isChecked(),
+                                               self.detail_on.isChecked())
+        c.auto_color = self.auto_amt.value() / 100.0 if self.auto_on.isChecked() and c.auto_vals else 0.0
         c.rotation = self.rot.currentIndex() * 90
         c.flip_h = self.flip.isChecked()
         kind = E.TRANSITIONS.get(self.trans.currentText(), "none")

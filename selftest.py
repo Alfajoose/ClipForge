@@ -701,6 +701,7 @@ def run_selftest(app, win, app_module) -> None:
             caption_anim_test()
             prefs_test()
             critique_test()
+            colour_home_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1850,6 +1851,93 @@ def run_selftest(app, win, app_module) -> None:
             mp.deleteLater()
         finally:
             S_.can_reach_models = real_reach
+
+    def colour_home_test():
+        """Colour panel (white balance, light, detail, auto colour), start screen, animation preset cards."""
+        import graph as G_
+        import anim as A_
+        import home as HM_
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); P.name = ""; win._refresh_all()
+        dark = os.path.join(work, "dark_photo.png")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=1", "-vf",
+                     "colorchannelmixer=rr=0.7:bb=1.2,eq=brightness=-0.25:contrast=0.6", "-frames:v", "1", dark])
+        av = E.auto_color_values(dark, 0, True)
+        check(av.get("exposure", 0) > 0.1, f"auto colour brightens a dark picture ({av})")
+        c = E.Clip(path=dark, kind="image", src_duration=3600.0, has_audio=False, in_point=0.0, out_point=2.0,
+                   src_w=640, src_h=360)
+        c.temperature, c.tint, c.vibrance, c.exposure = 30, -10, 25, 0.4
+        c.highlights, c.shadows, c.whites, c.blacks = -30, 25, 10, -15
+        c.sharpen, c.vignette = 40, 50
+        ch = ",".join(E._color_chain(c, "t", work))
+        check(all(x in ch for x in ("exposure=", "colorbalance=", "curves=master", "vibrance=", "unsharp=", "vignette=")),
+              "colour settings reach the export filters")
+        flat = ",".join(E._color_chain(c, "t", work, spatial=False))
+        check("unsharp" not in flat and "vignette" not in flat, "sharpen and vignette stay out of the preview table")
+        c.light_on = False
+        off = ",".join(E._color_chain(c, "t", work))
+        check("exposure=" not in off and "curves=" not in off and "colorbalance=" in off,
+              "switching Light off keeps its values but stops using them")
+        c.light_on = True
+        check(E.grade_lut(c) is not None, "the live preview gets a colour table for the new settings")
+        m = E.vignette_mask(64, 36, 50)
+        check(m[18, 32] > 0.97 and m[0, 0] < m[18, 32] - 0.1, "preview vignette darkens the corners")
+        P.clips.append(c); win._refresh_all()
+        out = os.path.join(work, "colour.mp4")
+        sp = copy.deepcopy(P); sp.width, sp.height = 640, 360
+        args, wd = E.build_export_command(sp, out, "MP4 (H.264)", "Fast")
+        r = E.run_quiet(args, cwd=wd)
+        check(r.returncode == 0 and os.path.isfile(out), "export with every colour setting")
+        # the panel
+        win.timeline.select_clips([c]); app.processEvents()
+        pr = win.props
+        pr.temp.setValue(-40); app.processEvents()
+        check(c.temperature == -40, "the Temperature slider sets the clip")
+        c.auto_vals = {}
+        win.seek(0.5); pr.auto_on.setChecked(True); app.processEvents()
+        check(c.auto_color > 0 and "exposure" in c.auto_vals and "Corrected" in pr.auto_lbl.text(),
+              f"Auto colour works out a correction ({c.auto_vals})")
+        pr.detail_on.setChecked(False); app.processEvents()
+        check(not c.detail_on and not pr.detail_box.body.isEnabled(), "a colour group can be switched off")
+        win.undo(); app.processEvents()
+        check(win.project.clips[0].detail_on, "switching a group off undoes")
+        rt = E.Project.from_dict(json.loads(json.dumps(win.project.to_dict())))
+        check(rt.clips[0].temperature == -40 and rt.clips[0].auto_vals, "colour settings are saved")
+        # start screen
+        pp = os.path.join(work, "home_proj.cfproj")
+        old = win.project_path
+        win.project_path = pp; win.seek(0.5); app.processEvents(); win.save_project()
+        check(os.path.isfile(HM_.thumb_path(pp)), "saving keeps a picture for the start screen")
+        win.home.open(); app.processEvents()
+        names = [win.home.list.item(i).data(Qt.UserRole) for i in range(win.home.list.count())]
+        check(win.home.isVisible() and pp in names, "the start screen lists recent projects")
+        win.home.shape.setCurrentText("9:16  Vertical (TikTok, Reels, Shorts)")
+        win.dirty = False
+        win.home.new_project(); app.processEvents()
+        check(not win.home.isVisible() and (win.project.width, win.project.height) == (1080, 1920),
+              "New project from the start screen uses the picked shape")
+        win.home.open(); win.home._open(pp); app.processEvents()
+        check(win.project_path == pp and not win.home.isVisible() and win.project.clips,
+              "a recent project opens from its card")
+        win.project_path = old
+        # animation preset cards
+        icons = [G_.preset_card(t, n) for t, names_ in (("In", A_.IN_PRESETS), ("Out", A_.OUT_PRESETS),
+                                                        ("In & out", A_.COMBOS), ("Loop", A_.LOOP_PRESETS))
+                 for n in names_]
+        check(all(not i.isNull() for i in icons), f"every animation preset has a picture ({len(icons)})")
+        o = E.Clip(path=dark, kind="image", src_duration=3600.0, has_audio=False, out_point=4.0)
+        o.pip_scale = 0.4
+        A_.apply_combo(o, "Slide through (left → right)", 0.6)
+        xs = [k[0] for k in o.keyframes.get("x", [])]
+        check(xs and xs[0] == 0.0 and xs[-1] == 4.0 and any(abs(x - 0.6) < 0.01 for x in xs),
+              f"In & out animates both ends and holds in the middle ({xs})")
+        d = G_.AnimDialog(win, o, False)
+        check([d.tabs.tabText(i) for i in range(d.tabs.count())] == ["In", "Out", "In && out", "Loop", "My animations"]
+              and not d.lists["In"].item(0).icon().isNull(), "the Animate window shows picture cards")
+        d.close()
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); P.width, P.height = 1920, 1080
+        win.preview.set_canvas(1920, 1080); win._refresh_all()
 
     def batch4_test():
         """Auto captions, silence / filler removal, audio clean-up, loudness, volume line."""

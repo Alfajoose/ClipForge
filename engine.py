@@ -499,19 +499,153 @@ def alpha_decoder(path: str) -> list:
     return []
 
 
+COLOR_FIELDS = ("temperature", "tint", "vibrance", "exposure", "highlights", "shadows", "whites", "blacks")
+
+
+def color_values(c) -> dict:
+    """The clip's effective colour settings: its sliders plus Auto colour, with switched-off groups at 0."""
+    av = getattr(c, "auto_vals", None) or {}
+    k = max(0.0, min(1.0, getattr(c, "auto_color", 0.0) or 0.0))
+    v = {f: float(getattr(c, f, 0.0) or 0.0) + (av.get(f, 0.0) * k if k else 0.0) for f in COLOR_FIELDS}
+    v["brightness"], v["contrast"], v["saturation"] = c.brightness, c.contrast, c.saturation
+    v["grayscale"] = c.grayscale
+    if not getattr(c, "color_on", True):
+        v.update(temperature=0.0, tint=0.0, vibrance=0.0, saturation=1.0, grayscale=False)
+    if not getattr(c, "light_on", True):
+        v.update(exposure=0.0, highlights=0.0, shadows=0.0, whites=0.0, blacks=0.0, brightness=0.0, contrast=1.0)
+    on = getattr(c, "detail_on", True)
+    v["sharpen"] = float(getattr(c, "sharpen", 0.0) or 0.0) if on else 0.0
+    v["vignette"] = float(getattr(c, "vignette", 0.0) or 0.0) if on else 0.0
+    return v
+
+
+def _tone_curve(v) -> str:
+    """Highlights / shadows / whites / blacks as one master curve ('' when flat)."""
+    b, sh, hi, wh = v["blacks"] / 100, v["shadows"] / 100, v["highlights"] / 100, v["whites"] / 100
+    if max(abs(b), abs(sh), abs(hi), abs(wh)) < 1e-3:
+        return ""
+    p0 = (0.0, 0.15 * b) if b >= 0 else (-0.15 * b, 0.0)
+    p4 = (1.0 - 0.15 * wh, 1.0) if wh >= 0 else (1.0, 1.0 + 0.15 * wh)
+    pts = [p0, (0.25, 0.25 + 0.12 * sh), (0.5, 0.5 + 0.03 * (sh + hi)), (0.75, 0.75 + 0.12 * hi), p4]
+    out, last = [], -1.0
+    for x, y in pts:
+        if x > last + 0.02:
+            out.append(f"{x:.3f}/{min(1.0, max(0.0, y)):.3f}")
+            last = x
+    return f"curves=master='{' '.join(out)}'"
+
+
+def point_color_filters(v) -> list:
+    """Per-pixel colour work (so it can go in a lookup table): exposure, temperature, tint, tone, vibrance."""
+    f = []
+    if abs(v["exposure"]) > 1e-3:
+        f.append(f"exposure=exposure={max(-3.0, min(3.0, v['exposure'])):.3f}")
+    t, g = v["temperature"] / 100, v["tint"] / 100
+    if abs(t) > 1e-3 or abs(g) > 1e-3:
+        r_, g_, b_ = 0.18 * t + 0.06 * g, -0.12 * g, -0.18 * t + 0.06 * g
+        f.append(f"colorbalance=rs={r_ * 0.6:.3f}:gs={g_ * 0.6:.3f}:bs={b_ * 0.6:.3f}:"
+                 f"rm={r_:.3f}:gm={g_:.3f}:bm={b_:.3f}:rh={r_ * 0.6:.3f}:gh={g_ * 0.6:.3f}:bh={b_ * 0.6:.3f}")
+    tc = _tone_curve(v)
+    if tc:
+        f.append(tc)
+    if abs(v["vibrance"]) > 1e-3:
+        f.append(f"vibrance=intensity={max(-1.0, min(1.0, v['vibrance'] / 100)):.3f}")
+    return f
+
+
+def vignette_angle(amount: float) -> float:
+    """Vignette strength 0..100 -> ffmpeg vignette angle (radians)."""
+    return 0.15 + max(0.0, min(100.0, amount)) / 100 * 1.05
+
+
+def vignette_mask(w: int, h: int, amount: float):
+    """The preview's version of the export's vignette: (h, w) brightness factors."""
+    import numpy as np
+    a = vignette_angle(amount)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    d = np.sqrt((xx - w / 2) ** 2 + (yy - h / 2) ** 2) / (0.5 * np.hypot(w, h))
+    return np.cos(np.minimum(np.pi / 2, d * a)) ** 4
+
+
+def spatial_color_filters(v) -> list:
+    """Colour work that looks at neighbouring pixels (not in the preview's lookup table): sharpen, vignette."""
+    f = []
+    if v["sharpen"] > 0.5:
+        f.append(f"unsharp=5:5:{v['sharpen'] / 100 * 1.6:.3f}:5:5:0")
+    if v["vignette"] > 0.5:
+        f.append(f"vignette=angle={vignette_angle(v['vignette']):.4f}")
+    return f
+
+
+def auto_color_values(path: str, src_t: float = 0.0, is_image: bool = False) -> dict:
+    """Auto colour: look at one frame and work out a correction — exposure towards a middle grey, black and
+    white points stretched to the full range, grey-world white balance (temperature / tint) and a little
+    vibrance for flat pictures. Values are in slider units; {} if the frame can't be read."""
+    import numpy as np
+    args = [find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error"]
+    if not is_image:
+        args += ["-ss", f"{max(0.0, src_t):.3f}"]
+    args += ["-i", path, "-frames:v", "1", "-vf", "scale=192:-2", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    try:
+        r = run_quiet(args, timeout=30)
+        a = np.frombuffer(r.stdout, np.uint8)
+        if r.returncode != 0 or a.size < 192 * 3 * 4:
+            return {}
+        a = a[: a.size // (192 * 3) * 192 * 3].reshape(-1, 192, 3).astype(np.float32) / 255.0
+    except Exception:
+        return {}
+    y = a[..., 0] * 0.2126 + a[..., 1] * 0.7152 + a[..., 2] * 0.0722
+    p1, p99, mean = float(np.percentile(y, 1)), float(np.percentile(y, 99)), float(y.mean())
+    out = {}
+    if mean > 0.01 and not 0.3 < mean < 0.62:      # only clearly dark or clearly bright pictures
+        ev = math.log2((0.3 if mean <= 0.3 else 0.62) / mean) * 0.8
+        if abs(ev) > 0.06:
+            out["exposure"] = round(max(-0.8, min(1.0, ev)), 2)
+    if p1 > 0.04:
+        out["blacks"] = round(-min(45.0, (p1 - 0.02) * 250), 1)
+    if p99 < 0.92:
+        out["whites"] = round(min(45.0, (0.97 - p99) * 250), 1)
+    mid = (y > 0.12) & (y < 0.9)                    # grey world on the mid-tones only
+    if mid.sum() > 50:
+        m = a[mid].mean(axis=0)
+        g = max(1e-3, float(m[1]))
+        temp = (float(m[2]) - float(m[0])) / g * 160
+        tint = (float(m[1]) - (float(m[0]) + float(m[2])) / 2) / g * 220
+        if abs(temp) > 2:
+            out["temperature"] = round(max(-60.0, min(60.0, temp)), 1)
+        if abs(tint) > 2:
+            out["tint"] = round(max(-50.0, min(50.0, tint)), 1)
+    mx, mn = a.max(axis=2), a.min(axis=2)
+    sat = float(((mx - mn) / np.maximum(mx, 1e-3)).mean())
+    if sat < 0.3:
+        out["vibrance"] = round(min(45.0, (0.3 - sat) * 220), 1)
+    return out
+
+
+def has_color_work(c) -> bool:
+    v = color_values(c)
+    return (any(abs(v[f]) > 1e-3 for f in COLOR_FIELDS) or v["sharpen"] > 0.5 or v["vignette"] > 0.5
+            or abs(v["brightness"]) > 1e-3 or abs(v["contrast"] - 1) > 1e-3 or abs(v["saturation"] - 1) > 1e-3
+            or v["grayscale"])
+
+
 def needs_grade(c) -> bool:
     """Does this clip have colour work the live preview can't show (shown on pause instead)?"""
     return (c.kind in ("video", "image") and
-            (has_mask(c) or has_cutout(c) or c.filter not in ("", "None") or bool(c.lut_path) or c.grayscale or c.chroma_key or
-             abs(c.brightness) > 1e-3 or abs(c.contrast - 1) > 1e-3 or abs(c.saturation - 1) > 1e-3))
+            (has_mask(c) or has_cutout(c) or c.filter not in ("", "None") or bool(c.lut_path) or c.chroma_key or
+             has_color_work(c)))
 
 
-def _color_chain(c, tag: str, workdir: str | None, lut_name: str | None = None, fmt: str = "yuv420p") -> list:
-    """eq / grayscale / look / LUT filters (strings joined with ',' by the caller)."""
+def _color_chain(c, tag: str, workdir: str | None, lut_name: str | None = None, fmt: str = "yuv420p",
+                 spatial: bool = True) -> list:
+    """Colour (exposure, white balance, tone, eq, vibrance, B&W), then look / LUT, then sharpen and vignette
+    (strings joined with ',' by the caller). spatial=False leaves out sharpen and vignette (lookup tables)."""
     v = []
-    if abs(c.brightness) > 1e-3 or abs(c.contrast - 1) > 1e-3 or abs(c.saturation - 1) > 1e-3:
-        v.append(f"eq=brightness={c.brightness:.3f}:contrast={c.contrast:.3f}:saturation={c.saturation:.3f}")
-    if c.grayscale:
+    cv = color_values(c)
+    v += point_color_filters(cv)
+    if abs(cv["brightness"]) > 1e-3 or abs(cv["contrast"] - 1) > 1e-3 or abs(cv["saturation"] - 1) > 1e-3:
+        v.append(f"eq=brightness={cv['brightness']:.3f}:contrast={cv['contrast']:.3f}:saturation={cv['saturation']:.3f}")
+    if cv["grayscale"]:
         v.append("hue=s=0")
     look = []
     if c.lut_path and os.path.isfile(c.lut_path):
@@ -537,18 +671,20 @@ def _color_chain(c, tag: str, workdir: str | None, lut_name: str | None = None, 
             v.append(f"split[lo{tag}][lg{tag}];[lg{tag}]{','.join(look)},format={fmt}[lgo{tag}];"
                      f"[lo{tag}]format={fmt}[loo{tag}];"
                      f"[lgo{tag}][loo{tag}]blend=all_mode=normal:all_opacity={s:.3f}")
+    if spatial:
+        v += spatial_color_filters(cv)
     return v
 
 
 def adjust_does_something(a) -> bool:
     """Does an adjustment layer change the colour at all?"""
-    return (a.filter not in ("", "None") or bool(a.lut_path) or a.grayscale or abs(a.brightness) > 1e-3
-            or abs(a.contrast - 1) > 1e-3 or abs(a.saturation - 1) > 1e-3)
+    return a.filter not in ("", "None") or bool(a.lut_path) or has_color_work(a)
 
 
-def adjust_chain(a, tag: str, workdir: str | None, fmt: str = "yuv420p", amount: float = 1.0) -> list:
+def adjust_chain(a, tag: str, workdir: str | None, fmt: str = "yuv420p", amount: float = 1.0,
+                 spatial: bool = True) -> list:
     """An adjustment layer's colour work, mixed with the picture below by `amount` (0..1)."""
-    col = _color_chain(a, tag, workdir, fmt=fmt)
+    col = _color_chain(a, tag, workdir, fmt=fmt, spatial=spatial)
     if not col:
         return []
     if amount >= 0.999:
@@ -558,10 +694,10 @@ def adjust_chain(a, tag: str, workdir: str | None, fmt: str = "yuv420p", amount:
             f"[ajgo{tag}][ajoo{tag}]blend=all_mode=normal:all_opacity={max(0.0, amount):.3f},format={fmt}"]
 
 
-def _post_chain(post, wd, fmt) -> list:
+def _post_chain(post, wd, fmt, spatial: bool = True) -> list:
     v = []
     for i, (a, amt) in enumerate(post or ()):
-        v += adjust_chain(a, f"p{i}", wd, fmt=fmt, amount=amt)
+        v += adjust_chain(a, f"p{i}", wd, fmt=fmt, amount=amt, spatial=spatial)
     return v
 
 
@@ -585,7 +721,10 @@ def grade_key(c, post=()) -> tuple:
     """Everything that changes a clip's colour (used to cache its preview LUT); post = adjustment layers
     above it, as (clip, amount)."""
     plut = PACK_LOOK_LUTS.get(c.filter, "")
-    return tuple((grade_key(a), round(amt, 2)) for a, amt in post) + (c.brightness, c.contrast, c.saturation, c.grayscale, c.filter, round(c.filter_strength, 3),
+    cv = color_values(c)
+    return tuple((grade_key(a), round(amt, 2)) for a, amt in post) + (
+            tuple(round(cv[f], 2) for f in COLOR_FIELDS + ("brightness", "contrast", "saturation")), cv["grayscale"],
+            c.filter, round(c.filter_strength, 3),
             plut, os.path.getmtime(plut) if plut and os.path.isfile(plut) else 0,
             c.lut_path, os.path.getmtime(c.lut_path) if c.lut_path and os.path.isfile(c.lut_path) else 0,
             c.chroma_key, c.key_color, round(c.key_similarity, 3), round(c.key_blend, 3))
@@ -599,10 +738,11 @@ def grade_lut(c, post=()):
     wd = tempfile.mkdtemp(prefix="clipforge_lut_")
     try:
         # each colour as a 3×3 block: chromakey looks at neighbouring pixels, so they must match
-        v = ["scale=iw*3:ih*3:flags=neighbor", "format=yuv444p"] + _color_chain(c, "h", wd, fmt="yuv444p")
+        v = ["scale=iw*3:ih*3:flags=neighbor", "format=yuv444p"] + _color_chain(c, "h", wd, fmt="yuv444p",
+                                                                                 spatial=False)
         if c.chroma_key:
             v += ["format=yuva444p"] + _key_chain(c)
-        v += _post_chain(post, wd, "yuva444p" if c.chroma_key else "yuv444p")
+        v += _post_chain(post, wd, "yuva444p" if c.chroma_key else "yuv444p", spatial=False)
         v.append("format=rgba")
         args = [find_ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi",
                 "-i", f"haldclutsrc=level={LUT_LEVEL}:rate=1", "-frames:v", "1",
@@ -1429,6 +1569,22 @@ class Clip:
     rotation: int = 0           # 0, 90, 180, 270
     flip_h: bool = False
     grayscale: bool = False
+    # colour (Look tab): -100..100 unless noted; each group can be switched off without losing its values
+    temperature: float = 0.0
+    tint: float = 0.0
+    vibrance: float = 0.0
+    exposure: float = 0.0       # stops, -2 .. 2
+    highlights: float = 0.0
+    shadows: float = 0.0
+    whites: float = 0.0
+    blacks: float = 0.0
+    sharpen: float = 0.0        # 0 .. 100
+    vignette: float = 0.0       # 0 .. 100
+    color_on: bool = True       # Colour group (temperature, tint, vibrance, saturation, B&W)
+    light_on: bool = True       # Light group (exposure, brightness, contrast, highlights … blacks)
+    detail_on: bool = True      # Sharpen and vignette
+    auto_color: float = 0.0     # Auto colour strength 0..1 (0 = off)
+    auto_vals: dict = field(default_factory=dict)   # the correction Auto colour worked out for this clip
     text: str = ""
     text_size: int = 64
     text_color: str = "#ffffff"
