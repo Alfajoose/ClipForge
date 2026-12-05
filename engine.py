@@ -1161,7 +1161,12 @@ VOICE_FX = {
 
 def fx_chain(c) -> list:
     """Voice effect, reverb and bass / treble for a clip's audio."""
-    a = list(VOICE_FX.get(c.voice_fx, []))
+    a = []
+    p = max(-12.0, min(12.0, getattr(c, "pitch", 0.0)))
+    if abs(p) > 0.05:                  # pitch: play faster/slower to change the note, then fix the speed
+        r = 2 ** (p / 12)
+        a += [f"asetrate=48000*{r:.6f}", "aresample=48000"] + _atempo_chain(1 / r)
+    a += list(VOICE_FX.get(c.voice_fx, []))
     if c.reverb > 0.01:
         r = max(0.0, min(1.0, c.reverb))
         dec = "|".join(f"{r * k:.3f}" for k in (0.5, 0.4, 0.3, 0.22))
@@ -1420,6 +1425,9 @@ class Clip:
     voice_enhance: bool = False   # rumble filter + gentle compression + presence boost
     # audio effects
     voice_fx: str = "None"        # see VOICE_FX
+    pitch: float = 0.0            # semitones up (+) or down (-), the speed stays the same
+    anchor: str = ""              # layout titles: "end:4.0" (4 s before the end) or "frac:0.6" — they follow
+                                  # the video's length as clips are added
     reverb: float = 0.0           # 0..1
     bass: float = 0.0             # dB, -12..12
     treble: float = 0.0           # dB, -12..12
@@ -1582,6 +1590,7 @@ class Project:
     duck_level: float = 0.3                         # music volume while ducked (fraction)
     loudness: float = 0.0                           # export loudness target in LUFS (0 = off)
     sample_rate: int = 48000                        # audio sample rate of the exported file
+    name: str = ""                                  # the project's title (default file name for save / export)
     media: list = field(default_factory=list)       # the media bin, in the order it's shown
 
     def transition_length(self, i: int) -> float:
@@ -1740,7 +1749,7 @@ class Project:
                                 muted=t.get("muted", False), hidden=t.get("hidden", False),
                                 duck=t.get("duck", False), locked=t.get("locked", False)))
         p = cls(clips=clips, tracks=tracks)
-        for k in ("music_path", "music_volume", "music_fade_out", "music_fade_in", "music_offset", "music_muted", "main_volume", "main_muted", "main_hidden", "main_locked", "music_locked", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness", "sample_rate", "media"):
+        for k in ("music_path", "music_volume", "music_fade_out", "music_fade_in", "music_offset", "music_muted", "main_volume", "main_muted", "main_hidden", "main_locked", "music_locked", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness", "sample_rate", "name", "media"):
             if k in d:
                 setattr(p, k, d[k])
         return p
@@ -1776,6 +1785,55 @@ FORMATS = {
 }
 QUALITY = {"High": 18, "Balanced": 23, "Small file": 28}
 SPEED_PRESETS = {"High": "slow", "Balanced": "medium", "Small file": "medium"}
+
+
+def level_at(project, t: float, waves, window: float = 0.06) -> tuple:
+    """How loud the mix is at timeline time t: (peak, loudness), 0..1 linear, for the level meter.
+
+    `waves(path)` gives a file's levels (WAVE_RATE x [peak, RMS]) or None while it is still being read.
+    Every clip that sounds at t counts, with its volume, its track's and the music's settings."""
+    def file_level(path, src_t, gain):
+        if gain <= 0 or not path:
+            return 0.0, 0.0
+        w = waves(path)
+        if w is None or not len(w):
+            return 0.0, 0.0
+        a = int(max(0.0, src_t - window) * WAVE_RATE)
+        b = int(src_t * WAVE_RATE) + 1
+        if a >= len(w):
+            return 0.0, 0.0
+        seg = w[a:min(b, len(w))]
+        return float(seg[:, 0].max()) * gain, float(seg[:, 1].max()) * gain
+
+    peaks, rms = [], []
+
+    def add(lv):
+        if lv[0] > 0:
+            peaks.append(lv[0]); rms.append(lv[1])
+
+    if not project.main_muted:
+        for idx, s0 in project.active_at(t):
+            c = project.clips[idx]
+            if c.has_audio and not c.muted and c.kind == "video":
+                add(file_level(c.path, c.src_at(t - s0), c.volume * project.main_volume))
+    for tr in project.tracks:
+        if tr.muted:
+            continue
+        for c in tr.clips:
+            if c.start <= t < c.start + c.duration and c.has_audio and not c.muted and c.kind in ("video", "audio"):
+                add(file_level(c.path, c.src_at(t - c.start), c.volume))
+    if project.music_path and not project.music_muted and t < project.duration:
+        g = project.music_volume
+        if project.music_fade_in > 0 and t < project.music_fade_in:
+            g *= t / project.music_fade_in
+        left = project.duration - t
+        if project.music_fade_out > 0 and left < project.music_fade_out:
+            g *= max(0.0, left / project.music_fade_out)
+        add(file_level(project.music_path, t + max(0.0, getattr(project, "music_offset", 0.0)), g))
+    if not peaks:
+        return 0.0, 0.0
+    # sounds add up: peaks can stack, loudness adds by power
+    return min(1.5, sum(peaks)), min(1.5, sum(r * r for r in rms) ** 0.5)
 
 
 def _atempo_chain(speed: float) -> list[str]:
@@ -2905,7 +2963,7 @@ def _splittable(c) -> bool:
 def _stateful_audio(c) -> bool:
     """Sound effects that carry over time (echo tails, adaptive noise reduction, compression)."""
     return c.kind in ("video", "audio") and c.has_audio and not c.muted and (
-        c.reverb > 0.01 or bool(VOICE_FX.get(c.voice_fx)) or c.denoise > 0.001 or bool(c.voice_enhance))
+        c.reverb > 0.01 or bool(VOICE_FX.get(c.voice_fx)) or abs(getattr(c, "pitch", 0.0)) > 0.05 or c.denoise > 0.001 or bool(c.voice_enhance))
 
 
 def _inside_clip_ok(c, s0: float, t: float, strict: bool) -> bool:

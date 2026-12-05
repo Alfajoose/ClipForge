@@ -231,6 +231,9 @@ class PropertiesPanel(QWidget):
             w_ = QWidget(); w_.setLayout(r)
             s_.valueChanged.connect(lambda v, l_=lb: l_.setText(f"{v:+d}" if lo < 0 else f"{v}%"))
             return s_, w_
+        self.pitch, w = pct(-12, 12, "Raise or lower the voice / music in semitones, keeping its speed "
+                                     "(12 = one octave). Hear it with Listen; export and smooth playback use it")
+        f.addRow("Pitch", w)
         self.reverb, w = pct(0, 100, "Room echo: makes it sound like a hall"); f.addRow("Reverb", w)
         self.bass, w = pct(-12, 12, "Boost or cut the low end (dB)"); f.addRow("Bass", w)
         self.treble, w = pct(-12, 12, "Boost or cut the highs (dB)"); f.addRow("Treble", w)
@@ -491,7 +494,7 @@ class PropertiesPanel(QWidget):
         self.title_box.setTitle("Text style")
         # what each section's ↺ resets and which keyframes its ◇ sets
         S_ = {self.timing_box: (("speed", "ramp", "ramp_in", "ramp_out"), (), ()),
-              self.fx_box: (("voice_fx", "reverb", "bass", "treble"), (), ()),
+              self.fx_box: (("voice_fx", "pitch", "reverb", "bass", "treble"), (), ()),
               self.mask_box: (("mask", "mask_mode", "mask_x", "mask_y", "mask_w", "mask_h",
                                "mask_amount", "mask_feather"), ("mask_x", "mask_y"), (self.mask_x, self.mask_y)),
               self.cut_box: (("bg_remove", "bg_color"), (), ()),
@@ -529,7 +532,7 @@ class PropertiesPanel(QWidget):
         for w in (self.zoom_s, self.panx, self.pany, self.zoom_a, self.pip_a, self.adj_amt):
             w.valueChanged.connect(self._commit)
         self.fstrength.valueChanged.connect(self._commit)
-        for w in (self.reverb, self.bass, self.treble, self.mask_x, self.mask_y, self.mask_w, self.mask_h,
+        for w in (self.pitch, self.reverb, self.bass, self.treble, self.mask_x, self.mask_y, self.mask_w, self.mask_h,
                   self.mask_amt, self.mask_feather):
             w.valueChanged.connect(self._commit)
         for w in (self.ramp, self.voice_fx, self.mask_shape, self.mask_mode, self.cut_fill, self.blend):
@@ -735,6 +738,7 @@ class PropertiesPanel(QWidget):
         self.ramp.setCurrentText(clip.ramp if clip.ramp in E.RAMPS else "None")
         self.voice_fx.setCurrentText(clip.voice_fx if clip.voice_fx in E.VOICE_FX else "None")
         self.reverb.setValue(int(round(clip.reverb * 100)))
+        self.pitch.setValue(int(round(getattr(clip, "pitch", 0.0))))
         self.bass.setValue(int(round(clip.bass))); self.treble.setValue(int(round(clip.treble)))
         self.mask_shape.setCurrentText(clip.mask if clip.mask in ("Rectangle", "Ellipse") else "None")
         self.mask_mode.setCurrentText(clip.mask_mode)
@@ -1096,6 +1100,7 @@ class PropertiesPanel(QWidget):
                 c.ramp_in, c.ramp_out = c.in_point, c.out_point   # the ramp spans the clip as it is now
         c.voice_fx = self.voice_fx.currentText()
         c.reverb = self.reverb.value() / 100.0
+        c.pitch = float(self.pitch.value())
         c.bass, c.treble = float(self.bass.value()), float(self.treble.value())
         if self.where in ("main", "overlay"):
             c.mask = self.mask_shape.currentText()

@@ -7,6 +7,7 @@ Build: build.bat   (creates dist\\ClipForge\\ClipForge.exe)
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import shutil
@@ -21,6 +22,7 @@ import packs as PK
 import graph as G
 import anim as A
 import prefs as PF
+import layouts as LY
 from PySide6.QtWidgets import QLineEdit
 from timeline import *  # noqa: F401,F403
 from preview import *  # noqa: F401,F403
@@ -466,8 +468,12 @@ class MainWindow(QMainWindow):
                                         " border-top-right-radius:3px; } QLabel { background:transparent; }")
         phl = QHBoxLayout(ph); phl.setContentsMargins(12, 6, 12, 6)
         pl = QLabel("Player"); pl.setStyleSheet("color:#a39d93;"); pl.setFont(label_font(12))
-        self.project_lbl = QLabel("Untitled"); self.project_lbl.setStyleSheet("color:#938b7e;")
-        self.project_lbl.setAlignment(Qt.AlignCenter)
+        self.project_lbl = QToolButton(); self.project_lbl.setText("Untitled")
+        self.project_lbl.setAutoRaise(True); self.project_lbl.setCursor(Qt.PointingHandCursor)
+        self.project_lbl.setToolTip("Click to name your project (it becomes the file name when you save or export)")
+        self.project_lbl.setStyleSheet("QToolButton { color:#c9c2b6; border:none; padding:1px 8px; }"
+                                       "QToolButton:hover { color:#ffffff; background:#3a342e; border-radius:3px; }")
+        self.project_lbl.clicked.connect(lambda: self.rename_project())
         phl.addWidget(pl); phl.addWidget(self.project_lbl, 1); phl.addSpacing(pl.sizeHint().width())
         ml.addWidget(ph)
         ml.addWidget(self.preview, 1)
@@ -498,6 +504,10 @@ class MainWindow(QMainWindow):
                                     "QToolButton:hover { background:#ff8547; }")
         tb("next", "Next frame (→)", lambda: self.step(1))
         tb("end", "Go to end (End)", lambda: self.seek(self.project.duration))
+        self.compare_btn = tb("mirror", "Compare with the original (\\): left half shows the clip as it was "
+                                        "filmed, right half with your looks, colour and effects", lambda: None)
+        self.compare_btn.setCheckable(True)
+        self.compare_btn.toggled.connect(self.set_compare)
         self.time_lbl = QLabel("00:00.00 / 00:00.00")
         self.time_lbl.setFont(mono_font(16, QFont.Medium))
         self.time_lbl.setStyleSheet("color:#ffb27a; background:#12100e; border:1px solid #2e2a26; border-radius:2px;"
@@ -536,7 +546,9 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, k=key: self.bg_combo.setCurrentText(k))
             self.bg_actions[key] = a
         self.canvas_btn.setMenu(cm)
-        right = QHBoxLayout(); right.addStretch(1); right.addWidget(self.canvas_combo); right.addWidget(self.bg_combo)
+        self.level_meter = LevelMeter()
+        right = QHBoxLayout(); right.addStretch(1); right.addWidget(self.level_meter)
+        right.addWidget(self.canvas_combo); right.addWidget(self.bg_combo)
         right.addWidget(self.canvas_btn)
         # three equal-stretch columns keep the play buttons exactly centred under the video
         row = QHBoxLayout()
@@ -834,6 +846,7 @@ class MainWindow(QMainWindow):
         # ---------------- File
         m = mb.addMenu("&File"); self._watch_menu(m)
         act(m, "&New project", self.new_project, "Ctrl+N")
+        act(m, "New from &template…", self.new_from_template, "Ctrl+Shift+N")
         m.addSeparator()
         act(m, "&Open project…", self.open_project, "Ctrl+O")
         self.recent_menu = sub(m, "Open &recent")
@@ -841,6 +854,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         act(m, "&Import media…", self.import_dialog, "Ctrl+I")
         act(m, "Project se&ttings…", self.project_settings, "Ctrl+Shift+,")
+        act(m, "Rena&me project…", lambda: self.rename_project())
+        when(act(m, "Re&link missing media…", lambda: self.relink_media()), lambda: bool(self.offline_paths()))
         act(m, "Photo &slideshow…", self.slideshow, "Ctrl+Alt+P")
         act(m, "Content &packs…", self.show_packs)
         rec = sub(m, "Recor&d")
@@ -906,6 +921,7 @@ class MainWindow(QMainWindow):
         when(act(v, "Crop clip…", self.crop_clip, "C"), vis_sel)
         when(act(v, "Mirror clip", self.mirror_clip), vis_sel)
         when(act(v, "Reverse clip", self.reverse_clip, "Ctrl+Shift+R"), vid_sel)
+        act(v, "Compare with the original (before / after)", lambda: self.compare_btn.toggle(), "\\")
         when(act(v, "Freeze frame", lambda: self.freeze_frame(), "Shift+F"), has_clips)  # (not the "checked" flag as length)
         au = sub(m, "&Audio")
         when(act(au, "Detach audio", self.detach_audio, "Ctrl+Shift+D"), snd_sel)
@@ -1842,9 +1858,16 @@ class MainWindow(QMainWindow):
     def add_text_template(self, name):
         self.pause()
         self.snapshot()
-        t0 = self.t
+        first = self._place_template_items(TEXT_TEMPLATES[name], self.t)
+        self.timeline.sel = first
+        self._refresh_all()
+        self.timeline.ensure_row_visible(first[0])
+        self.statusBar().showMessage(f"“{name}” template added — click each title to change its words", 5000)
+
+    def _place_template_items(self, items, t0):
+        """Put a template's titles / stickers on the overlay tracks from time t0 (no undo step of its own)."""
         first = None
-        for it in TEXT_TEMPLATES[name]:
+        for it in items:
             st = dict(it)
             at, dur = st.pop("at", 0.0), st.pop("dur", 3.0)
             if "sticker" in st:
@@ -1855,12 +1878,100 @@ class MainWindow(QMainWindow):
                 c.start = t0 + at
                 for k, v in st.items():
                     setattr(c, k, v)
+            if "font" not in it and c.kind == "text":
+                c.font = PF.get(self.settings, "text_font")
             ref = self._place_overlay(c)
             first = first or ref
-        self.timeline.sel = first
+        return first
+
+    # ---- project layouts (File → New from template…)
+    def new_from_template(self):
+        self.pause()
+        has = bool(self.project.clips or any(t.clips for t in self.project.tracks))
+        dlg = LY.LayoutDialog(self, can_apply=has)
+        if dlg.exec() != QDialog.Accepted or not dlg.name():
+            return
+        if not dlg.apply_here.isChecked():
+            if not self._confirm_discard():
+                return
+            self.new_project()
+        self.apply_layout(dlg.name(), dlg.paths)
+
+    def _fit_anchored(self):
+        """Layout titles marked to follow the video's end (or a point part-way through) move with its length."""
+        P = self.project
+        length = P.main_duration
+        if length <= 0:
+            return
+        moved = False
+        for tr in P.tracks:
+            for c in tr.clips:
+                if not c.anchor:
+                    continue
+                if c.anchor == "span":            # a look over the whole video
+                    if abs(c.duration - length) > 1e-3 or c.start:
+                        c.start, c.out_point = 0.0, c.in_point + length
+                        moved = True
+                    continue
+                try:
+                    kind, rest = c.anchor.split(":", 1)
+                    v, off = rest.split("@")
+                    v, off = float(v), float(off)
+                except ValueError:
+                    continue
+                t0 = max(0.0, length - v) if kind == "end" else length * v
+                if abs(c.start - (t0 + off)) > 1e-3:
+                    c.start = t0 + off
+                    moved = True
+            if moved:
+                tr.clips.sort(key=lambda x: x.start)
+        return moved
+
+    def apply_layout(self, name: str, paths=()):
+        L = LY.LAYOUTS[name]
+        if paths:
+            self.add_to_timeline(list(paths))
+        self.snapshot()
+        P = self.project
+        P.width, P.height = L["size"]
+        P.fps = L["fps"]
+        self.preview.set_canvas(P.width, P.height)
+        if L.get("transition"):
+            for i in range(len(P.clips) - 1):
+                c = P.clips[i]
+                c.transition = L["transition"]
+                c.transition_duration = min(1.0, P.max_transition(i))
+        length = P.main_duration if P.clips else LY.EMPTY_LENGTH
+        first = None
+        for where, spec in L["items"]:
+            span = LY.item_span(spec)
+            t0 = LY.place_time(where, length, span)
+            before = {id(c) for tr in P.tracks for c in tr.clips}
+            ref = self._place_template_items(LY.items_of(spec), t0)
+            first = first or ref
+            if where[0] != "start":
+                tag = f"end:{max(where[1], span):.3f}" if where[0] == "end" else f"frac:{where[1]:.4f}"
+                for tr in P.tracks:
+                    for c in tr.clips:
+                        if id(c) not in before:
+                            c.anchor = tag + f"@{c.start - t0:.3f}"     # + its offset inside the item
+        if L.get("look") and L["look"] in E.FILTERS:
+            c = E.Clip.adjust_clip(length)
+            c.start, c.filter, c.anchor = 0.0, L["look"], "span"
+            P.tracks.insert(0, E.Track(kind="video", name="Look"))
+            P.tracks[0].clips.append(c)
+        if not getattr(P, "name", ""):
+            P.name = name
+        self.dirty = True
+        self._sync_canvas_btn()
         self._refresh_all()
-        self.timeline.ensure_row_visible(first[0])
-        self.statusBar().showMessage(f"“{name}” template added — click each title to change its words", 5000)
+        self.reload_preview()
+        self._update_title()
+        self.timeline.zoom_to_fit()
+        self.seek(0.0)
+        self.statusBar().showMessage(f"“{name}” layout ready — " + (
+            "click a title to change its words" if P.clips else
+            "drop your videos on Video 1; the ending titles are at 20 s until you do"), 7000)
 
     def _look_target(self):
         ref = self.timeline.sel
@@ -1934,7 +2045,14 @@ class MainWindow(QMainWindow):
         if c is not None and c.kind == "adjust":       # show the looks on the picture under it
             idx, _st = self.project.clip_at(self.t)
             c = self.project.clips[idx] if idx >= 0 else None
-        if c is None:
+        if c is None:                  # nothing to show them on yet: a sample picture (or the card picture)
+            pic = (B.CARD_PICTURES[0] if B.CARD_PICTURES else
+                   os.path.join(ASSETS, "samples", B.SAMPLE_SHOTS[1] + ".jpg"))
+            if not os.path.isfile(pic):
+                return
+            c = E.Clip(path=pic, kind="image", src_duration=3600.0, has_audio=False, in_point=0.0, out_point=5.0)
+            self._filter_previews.request(c, 0.0, [self.filter_list.item(i).data(Qt.UserRole)
+                                                   for i in range(self.filter_list.count())], self._filter_show)
             return
         ref = self.timeline.sel
         if ref is not None and self.timeline.clip_of(ref) is c:
@@ -1942,17 +2060,18 @@ class MainWindow(QMainWindow):
         else:
             idx, st = self.project.clip_at(self.t)
             local = self.t - st if idx >= 0 and self.project.clips[idx] is c else None
-        items = {self.filter_list.item(i).data(Qt.UserRole): self.filter_list.item(i)
-                 for i in range(self.filter_list.count())}
+        items = [self.filter_list.item(i).data(Qt.UserRole) for i in range(self.filter_list.count())]
+        self._filter_previews.request(c, LookPreviews.frame_time(c, local), items, self._filter_show)
 
-        def show(name, icon):
-            it = items.get(name)
-            if it is not None:
+    def _filter_show(self, name, icon):
+        for i in range(self.filter_list.count()):
+            it = self.filter_list.item(i)
+            if it.data(Qt.UserRole) == name:
                 try:
                     it.setIcon(icon if icon is not None else QIcon())
                 except RuntimeError:          # list rebuilt meanwhile
                     pass
-        self._filter_previews.request(c, LookPreviews.frame_time(c, local), list(items), show)
+                return
 
     # ---- files dropped anywhere else on the window (preview, panels, toolbar) go on the timeline
     def dragEnterEvent(self, e):
@@ -1984,11 +2103,13 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, lambda: self.add_to_timeline(paths))   # after the drag finishes
 
     def _update_title(self):
-        name = os.path.basename(self.project_path) if self.project_path else "Untitled"
+        pname = getattr(self.project, "name", "") or ""
+        shown = pname or (os.path.splitext(os.path.basename(self.project_path))[0] if self.project_path
+                          else "Untitled")
         ver = f" {U.VERSION}" if U.VERSION != "dev" else ""
-        self.setWindowTitle(f"{'*' if self.dirty else ''}{name} — {APP_NAME}{ver}")
+        self.setWindowTitle(f"{'*' if self.dirty else ''}{shown} — {APP_NAME}{ver}")
         if hasattr(self, "project_lbl"):
-            self.project_lbl.setText(os.path.splitext(name)[0] + ("  •" if self.dirty else ""))
+            self.project_lbl.setText(shown + ("  •" if self.dirty else ""))
 
     def _refresh_all(self):
         self._link_apply()
@@ -2441,6 +2562,7 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, lambda: self.statusBar().showMessage(
                     "Vertical video — the project is now 9:16. Change it with the shape button under the preview.", 6000))
             self.timeline.selected = idx
+            self._fit_anchored()
         self._refresh_all()
         if added and self.project.duration * self.timeline.pps > self.timeline.width():
             self.timeline.zoom_to_fit()
@@ -2879,6 +3001,10 @@ class MainWindow(QMainWindow):
         n = len(self.timeline.selection())
         if ref is not None:
             c = self.timeline.clip_of(ref)
+            if B.is_offline(c):
+                m.addAction(make_icon("import"), "Relink media… (the file is missing)",
+                            lambda p_=c.path: self.relink_media(p_))
+                m.addSeparator()
             m.addAction(make_icon("split"), "Split at playhead", self.split)
             m.addAction("Copy" + (f" {n} clips" if n > 1 else ""), self.copy_clips)
             m.addAction("Cut", self.cut_clips)
@@ -3779,7 +3905,7 @@ class MainWindow(QMainWindow):
         if not caps:
             QMessageBox.information(self, APP_NAME, "There are no captions yet — use Auto captions (CC) first.")
             return
-        base = os.path.splitext(os.path.basename(self.project_path or "my_video"))[0]
+        base = self._default_name()
         default = os.path.join(self.settings.value("export_dir", os.path.expanduser("~/Videos")), base + ".srt")
         out, _ = QFileDialog.getSaveFileName(self, "Save subtitles", default, "SubRip subtitles (*.srt)")
         if not out:
@@ -5339,8 +5465,124 @@ class MainWindow(QMainWindow):
         else:
             self.still_timer.start()
         self.preview.placeholder.setVisible(not active and not self.preview.extra)
+        self.preview.show_offline(self._offline_at(t))
         if self._pdrag is None:
             self._update_sel_box()
+
+    def set_compare(self, on: bool):
+        """Before / after: the untouched source frame next to the edited picture (shown while paused)."""
+        if on:
+            self.pause()
+            self._compare_frame()
+            self.statusBar().showMessage("Compare: left = original, right = edited. Press \\ again to turn it off",
+                                         4000)
+        else:
+            self.preview.show_original(None)
+
+    def _compare_target(self):
+        """(clip, source time) to compare: the selected clip if the playhead is on it, else the main clip."""
+        ref = self.timeline.sel
+        c = self.timeline.clip_of(ref) if ref is not None else None
+        if c is not None and c.kind in ("video", "image"):
+            local = self.t - self.clip_start(ref)
+            if 0 <= local < c.duration:
+                return c, c.src_at(local)
+        act = self.project.active_at(self.t)
+        if act:
+            i, s0 = act[-1]
+            c = self.project.clips[i]
+            if c.kind in ("video", "image"):
+                return c, c.src_at(self.t - s0)
+        return None, 0.0
+
+    def _compare_frame(self):
+        c, src_t = self._compare_target()
+        if c is None or B.is_offline(c):
+            self.preview.show_original(None)
+            return
+        key = (c.path, round(src_t, 2))
+        cache = self.__dict__.setdefault("_orig_cache", {})
+        if key in cache:
+            self.preview.show_original(cache[key])
+            return
+        if c.kind == "image" and not E.is_animated(c.path):
+            pm = QPixmap(c.path)
+            cache[key] = pm
+            self.preview.show_original(pm)
+            return
+        out = os.path.join(tempfile.gettempdir(), f"clipforge_orig_{hashlib.md5(repr(key).encode()).hexdigest()[:12]}.png")
+        proc = QProcess(self)
+
+        def done(*_a):
+            pm = QPixmap(out)
+            if not pm.isNull():
+                cache[key] = pm
+                if len(cache) > 40:
+                    cache.pop(next(iter(cache)))
+                if self.compare_btn.isChecked() and not self.playing and self._compare_target()[0] is c:
+                    self.preview.show_original(pm)
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+        proc.finished.connect(done)
+        proc.start(E.find_ffmpeg(), ["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-ss", f"{src_t:.3f}",
+                                     "-i", os.path.abspath(c.path), "-frames:v", "1",
+                                     "-vf", "scale=-2:'min(1080,ih)'", out])
+
+    def _offline_at(self, t) -> list:
+        """Names of the missing files that should be showing at time t."""
+        P = self.project
+        clips = [P.clips[i] for i, _s in P.active_at(t)]
+        clips += [c for tr in P.tracks if not tr.hidden for c in tr.clips if c.start <= t < c.start + c.duration]
+        return list(dict.fromkeys(os.path.basename(c.path) for c in clips if B.is_offline(c)))
+
+    def offline_paths(self) -> list:
+        P = self.project
+        allc = P.clips + [c for tr in P.tracks for c in tr.clips]
+        return sorted({c.path for c in allc if B.is_offline(c)})
+
+    def relink_media(self, old: str | None = None):
+        """Point clips at a file's new place. Other missing files found in the same new folder (same names)
+        are relinked too, so moving a whole folder takes one pick."""
+        missing = self.offline_paths()
+        if not missing:
+            self.statusBar().showMessage("No missing media — every file is where the project expects it", 3000)
+            return
+        old = old if old in missing else missing[0]
+        name = os.path.basename(old)
+        ext = os.path.splitext(name)[1]
+        new, _ = QFileDialog.getOpenFileName(self, f"Where is “{name}” now?", self._project_dir() or
+                                             os.path.dirname(old), f"{name} (*{ext});;All files (*.*)")
+        if not new:
+            return
+        mapping = {old: new}
+        folder = os.path.dirname(new)
+        for m in missing:
+            cand = os.path.join(folder, os.path.basename(m))
+            if m not in mapping and os.path.isfile(cand):
+                mapping[m] = cand
+        n = self.apply_relink(mapping)
+        left = len(self.offline_paths())
+        self.statusBar().showMessage(f"Relinked {len(mapping)} file(s), {n} clip(s)"
+                                     + (f" — {left} still missing" if left else ""), 5000)
+
+    def apply_relink(self, mapping: dict) -> int:
+        self.snapshot()
+        P = self.project
+        n = 0
+        for c in P.clips + [c for tr in P.tracks for c in tr.clips]:
+            if c.path in mapping:
+                c.path = mapping[c.path]; n += 1
+        if P.music_path in mapping:
+            P.music_path = mapping[P.music_path]
+        P.media = [mapping.get(m, m) for m in (P.media or [])]
+        B.forget_offline()
+        self.dirty = True
+        self.import_files([p for p in mapping.values() if os.path.isfile(p)], front=False)
+        self._refresh_all()
+        self.reload_preview()
+        return n
 
     # ---- direct editing on the preview: move / resize titles and overlays with the mouse
     def _overlay_rect(self, deck, c):
@@ -5758,6 +6000,8 @@ class MainWindow(QMainWindow):
         self.update_still()
         if self.playing:
             return
+        if self.compare_btn.isChecked():
+            self._compare_frame()
         if self.side_stack.isVisible() and self.side_btns["Filters"][0].isChecked():
             self._filter_thumbs()
         if self.props.clip is not None:
@@ -5871,6 +6115,7 @@ class MainWindow(QMainWindow):
                 self.t = a
         self.playing = True
         self.play_btn.setIcon(make_icon("pause"))
+        self.preview.show_original(None)          # compare shows while paused
         self._clock_ref = (time.monotonic(), self.t)
         if self._rp_ready():
             self._rp_enter()
@@ -5883,6 +6128,7 @@ class MainWindow(QMainWindow):
         self.playing = False
         self.play_btn.setIcon(make_icon("play"))
         self.tick.stop()
+        self.level_meter.reset()
         if was:
             self.render(self.t, False)
 
@@ -5916,6 +6162,15 @@ class MainWindow(QMainWindow):
         self.t = t
         self.render(t, True)
         self._update_time()
+        self._meter()
+
+    def _meter(self):
+        """Feed the level meter from the waveforms of what sounds under the playhead."""
+        try:
+            pk, rms = E.level_at(self.project, self.t, lambda p: B.WAVES.get(p) if B.WAVES is not None else None)
+        except Exception:
+            pk = rms = 0.0
+        self.level_meter.set_level(pk, rms)
 
     def clip_start(self, ref):
         if ref is None:
@@ -6001,14 +6256,26 @@ class MainWindow(QMainWindow):
         self.t = 0
         self._refresh_all()
         self.timeline.zoom_to_fit()
-        if missing:
-            QMessageBox.warning(self, "Missing media", "These files could not be found:\n" + "\n".join(missing))
+        if missing and "--selftest" in sys.argv:
+            log(f"missing media: {missing}")
+        elif missing:
+            B.forget_offline()
+            box = QMessageBox(QMessageBox.Warning, "Missing media",
+                              f"{len(missing)} file(s) this project uses could not be found. Their clips are marked "
+                              "“Media offline” in red.\n\n" + "\n".join(missing[:12])
+                              + ("\n…" if len(missing) > 12 else ""), parent=self)
+            find = box.addButton("Find them…", QMessageBox.AcceptRole)
+            box.addButton("Later", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is find:
+                self.relink_media(missing[0])
 
     def save_project(self, save_as=False) -> bool:
         path = self.project_path
         if save_as or not path:
-            path, _ = QFileDialog.getSaveFileName(self, "Save project", self._project_dir(),
-                                                  "ClipForge project (*.cfproj)")
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Save project", os.path.join(self._project_dir(), self._default_name() + ".cfproj")
+                if getattr(self.project, "name", "") else self._project_dir(), "ClipForge project (*.cfproj)")
             if not path:
                 return False
             if not path.lower().endswith((".cfproj", ".json")):
@@ -6091,7 +6358,7 @@ class MainWindow(QMainWindow):
         if abs(dlg.loudness() - self.project.loudness) > 0.01:
             self.project.loudness = dlg.loudness(); self.dirty = True
         ext = E.FORMATS[fmt]["ext"]
-        base = os.path.splitext(os.path.basename(self.project_path or "my_video"))[0]
+        base = self._default_name()
         default = os.path.join(self.settings.value("export_dir", "") or os.path.expanduser("~/Videos"), base + ext)
         out, _ = QFileDialog.getSaveFileName(self, "Export to", default, f"{fmt} (*{ext})")
         if not out:
@@ -6141,7 +6408,7 @@ class MainWindow(QMainWindow):
             return
         folder = folder or self.settings.value("export_dir", os.path.expanduser("~/Videos"))
         os.makedirs(folder, exist_ok=True)
-        base = os.path.splitext(os.path.basename(self.project_path or "my_video"))[0]
+        base = self._default_name()
         for name in names:
             pr = EXPORT_PRESETS.get(name)
             if not pr:
@@ -6629,6 +6896,31 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(ilog))
 
     # ---------------------------------------------------------------- first run
+    def rename_project(self, name: str | None = None):
+        """Give the project a title: shown above the preview and in the window title, and used as the file
+        name when saving and exporting."""
+        if name is None:
+            from PySide6.QtWidgets import QInputDialog
+            cur = getattr(self.project, "name", "") or (
+                os.path.splitext(os.path.basename(self.project_path))[0] if self.project_path else "")
+            name, ok = QInputDialog.getText(self, "Project name", "Name of this project:", text=cur)
+            if not ok:
+                return
+        name = "".join(ch for ch in name.strip() if ch not in '<>:"/\\|?*').strip(" .")[:120]
+        if name == (getattr(self.project, "name", "") or ""):
+            return
+        self.snapshot()
+        self.project.name = name
+        self.dirty = True
+        self._update_title()
+        self.statusBar().showMessage(f"Project named “{name}”" if name else "Project name cleared", 2500)
+
+    def _default_name(self) -> str:
+        n = getattr(self.project, "name", "") or ""
+        if n:
+            return n
+        return os.path.splitext(os.path.basename(self.project_path))[0] if self.project_path else "my_video"
+
     def show_preferences(self):
         self.pause()
         PF.PreferencesDialog(self).exec()
@@ -6692,7 +6984,7 @@ SHORTCUTS = [
     ("General", [
         ("Ctrl+N", "New project"), ("Ctrl+O", "Open project"), ("Ctrl+S", "Save project"),
         ("Ctrl+Shift+S", "Save as"), ("Ctrl+Shift+W", "Close project"), ("Ctrl+I", "Import media"), ("Ctrl+Alt+P", "Photo slideshow"),
-        ("Ctrl+,", "Preferences"), ("Ctrl+Shift+,", "Project settings"),
+        ("Ctrl+,", "Preferences"), ("Ctrl+Shift+,", "Project settings"), ("\\", "Compare with the original"),
         ("Ctrl+Z", "Undo"), ("Ctrl+Shift+Z / Ctrl+Y", "Redo"), ("Ctrl+M / Ctrl+E", "Export video"), ("Ctrl+Alt+Q", "Export queue"),
         ("Ctrl+Alt+S", "Save the current frame as an image"), ("Ctrl+R", "Record voice-over"), ("Ctrl+Alt+F", "Sound effects"), ("F1", "This list")]),
     ("Timeline editing", [

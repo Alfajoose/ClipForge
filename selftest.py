@@ -700,6 +700,7 @@ def run_selftest(app, win, app_module) -> None:
             creator_test()
             caption_anim_test()
             prefs_test()
+            critique_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1719,6 +1720,93 @@ def run_selftest(app, win, app_module) -> None:
         P = win.project
         check(P.music_path == mus and not any(t.name.startswith("Music") for t in P.tracks), "and it can be undone")
         P.main_volume, P.music_offset, P.music_fade_in = 1.0, 0.0, 0.0
+
+    def critique_test():
+        """Tester's list: filter covers, level meter + pitch, media offline + relink, before/after,
+        layout templates, project name."""
+        import shutil as _sh
+        import copy, json
+        import numpy as _np
+        import layouts as LY_
+        import ui_base as B
+        from PySide6.QtGui import QIcon
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); P.markers.clear(); P.music_path = ""
+        win._refresh_all()
+        # filter cards get a cover even with nothing on the timeline
+        for i in range(win.filter_list.count()):
+            win.filter_list.item(i).setIcon(QIcon())
+        win._filter_thumbs()
+        n_f = win.filter_list.count()
+        pump_until(lambda: all(not win.filter_list.item(i).icon().isNull() for i in range(n_f)), 30)
+        got = sum(not win.filter_list.item(i).icon().isNull() for i in range(n_f))
+        check(n_f > 0 and got == n_f, f"every filter card has a cover with no clip ({got}/{n_f})")
+        # level meter from the waveform cache, and pitch
+        v1 = os.path.join(work, "crit_a.mp4")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=4", "-f", "lavfi",
+                     "-i", "sine=f=440:d=4", "-shortest", "-pix_fmt", "yuv420p", v1])
+        win.add_to_timeline([v1])
+        wv = _np.tile(_np.array([[0.5, 0.125]]), (int(4 * E.WAVE_RATE), 1))
+        pk, rms = E.level_at(P, 1.0, lambda p_: wv if p_ == P.clips[0].path else None)
+        check(abs(pk - 0.5 * P.clips[0].volume) < 0.02 and rms > 0, f"level meter reads the mix ({pk:.3f}, {rms:.3f})")
+        win.level_meter.set_level(pk, rms)
+        check(-8 < win.level_meter.peak_db < -5, f"meter shows about -6 dB ({win.level_meter.peak_db:.1f})")
+        P.clips[0].pitch = 12.0
+        fx = ",".join(E.fx_chain(P.clips[0]))
+        check("asetrate=48000*2.000000" in fx and "atempo" in fx, "pitch +12 raises an octave, same length")
+        sp = copy.deepcopy(P)
+        out = os.path.join(work, "crit_pitch.mp4")
+        args, wd = E.build_export_command(sp, out, "MP4 (H.264)", "Fast")
+        E.run_quiet(args, cwd=wd)
+        d_ = E.probe(out).duration if os.path.isfile(out) else 0.0
+        check(abs(d_ - 4.0) < 0.3, f"pitched export keeps its length ({d_:.2f} s)")
+        P.clips[0].pitch = 0.0
+        # before / after compare
+        win.seek(1.0)
+        win.compare_btn.setChecked(True)
+        pump_until(lambda: win.preview.orig_item.isVisible(), 20)
+        check(win.preview.orig_item.isVisible() and win.preview.orig_tags[0].isVisible(),
+              "compare shows the original next to the edit")
+        win.compare_btn.setChecked(False)
+        check(not win.preview.orig_item.isVisible(), "compare turns off")
+        # media offline + relink
+        moved = os.path.join(work, "moved"); os.makedirs(moved, exist_ok=True)
+        v2 = os.path.join(moved, "crit_a.mp4")
+        _sh.move(v1, v2); B.forget_offline()
+        check(B.is_offline(P.clips[0]) and win.offline_paths() == [v1], "a moved file is marked offline")
+        check(win._offline_at(1.0) == ["crit_a.mp4"], "the preview names the missing file")
+        n_r = win.apply_relink({v1: v2})
+        check(n_r == 1 and not B.is_offline(P.clips[0]) and not win.offline_paths(), "relink finds it again")
+        # layout templates fit to the video
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); P.name = ""; win._refresh_all()
+        win.apply_layout("Memories slideshow")
+        P = win.project
+        ends = [c for tr in P.tracks for c in tr.clips if c.anchor.startswith("end:")]
+        look = [c for tr in P.tracks for c in tr.clips if c.anchor == "span"]
+        check(ends and abs(min(c.start for c in ends) - (LY_.EMPTY_LENGTH - 4.0)) < 0.01 and look,
+              "an empty layout puts its ending at the end of 20 s")
+        v3 = os.path.join(work, "crit_b.mp4")
+        _sh.copy(v2, v3)
+        win.add_to_timeline([v2, v3])
+        L_ = P.main_duration
+        check(abs(min(c.start for c in ends) - (L_ - 4.0)) < 0.05 and abs(look[0].duration - L_) < 0.05,
+              f"adding clips moves the ending and stretches the look ({L_:.1f} s)")
+        check(P.clips[0].transition == "fade", "the slideshow layout crossfades between clips")
+        check(P.name == "Memories slideshow", "the layout names the project")
+        rt = E.Project.from_dict(json.loads(json.dumps(P.to_dict())))
+        check(sorted(c.anchor for tr in rt.tracks for c in tr.clips if c.anchor) ==
+              sorted(c.anchor for tr in P.tracks for c in tr.clips if c.anchor), "anchors are saved")
+        win.apply_layout("TikTok / Reels / Shorts")
+        check((P.width, P.height) == (1080, 1920), "the vertical layout makes a 9:16 canvas")
+        # project name
+        win.rename_project('Holiday: 2026?')
+        check(P.name == "Holiday 2026" and win._default_name() == "Holiday 2026" and "Holiday 2026" in
+              win.windowTitle(), f"rename sets the name, title and file name ({win.windowTitle()})")
+        rt = E.Project.from_dict(json.loads(json.dumps(P.to_dict())))
+        check(rt.name == "Holiday 2026", "the name is saved with the project")
+        P.name = ""; P.width, P.height = 1920, 1080
+        P.clips.clear(); P.tracks.clear(); win.preview.set_canvas(1920, 1080); win._refresh_all()
 
     def batch4_test():
         """Auto captions, silence / filler removal, audio clean-up, loudness, volume line."""

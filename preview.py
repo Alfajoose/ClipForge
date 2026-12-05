@@ -727,6 +727,23 @@ class Preview(QGraphicsView):
         self.placeholder = QGraphicsTextItem("No clip")
         self.placeholder.setDefaultTextColor(QColor(110, 110, 120))
         self.scene_.addItem(self.placeholder)
+        # "media offline": shown over the picture when a clip's file can't be found
+        self.offline_bg = QGraphicsRectItem(); self.offline_bg.setPen(Qt.NoPen)
+        self.offline_bg.setBrush(QColor(120, 16, 16, 220)); self.offline_bg.setZValue(900)
+        self.offline_bg.setVisible(False); self.scene_.addItem(self.offline_bg)
+        # before / after: the untouched source frame, on the left half (split) or over the whole picture
+        self.orig_item = QGraphicsPixmapItem(); self.orig_item.setZValue(800); self.orig_item.setVisible(False)
+        self.scene_.addItem(self.orig_item)
+        pen_d = QPen(QColor("#ffffff"), 2); pen_d.setCosmetic(True)
+        self.orig_line = QGraphicsRectItem(); self.orig_line.setPen(Qt.NoPen)
+        self.orig_line.setBrush(QColor("#ffffff")); self.orig_line.setZValue(801); self.orig_line.setVisible(False)
+        self.scene_.addItem(self.orig_line)
+        self.orig_tags = []
+        for _ in range(2):
+            t_ = QGraphicsTextItem(""); t_.setDefaultTextColor(QColor("#ffffff")); t_.setZValue(802)
+            t_.setVisible(False); self.scene_.addItem(t_); self.orig_tags.append(t_)
+        self.offline = QGraphicsTextItem(""); self.offline.setDefaultTextColor(QColor("#ffffff"))
+        self.offline.setZValue(901); self.offline.setVisible(False); self.scene_.addItem(self.offline)
         # outline + corner handles of the selected overlay / text (drag to move, corners or wheel to resize)
         self.host = None
         pen = QPen(QColor(ACCENT), 2); pen.setCosmetic(True)
@@ -855,9 +872,58 @@ class Preview(QGraphicsView):
         self.placeholder.setFont(f)
         br = self.placeholder.boundingRect()
         self.placeholder.setPos((w - br.width()) / 2, (h - br.height()) / 2)
+        self._offline_names = None
         for d in self.decks + list(self.extra.values()) + self.spare:
             d.clip_sig = None          # force re-layout at the new size
         self.refit()
+
+    def show_original(self, pm, split: float = 0.5):
+        """pm: the source frame without any edits (None hides it). split < 1: only its left part shows, so the
+        picture is half original, half edited, with a line between them."""
+        on = pm is not None and not pm.isNull()
+        for it in [self.orig_item, self.orig_line] + self.orig_tags:
+            it.setVisible(on)
+        if not on:
+            return
+        W, H = self.W, self.H
+        canvas = QPixmap(W, H); canvas.fill(QColor("black"))
+        p = QPainter(canvas)
+        fit = pm.scaled(W, H, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p.drawPixmap((W - fit.width()) // 2, (H - fit.height()) // 2, fit)
+        p.end()
+        cut = int(W * split) if split < 1 else W
+        self.orig_item.setPixmap(canvas.copy(0, 0, cut, H))
+        self.orig_item.setPos(0, 0)
+        lw = max(2, W // 400)
+        self.orig_line.setRect(cut - lw / 2, 0, lw, H)
+        self.orig_line.setVisible(split < 1)
+        f = QFont("Segoe UI"); f.setPixelSize(max(12, int(H * 0.032))); f.setBold(True)
+        for t_, txt, x in ((self.orig_tags[0], "ORIGINAL", 0.02), (self.orig_tags[1], "EDITED", None)):
+            t_.setFont(f)
+            t_.setHtml(f"<span style='background-color:rgba(0,0,0,150)'>&nbsp;{txt}&nbsp;</span>")
+            br = t_.boundingRect()
+            t_.setPos(W * 0.02 if x is not None else W * 0.98 - br.width(), H * 0.02)
+        self.orig_tags[1].setVisible(split < 1)
+
+    def show_offline(self, names: list):
+        """Say which files are missing over the picture ([] hides it)."""
+        key = tuple(names)
+        if key == getattr(self, "_offline_names", None):
+            return
+        self._offline_names = key
+        on = bool(names)
+        self.offline.setVisible(on); self.offline_bg.setVisible(on)
+        if not on:
+            return
+        f = QFont("Segoe UI"); f.setPixelSize(max(12, int(self.H * 0.035))); self.offline.setFont(f)
+        shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+        self.offline.setTextWidth(self.W * 0.8)
+        self.offline.setHtml(f"<div align='center'><b>⚠ Media offline</b><br>{shown}<br>"
+                             "<span style='font-size:small'>Right-click the clip → Relink media… to find the file"
+                             "</span></div>")
+        br = self.offline.boundingRect()
+        self.offline.setPos((self.W - br.width()) / 2, (self.H - br.height()) / 2)
+        self.offline_bg.setRect(0, (self.H - br.height()) / 2 - self.H * 0.03, self.W, br.height() + self.H * 0.06)
 
     def refit(self):
         self.fitInView(self.scene_.sceneRect(), Qt.KeepAspectRatio)

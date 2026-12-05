@@ -532,6 +532,98 @@ class FilmstripCache(QObject):
 
 THUMBS: ThumbCache | None = None
 STRIPS: FilmstripCache | None = None
+class LevelMeter(QWidget):
+    """The mix's loudness while it plays: a dB bar (green, yellow, red near 0 dB) with the peak held for a
+    moment, and a red CLIP light when the sound goes over full scale."""
+    FLOOR = -48.0
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(170, 22)
+        self.peak_db = self.rms_db = self.hold_db = self.FLOOR
+        self.hold_t = 0.0
+        self.clip_t = 0.0
+        self.setToolTip("Level meter: how loud the mix is while it plays (dBFS). Keep the peaks out of the red; "
+                        "a red CLIP light means the sound is too loud and will distort.")
+
+    @staticmethod
+    def to_db(v: float) -> float:
+        import math
+        return 20 * math.log10(v) if v > 1e-5 else -100.0
+
+    def set_level(self, peak: float, rms: float):
+        import time as _t
+        now = _t.monotonic()
+        p, r = self.to_db(peak), self.to_db(rms)
+        # quick attack, slower fall (like a hardware meter)
+        self.peak_db = p if p > self.peak_db else max(p, self.peak_db - 1.6)
+        self.rms_db = r if r > self.rms_db else max(r, self.rms_db - 1.0)
+        if p >= self.hold_db or now - self.hold_t > 1.2:
+            self.hold_db, self.hold_t = p, now
+        if peak >= 0.999:
+            self.clip_t = now
+        self.update()
+
+    def reset(self):
+        self.peak_db = self.rms_db = self.hold_db = self.FLOOR
+        self.update()
+
+    def _x(self, db, w):
+        return max(0.0, min(1.0, (db - self.FLOOR) / -self.FLOOR)) * w
+
+    def paintEvent(self, e):
+        import time as _t
+        p = QPainter(self)
+        W, H = self.width() - 30, self.height()
+        p.fillRect(QRectF(0, 0, W, H), QColor("#12100e"))
+        bar = QRectF(1, 3, W - 2, H - 10)
+        g = QLinearGradient(bar.left(), 0, bar.right(), 0)
+        g.setColorAt(0.0, QColor("#2f9e5b")); g.setColorAt(self._x(-12, 1), QColor("#4cc46f"))
+        g.setColorAt(self._x(-6, 1), QColor("#e3c34a")); g.setColorAt(self._x(-1, 1), QColor("#ff5a3c"))
+        g.setColorAt(1.0, QColor("#ff3030"))
+        pw = self._x(self.peak_db, bar.width())
+        p.save(); p.setOpacity(0.45)
+        p.fillRect(QRectF(bar.left(), bar.top(), pw, bar.height()), g)     # peak: lighter
+        p.restore()
+        p.fillRect(QRectF(bar.left(), bar.top(), self._x(self.rms_db, bar.width()), bar.height()), g)   # loudness
+        hx = bar.left() + self._x(self.hold_db, bar.width())
+        if self.hold_db > self.FLOOR + 1:
+            p.fillRect(QRectF(hx - 1, bar.top(), 2, bar.height()), QColor("#f4efe6"))
+        p.setPen(QColor("#6d665c"))
+        f = p.font(); f.setPixelSize(8); p.setFont(f)
+        for db in (-36, -24, -12, -6, 0):
+            x = bar.left() + self._x(db, bar.width())
+            p.drawLine(QPointF(x, bar.bottom() + 1), QPointF(x, bar.bottom() + 3))
+        lit = _t.monotonic() - self.clip_t < 1.5
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#ff3030") if lit else QColor("#3a2622"))
+        p.drawRoundedRect(QRectF(W + 3, 3, 26, H - 6), 2, 2)
+        p.setPen(QColor("#ffffff") if lit else QColor("#7a5a52"))
+        f.setPixelSize(9); f.setBold(True); p.setFont(f)
+        p.drawText(QRectF(W + 3, 3, 26, H - 6), Qt.AlignCenter, "CLIP")
+        p.end()
+
+
+_OFFLINE: dict = {}      # path -> (checked at, missing?)
+
+
+def is_offline(c) -> bool:
+    """The clip's file can't be found (moved, renamed, deleted, or on a drive that isn't plugged in)."""
+    if c is None or c.kind not in ("video", "audio", "image") or not c.path:
+        return False
+    import time as _t
+    now = _t.monotonic()
+    hit = _OFFLINE.get(c.path)
+    if hit is None or now - hit[0] > 2.0:
+        hit = (now, not os.path.exists(c.path))
+        _OFFLINE[c.path] = hit
+    return hit[1]
+
+
+def forget_offline():
+    _OFFLINE.clear()
+
+
 WAVES = None      # WaveCache, made with the first timeline
 
 

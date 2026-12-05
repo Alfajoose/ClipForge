@@ -980,6 +980,20 @@ class Timeline(QWidget):
         if selected and not ghost:  # trim handles
             p.fillRect(QRectF(r.left() + 1, r.top() + 18, 4, r.height() - 18), QColor(ACCENT))
             p.fillRect(QRectF(r.right() - 5, r.top() + 18, 4, r.height() - 18), QColor(ACCENT))
+        if B.is_offline(c):         # the file is gone: red, striped, and says so
+            p.save()
+            p.setClipPath(path)
+            p.fillPath(path, QColor(150, 20, 20, 170))
+            p.setPen(QPen(QColor(255, 90, 90, 110), 3))
+            step = 14
+            x0 = int(v.left()) - int(v.height())
+            while x0 < v.right():
+                p.drawLine(QPointF(x0, v.bottom()), QPointF(x0 + v.height(), v.top()))
+                x0 += step
+            p.setPen(QColor("#ffffff"))
+            f = p.font(); f.setBold(True); f.setPixelSize(12); p.setFont(f)
+            p.drawText(v.adjusted(6, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft, "⚠ Media offline")
+            p.restore()
         p.restore()
 
     def update(self, *args):

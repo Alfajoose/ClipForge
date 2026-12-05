@@ -216,6 +216,21 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Project settings** (File → Project settings…, Ctrl+Shift+,): aspect ratio and resolution (or any size), frame
   rate, what fills empty space, and the audio sample rate (44.1 or 48 kHz). *Save as default* makes new projects
   start that way
+- **Templates** (File → New from template…, Ctrl+Shift+N): ready-made project layouts — YouTube video, TikTok /
+  Reels / Shorts, Instagram post, Memories slideshow, Interview, Square promo. Each sets the video shape and frame
+  rate and adds an intro, name strap, call to action and ending (plus a look and crossfades for the slideshow). Pick
+  your videos and photos in the same window; the ending titles always move to the last seconds as clips are added
+- **Project name**: click the name above the preview (or File → Rename project…). It shows in the window title and is
+  the suggested file name when saving and exporting
+- **Media offline**: a clip whose file was moved or deleted turns red and striped on the timeline and the preview says
+  which file is missing. Right-click → *Relink media…* (or File → Relink missing media…) — other missing files found
+  in the same new folder are relinked too. Opening a project with missing files offers to find them
+- **Before / after** (the mirror button under the preview, or `\`): while paused, the left half shows the original
+  frame without any edits and the right half the edited picture
+- **Level meter** next to the transport: how loud the mix is while it plays (dBFS) with peak hold and a CLIP light;
+  **Pitch** in Audio → Effects changes a clip's note by ±12 semitones without changing its length
+- **Filter cards** always show the look on a picture: the clip under the playhead, or a sample photo before you've
+  added anything
 - **Content packs** (File → Content packs…): add looks, transitions, title styles, templates, stickers, fonts
   and export presets by installing a `.cfpack` — double-click it, drop it on the window or use *Install…*.
   Packs are data only (no code), so they're safe to share, and they're ready to use as soon as they're installed.
@@ -252,9 +267,11 @@ Press **F1** in ClipForge for this list. Single-key shortcuts don't fire while y
 | Ctrl+Shift+S | Save as |
 | Ctrl+Shift+W | Close project |
 | Ctrl+I | Import media |
+| Ctrl+Shift+N | New from template |
 | Ctrl+Alt+P | Photo slideshow |
 | Ctrl+, | Preferences |
 | Ctrl+Shift+, | Project settings |
+| \\ | Compare with the original (before / after) |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z / Ctrl+Y | Redo |
 | Ctrl+M / Ctrl+E | Export video |
@@ -452,6 +469,7 @@ SmartScreen trusts an EV certificate straight away; an OV certificate builds up 
 | `sfx.py` | The built-in sound effects, synthesised into WAV files on first use (no GUI code) |
 | `speech.py` | Auto captions (offline Whisper), filler words, silence detection, edit by text |
 | `updater.py` | Update check against GitHub releases and installer download |
+| `layouts.py` | Project templates (layouts that fit their titles to your video) and the New from template window |
 | `prefs.py` | The Preferences and Project settings windows, and the defaults they keep |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |
 | `installer.iss` | Inno Setup script for the installer |
