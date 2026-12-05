@@ -3581,6 +3581,8 @@ class MainWindow(QMainWindow):
                 st["res"] = fn(progress, lambda: st["cancel"])
             except S.Cancelled:
                 st["err"] = "cancelled"
+            except S.NoSound as ex:
+                st["err"], st["plain"] = str(ex), True
             except Exception as ex:
                 log(f"{title} failed:\n" + traceback.format_exc())
                 st["err"] = str(ex) or ex.__class__.__name__
@@ -3604,6 +3606,8 @@ class MainWindow(QMainWindow):
             prog.close()
             if st["err"] == "cancelled":
                 self.statusBar().showMessage(f"{title} cancelled", 3000)
+            elif st.get("plain"):
+                QMessageBox.information(self, title, st["err"])
             elif st["err"]:
                 QMessageBox.critical(self, title, f"{title} failed:\n\n{st['err']}\n\n"
                                      "If it was downloading the speech model, check your internet connection "
@@ -3631,6 +3635,7 @@ class MainWindow(QMainWindow):
 
     def make_captions(self, style, lang, model):
         self.pause()
+        self._free_memory()
         proj = copy.deepcopy(self.project)
 
         def work(progress, cancel):
@@ -3643,6 +3648,14 @@ class MainWindow(QMainWindow):
                 pass
             return S.transcribe(samples, model, lang, progress, cancel)
         return self.run_bg("Auto captions", work, lambda r: self.place_captions(r[0], style, r[1]))
+
+    def _free_memory(self):
+        """Before heavy work (the speech model): drop picture caches so there is memory to spare."""
+        import gc
+        self._still_cache.clear()
+        for k in ("_orig_cache", "_beat_cache"):
+            self.__dict__.pop(k, None)
+        gc.collect()
 
     def place_captions(self, words, style, lang="", emoji=None):
         col, size, ypos, outline, box, anim, per, upper = S.CAPTION_STYLES.get(
@@ -4093,10 +4106,13 @@ class MainWindow(QMainWindow):
                 nf = 0
                 if fillers:
                     samples = S.load_audio(path, a, b - a)
-                    words, _l = S.transcribe(
-                        samples, "base", None,
-                        lambda f, m, k=k: progress((k + 0.1 + 0.9 * f) / n, f"Listening for um / uh… ({name})"),
-                        cancel, fillers=True)
+                    try:
+                        words, _l = S.transcribe(
+                            samples, "base", None,
+                            lambda f, m, k=k: progress((k + 0.1 + 0.9 * f) / n, f"Listening for um / uh… ({name})"),
+                            cancel, fillers=True)
+                    except S.NoSound:
+                        words = []
                     fs = [(a + x, a + y) for x, y in S.filler_spans(words)]
                     nf = len(fs)
                     cuts += fs

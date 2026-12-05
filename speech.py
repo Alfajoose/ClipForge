@@ -109,6 +109,13 @@ def emoji_for(text: str):
     return None
 
 
+HALLUCINATIONS = {"you", "thankyou", "thanksforwatching", "thankyouforwatching", "bye", ""}
+
+
+class NoSound(RuntimeError):
+    pass
+
+
 class Cancelled(Exception):
     pass
 
@@ -267,6 +274,12 @@ def voice_mix(project, cancel=lambda: False) -> str:
     p.music_path = ""
     p.loudness = 0.0
     p.tracks = [t for t in p.tracks if not (t.kind == "audio" and t.duck)]
+    # listen to everything that might be speech, even if it is muted or hidden for the video itself
+    p.main_muted, p.main_volume = False, 1.0
+    if hasattr(p, "main_hidden"):
+        p.main_hidden = False
+    for t in p.tracks:
+        t.muted = t.hidden = False
     wd = tempfile.mkdtemp(prefix="clipforge_voice_")
     out = os.path.join(wd, "voice.mp3")
     args, workdir = E.build_export_command(p, out, "MP3 (audio)", "Balanced")
@@ -285,38 +298,127 @@ def voice_mix(project, cancel=lambda: False) -> str:
     return out
 
 
+_MODEL = {"key": None, "m": None}      # the loaded speech model, kept for the next run
+
+
+def _is_memory_error(ex) -> bool:
+    t = f"{ex.__class__.__name__} {ex}".lower()
+    return isinstance(ex, MemoryError) or any(k in t for k in ("alloc", "memory", "bad_alloc", "out of mem"))
+
+
+def free_model():
+    """Let go of the loaded speech model (frees a few hundred MB)."""
+    import gc
+    _MODEL["key"] = _MODEL["m"] = None
+    gc.collect()
+
+
+def _load_model(path, threads):
+    key = (path, threads)
+    if _MODEL["key"] != key:
+        free_model()
+        from faster_whisper import WhisperModel
+        _MODEL["m"] = WhisperModel(path, device="cpu", compute_type="int8", local_files_only=True,
+                                   cpu_threads=threads, num_workers=1)
+        _MODEL["key"] = key
+    return _MODEL["m"]
+
+
+CHUNK_S = 120.0       # listen in two-minute pieces, so a long timeline doesn't need a lot of memory at once
+
+
 def transcribe(samples, model: str = "base", language: str | None = None,
                progress=lambda f, msg: None, cancel=lambda: False, fillers: bool = False) -> tuple[list, str]:
     """Words [(start, end, text)] spoken in the samples, and the detected language.
-    Downloads the model the first time (needs internet once)."""
+    Downloads the model the first time (needs internet once). If the PC runs out of memory it tries again
+    in a lighter way (fewer threads, simpler search, shorter pieces, then a smaller model)."""
+    import numpy as np
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
+    if peak < 0.003:
+        raise NoSound("There's no sound on the timeline to listen to.\n\n"
+                      "Check that the clip with the talking isn't muted (or its volume at 0) and that its "
+                      "sound wasn't removed. Music on the background-music bed is skipped on purpose.")
+    if peak < 0.5:
+        samples = (samples * min(30.0, 0.9 / peak)).astype(np.float32)   # quiet recordings: turn them up
+    threads = max(1, min(4, (os.cpu_count() or 4)))
+    tries = [(model, threads, 5, CHUNK_S), (model, 2, 1, 30.0)]
+    smaller = {"small": "base", "base": "tiny"}
+    m2 = model
+    while m2 in smaller:
+        m2 = smaller[m2]
+        tries.append((m2, 2, 1, 30.0))
+    last = None
+    for i, (name, th, beam, chunk) in enumerate(tries):
+        try:
+            if i:
+                progress(0.02, f"Not enough memory — trying again in a lighter way ({name})…")
+            res = _transcribe_once(samples, name, language, progress, cancel, fillers, th, beam, chunk)
+            free_model()              # don't keep hundreds of MB tied up while editing
+            return res
+        except Cancelled:
+            free_model()
+            raise
+        except Exception as ex:
+            if not _is_memory_error(ex):
+                raise
+            last = ex
+            free_model()
+    raise RuntimeError("Your PC ran out of memory while listening, even in the lightest mode.\n\n"
+                       "Close other programs (browsers use a lot), save and restart ClipForge, then try again. "
+                       f"\n\n({last})")
+
+
+def _transcribe_once(samples, model, language, progress, cancel, fillers, threads, beam, chunk):
+    import numpy as np
     if not model_ready(model):
         progress(0.0, "Downloading the speech model (only the first time)…")
     path = ensure_model(model, lambda f, msg: progress(f * 0.9, msg), cancel)
     if cancel():
         raise Cancelled()
     progress(0.95, "Loading the speech model…")
-    from faster_whisper import WhisperModel
-    m = WhisperModel(path, device="cpu", compute_type="int8", local_files_only=True,
-                     cpu_threads=max(1, min(8, (os.cpu_count() or 4))))
+    m = _load_model(path, threads)
     total = max(0.01, len(samples) / 16000.0)
     progress(0.02, "Listening…")
-    segs, info = m.transcribe(samples, language=language, word_timestamps=True, vad_filter=False,
-                              beam_size=5, condition_on_previous_text=False,
-                              # Whisper leaves out "um"/"uh" unless primed to write them down
-                              initial_prompt=("Umm, let me think, uh... like, hmm. Okay, so, um, here's what I was, "
-                                              "uh, thinking." if fillers else None))
-    words = []
-    for s in segs:
-        if cancel():
-            raise Cancelled()
-        for w in (s.words or []):
-            t = w.word.strip()
-            if t:
-                words.append((float(w.start), float(w.end), t))
-        progress(min(0.99, s.end / total), f"Listening… {int(s.end)} / {int(total)} s")
-    return words, info.language
+    words, lang = [], language
+    n = int(chunk * 16000)
+    pos = 0
+    while pos < len(samples):
+        end = min(len(samples), pos + n)
+        if end < len(samples):          # cut in the quietest moment near the end of the piece
+            lo = max(pos + n // 2, end - 5 * 16000)
+            win = np.abs(samples[lo:end])
+            k = 1600
+            if len(win) > k:
+                energy = np.convolve(win, np.ones(k, np.float32), "valid")
+                end = lo + int(np.argmin(energy)) + k // 2
+        piece = samples[pos:end]
+        off = pos / 16000.0
+        if len(piece) and float(np.max(np.abs(piece))) >= 0.003:
+            segs, info = m.transcribe(piece, language=lang, word_timestamps=True, vad_filter=False,
+                                      beam_size=beam, condition_on_previous_text=False,
+                                      # Whisper leaves out "um"/"uh" unless primed to write them down
+                                      initial_prompt=("Umm, let me think, uh... like, hmm. Okay, so, um, here's "
+                                                      "what I was, uh, thinking." if fillers else None))
+            lang = lang or info.language
+            for s in segs:
+                if cancel():
+                    raise Cancelled()
+                # Whisper makes up "you" / "Thank you." over silence and noise — leave those out
+                if getattr(s, "no_speech_prob", 0.0) > 0.6 and getattr(s, "avg_logprob", 0.0) < -0.8:
+                    continue
+                if _bare(s.text) in HALLUCINATIONS and getattr(s, "no_speech_prob", 0.0) > 0.3:
+                    continue
+                for w in (s.words or []):
+                    t = w.word.strip()
+                    if t:
+                        words.append((off + float(w.start), off + float(w.end), t))
+                progress(min(0.99, (off + s.end) / total), f"Listening… {int(off + s.end)} / {int(total)} s")
+        pos = end
+    if words and all(_bare(w[2]) in HALLUCINATIONS or _bare(w[2]) == "thank" for w in words):
+        words = []          # only "you" / "thank you" heard: that's silence, not speech
+    return words, lang or ""
 
 
 def _bare(word: str) -> str:
