@@ -1805,6 +1805,36 @@ class CaptionEditorDialog(QDialog):
         self.table.itemChanged.connect(self._edited)
         self.table.currentCellChanged.connect(lambda r, *_: self._jump(r))
         lay.addWidget(self.table, 1)
+        # live editing: the selected caption, changed on the video as you type
+        live = QFrame(); live.setStyleSheet("QFrame#live { border:1px solid #4a3f36; border-radius:4px; }")
+        live.setObjectName("live")
+        ll = QVBoxLayout(live); ll.setContentsMargins(8, 6, 8, 6); ll.setSpacing(4)
+        top = QHBoxLayout()
+        lt = QLabel("<b>Live edit</b> — type here and the caption changes on the video as you type")
+        top.addWidget(lt, 1)
+        self.follow = QCheckBox("Follow the playhead"); self.follow.setChecked(True)
+        self.follow.setToolTip("While the video plays, the caption on screen is picked in the list")
+        top.addWidget(self.follow)
+        ll.addLayout(top)
+        self.live = QPlainTextEdit(); self.live.setFixedHeight(64)
+        self.live.setPlaceholderText("Pick a caption above, then type…")
+        self.live.textChanged.connect(self._live_typed)
+        ll.addWidget(self.live)
+        tr_ = QHBoxLayout()
+        self.l_start = QDoubleSpinBox(); self.l_end = QDoubleSpinBox()
+        for lbl, sp in (("Starts at", self.l_start), ("Ends at", self.l_end)):
+            sp.setRange(0, 24 * 3600); sp.setDecimals(2); sp.setSingleStep(0.05); sp.setSuffix(" s")
+            sp.setKeyboardTracking(False)
+            sp.valueChanged.connect(self._live_timed)
+            tr_.addWidget(QLabel(lbl)); tr_.addWidget(sp)
+        tr_.addStretch(1)
+        ll.addLayout(tr_)
+        lay.addWidget(live)
+        self._live_loading = False
+        self._no_jump = False
+        self._live_row = -1
+        self._follow_timer = QTimer(self); self._follow_timer.setInterval(150)
+        self._follow_timer.timeout.connect(self._follow_tick)
         row = QHBoxLayout()
         for text, fn, tip in (("Merge with next", self._merge, "Join the selected caption and the one after it"),
                               ("Split", self._split, "Split the selected caption in two, between its words"),
@@ -1845,7 +1875,11 @@ class CaptionEditorDialog(QDialog):
                 self.table.setItem(r, col, it)
         self._loading = False
         if 0 <= cur < len(caps):
+            self._no_jump = True
             self.table.setCurrentCell(cur, 2)
+            self._no_jump = False
+        if not self.live.hasFocus():
+            self._load_live(self.table.currentRow())
         words = sum(len(c.text.split()) for c in caps)
         self.info.setText(f"{len(caps)} captions · {words} words" if caps else
                           "No captions yet — use Auto captions (Ctrl+Shift+C) first.")
@@ -1858,12 +1892,84 @@ class CaptionEditorDialog(QDialog):
     def _edited(self, it):
         if self._loading or it.column() != 2:
             return
-        self.win.caption_set_text(it.row(), it.text())
+        # after the cell's editor has finished (rebuilding the list inside its own signal loses the edit)
+        r, text = it.row(), it.text()
+        caps = self.win._caption_clips()
+        if not (0 <= r < len(caps)) or caps[r].text == text.strip():
+            return
+        QTimer.singleShot(0, lambda: self.win.caption_set_text(r, text))
 
     def _jump(self, r):
+        if r != self._live_row:
+            self.win.caption_live_done()
+        self._load_live(r)
+        if self._no_jump:
+            return
         caps = self.win._caption_clips()
         if 0 <= r < len(caps):
             self.win.seek(caps[r].start + 0.01)
+
+    # ---- live edit box
+    def _load_live(self, r):
+        caps = self.win._caption_clips()
+        self._live_row = r
+        self._live_loading = True
+        ok = 0 <= r < len(caps)
+        self.live.setPlainText(caps[r].text if ok else "")
+        self.l_start.setValue(caps[r].start if ok else 0.0)
+        self.l_end.setValue(caps[r].start + caps[r].duration if ok else 0.0)
+        for w_ in (self.live, self.l_start, self.l_end):
+            w_.setEnabled(ok)
+        self._live_loading = False
+
+    def _set_cell(self, r, col, text):
+        it = self.table.item(r, col)
+        if it is not None and it.text() != text:
+            self._loading = True
+            it.setText(text)
+            self._loading = False
+
+    def _live_typed(self):
+        if self._live_loading:
+            return
+        r = self._live_row
+        if self.win.caption_live_text(r, self.live.toPlainText()):
+            caps = self.win._caption_clips()
+            if 0 <= r < len(caps):
+                self._set_cell(r, 2, caps[r].text)
+
+    def _live_timed(self, *_):
+        if self._live_loading:
+            return
+        r = self._live_row
+        if self.win.caption_live_times(r, self.l_start.value(), self.l_end.value()):
+            caps = self.win._caption_clips()
+            if 0 <= r < len(caps):
+                self._set_cell(r, 0, fmt_time(caps[r].start))
+                self._set_cell(r, 1, fmt_time(caps[r].start + caps[r].duration))
+
+    def _follow_tick(self):
+        if not (self.follow.isChecked() and self.win.playing) or self.live.hasFocus():
+            return
+        if self.table.state() == QAbstractItemView.EditingState:
+            return
+        t = self.win.t
+        caps = self.win._caption_clips()
+        r = next((i for i, c in enumerate(caps) if c.start <= t < c.start + c.duration), -1)
+        if r >= 0 and r != self.table.currentRow():
+            self._no_jump = True
+            self.table.setCurrentCell(r, 2)
+            self.table.scrollToItem(self.table.item(r, 2))
+            self._no_jump = False
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._follow_timer.start()
+
+    def hideEvent(self, e):
+        self._follow_timer.stop()
+        self.win.caption_live_done()
+        super().hideEvent(e)
 
     def _replace(self):
         n = self.win.captions_replace(self.find.text(), self.repl.text(), self.case.isChecked(), self.whole.isChecked())
@@ -1871,12 +1977,14 @@ class CaptionEditorDialog(QDialog):
 
     def _mark(self, *_):
         q = self.find.text()
+        was, self._loading = self._loading, True      # colouring a cell is not an edit
         for r in range(self.table.rowCount()):
             it = self.table.item(r, 2)
             if it is None:
                 continue
             hit = bool(q) and (q in it.text() if self.case.isChecked() else q.lower() in it.text().lower())
             it.setBackground(QColor("#5a4a1f") if hit else QColor(0, 0, 0, 0))
+        self._loading = was
 
     def _merge(self):
         rows = self._rows()

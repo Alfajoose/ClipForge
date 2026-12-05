@@ -171,7 +171,11 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Edit all captions** (Captions tab, or Tools → Text, Ctrl+Alt+J): every caption in one list with its times.
   Double-click to fix the words (click a row to jump there), **find & replace** across all captions (keeps UPPER /
   Capital case), change the case of all of them, **move all captions** earlier or later when they're out of sync,
-  merge, split or delete. Word timings and emoji follow the changes; Ctrl+Z undoes each step
+  merge, split or delete. Word timings and emoji follow the changes; Ctrl+Z undoes each step.
+  **Live edit**: pick a caption and type in the box under the list — the caption changes on the video with every
+  key (one undo step per caption). Its start and end times can be changed there too, and with *Follow the playhead*
+  the list picks the caption on screen while the video plays. Captions are found even if their track was renamed;
+  with no caption track, the list shows your text tracks
 - **Restyle all captions** (Tools → Text, Ctrl+Alt+R): change every caption at once — look, font, size, position,
   text and highlight colours, entrance, exit, loop, word effect, keyword emphasis and emoji
 - **Exit and loop animations for any title** (Text tab): *Exit* — fade, slide down, pop out, zoom out, fly up;

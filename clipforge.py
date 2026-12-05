@@ -3649,7 +3649,7 @@ class MainWindow(QMainWindow):
             emoji = self.settings.value("caption_emoji", "false") == "true"
         self.snapshot()
         tracks = self.project.tracks
-        ti = next((i for i, t in enumerate(tracks) if t.kind == "video" and (t.role == "caption" or t.name == "Captions")), None)
+        ti = next((i for i, t in enumerate(tracks) if t.kind == "video" and self._is_cap_track(t)), None)
         if ti is None:
             ti = self.add_track("video", snapshot=False, role="caption")
             tracks[ti].name = "Captions"
@@ -3687,9 +3687,18 @@ class MainWindow(QMainWindow):
         i = S.emphasis_index(c.text) if on else None
         c.emph = [i] if i is not None else []
 
+    @staticmethod
+    def _is_cap_track(t):
+        return t.kind == "video" and (t.role == "caption" or (t.name or "").startswith("Captions"))
+
+    def _caption_tracks(self):
+        """The caption tracks — or, when there are none, the text tracks (captions typed in by hand)."""
+        tr = [t for t in self.project.tracks if self._is_cap_track(t)]
+        return tr or [t for t in self.project.tracks if t.kind == "video" and t.role == "text"]
+
     def _caption_clips(self):
-        tr = [t for t in self.project.tracks if t.kind == "video" and t.name == "Captions"]
-        return [c for t in tr for c in t.clips if c.kind == "text"]
+        caps = [c for t in self._caption_tracks() for c in t.clips if c.kind == "text"]
+        return sorted(caps, key=lambda c: c.start)
 
     # ---- emoji next to captions
     def _emoji_png(self, ch: str) -> str:
@@ -3752,9 +3761,8 @@ class MainWindow(QMainWindow):
 
     def _captions_changed(self):
         caps = self._caption_clips()
-        for tr in self.project.tracks:
-            if tr.name == "Captions":
-                tr.clips.sort(key=lambda c: c.start)
+        for tr in self._caption_tracks():
+            tr.clips.sort(key=lambda c: c.start)
         if any(t.name == "Emoji" for t in self.project.tracks):
             self._caption_emoji(True)          # the emoji follow the new words and times
         self.dirty = True
@@ -3776,6 +3784,63 @@ class MainWindow(QMainWindow):
                                 for i in range(n)]
             c.emph = [i for i in c.emph if i < n]
         c.text = text
+
+    def caption_live_text(self, row, text):
+        """Typing in the caption editor's live box: the caption on the video changes with every key.
+        One undo step per caption you type in (not one per key)."""
+        caps = self._caption_clips()
+        if not (0 <= row < len(caps)) or not text.strip() or caps[row].text == text.strip():
+            return False
+        c = caps[row]
+        now = time.monotonic()
+        if getattr(self, "_live_cap", None) != (row, len(caps)) or now - getattr(self, "_live_cap_t", 0.0) > 4.0:
+            self.snapshot()
+            c = self._caption_clips()[row]
+        self._live_cap, self._live_cap_t = (row, len(caps)), now
+        self._set_caption_text(c, text)
+        self.dirty = True
+        if not (c.start <= self.t < c.start + c.duration):
+            self.seek(c.start + min(0.05, c.duration / 2))      # show the caption being typed
+        tl = self.timeline
+        if tl.clip_of(tl.sel) is c:
+            self._show_props()
+        tl.update()
+        self.reload_preview()
+        return True
+
+    def caption_live_times(self, row, start, end):
+        """Start / end changed in the caption editor: the caption moves on the video right away."""
+        caps = self._caption_clips()
+        if not (0 <= row < len(caps)):
+            return False
+        c = caps[row]
+        start, dur = max(0.0, start), max(0.1, end - max(0.0, start))
+        if abs(c.start - start) < 1e-4 and abs(c.duration - dur) < 1e-4:
+            return False
+        now = time.monotonic()
+        if getattr(self, "_live_cap", None) != ("t", row) or now - getattr(self, "_live_cap_t", 0.0) > 4.0:
+            self.snapshot()
+            c = self._caption_clips()[row]
+        self._live_cap, self._live_cap_t = ("t", row), now
+        old = max(0.01, c.duration)
+        if c.word_times:
+            f = dur / old
+            c.word_times = [[round(a * f, 3), round(b * f, 3)] for a, b in c.word_times]
+        c.start = start
+        c.out_point = c.in_point + dur * (1.0 if c.still else max(c.speed, 0.01))
+        self.dirty = True
+        self.seek(c.start + min(0.05, dur / 2))
+        self.timeline.update()
+        self.reload_preview()
+        return True
+
+    def caption_live_done(self):
+        """The live box lost focus / another caption was picked: emoji and the rest catch up."""
+        if getattr(self, "_live_cap", None) is not None:
+            self._live_cap = None
+            if any(t.name == "Emoji" for t in self.project.tracks):
+                self._caption_emoji(True)
+                self.reload_preview()
 
     def caption_set_text(self, row, text):
         caps = self._caption_clips()
@@ -3842,9 +3907,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Captions moved {'later' if sec > 0 else 'earlier'} by {abs(sec):.2f} s", 3000)
 
     def _remove_captions(self, gone):
-        for tr in self.project.tracks:
-            if tr.name == "Captions":
-                tr.clips = [c for c in tr.clips if all(c is not g for g in gone)]
+        for tr in self._caption_tracks():
+            tr.clips = [c for c in tr.clips if all(c is not g for g in gone)]
 
     def captions_delete(self, rows):
         caps = self._caption_clips()
@@ -3899,7 +3963,7 @@ class MainWindow(QMainWindow):
         c.emph = [i for i in c.emph if i < k]
         c.out_point = c.in_point + cut
         for tr in self.project.tracks:
-            if tr.name == "Captions" and any(x is c for x in tr.clips):
+            if tr.kind == "video" and any(x is c for x in tr.clips):
                 tr.clips.append(b)
         self._captions_changed()
 
@@ -3949,7 +4013,7 @@ class MainWindow(QMainWindow):
 
     def caption_list(self):
         """[(start, end, text)] from the Captions track (or every text clip)."""
-        tr = [t for t in self.project.tracks if t.kind == "video" and t.name == "Captions"] or \
+        tr = [t for t in self.project.tracks if self._is_cap_track(t)] or \
              [t for t in self.project.tracks if t.kind == "video"]
         caps = [(c.start, c.start + c.duration, c.text) for t in tr for c in t.clips if c.kind == "text" and c.text.strip()]
         return sorted(caps)
@@ -7013,6 +7077,10 @@ class MainWindow(QMainWindow):
     def show_welcome(self, force=False):
         if not force and self.settings.value("welcomed", False, type=bool) \
                 and not PF.get(self.settings, "welcome_every_start"):
+            return
+        home = getattr(self, "home", None)
+        if not force and home is not None and home.isVisible():
+            self._welcome_pending = True      # one greeting at a time: the guide waits until you leave the start screen
             return
         self.settings.setValue("welcomed", True)
         WelcomeDialog(self).exec()

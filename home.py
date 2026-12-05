@@ -184,6 +184,10 @@ class StartScreen(QFrame):
         self.at_start.setChecked(win.settings.value("home_at_start", True, type=bool))
         self.at_start.toggled.connect(lambda on: win.settings.setValue("home_at_start", on))
         foot.addWidget(self.at_start); foot.addStretch(1)
+        guide = QPushButton("Quick start guide")
+        guide.setToolTip("The four steps to making a video")
+        guide.clicked.connect(lambda: win.show_welcome(force=True))
+        foot.addWidget(guide)
         v.addLayout(foot)
         win.centralWidget().installEventFilter(self)
         self.hide()
@@ -196,6 +200,25 @@ class StartScreen(QFrame):
         except RuntimeError:          # shutting down
             pass
         return False
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        mb = self.win.menuBar()          # the start screen is a page of its own: no menus over it
+        if mb.isVisible():
+            self._menu_was = True
+            mb.setVisible(False)
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        try:
+            if getattr(self, "_menu_was", False):
+                self._menu_was = False
+                self.win.menuBar().setVisible(True)
+            if getattr(self.win, "_welcome_pending", False):
+                self.win._welcome_pending = False
+                QTimer.singleShot(400, self.win.show_welcome)
+        except RuntimeError:
+            pass
 
     def open(self):
         self.setGeometry(self.win.centralWidget().rect())

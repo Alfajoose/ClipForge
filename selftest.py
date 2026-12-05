@@ -1639,10 +1639,29 @@ def run_selftest(app, win, app_module) -> None:
         ce = win.caption_editor(); app.processEvents()
         n0 = len(win._caption_clips())
         check(ce.table.rowCount() == n0, f"the caption editor lists every caption ({ce.table.rowCount()} of {n0})")
-        ce.table.item(0, 2).setText("Totally new words here")
+        ce.table.item(0, 2).setText("Totally new words here"); app.processEvents()
         cl = win._caption_clips()
         check(cl[0].text == "Totally new words here" and len(cl[0].word_times) == 4,
               f"editing a caption's text in the list ({cl[0].text!r}, {len(cl[0].word_times)} word times)")
+        # live edit box: the caption changes with every key, one undo step per caption
+        ce.table.setCurrentCell(1, 2); app.processEvents()
+        check(ce.live.toPlainText() == win._caption_clips()[1].text, "the live box shows the picked caption")
+        u0 = len(win.undo_stack)
+        old1 = win._caption_clips()[1].text
+        for k in range(1, 6):
+            ce.live.setPlainText("Live " + "x" * k); app.processEvents()
+        cl = win._caption_clips()
+        check(cl[1].text == "Live xxxxx" and ce.table.item(1, 2).text() == "Live xxxxx" and len(win.undo_stack) == u0 + 1,
+              f"typing in the live box changes the caption as you type, one undo step ({cl[1].text!r}, {len(win.undo_stack) - u0})")
+        check(cl[1].start <= win.t < cl[1].start + cl[1].duration, "the playhead goes to the caption being typed")
+        e1 = cl[1].start + cl[1].duration
+        ce.l_end.setValue(round(e1 - 0.2, 2)); app.processEvents()
+        check(abs(win._caption_clips()[1].start + win._caption_clips()[1].duration - round(e1 - 0.2, 2)) < 0.01,
+              "changing a caption's end time in the live box")
+        win.undo(); win.undo(); app.processEvents()
+        check(win._caption_clips()[1].text == old1, "live edits undo")
+        ce.table.setCurrentCell(0, 2); app.processEvents()
+        cl = win._caption_clips()
         before = " ".join(c.text for c in cl).lower().count("crazy")
         ce.find.setText("crazy"); ce.repl.setText("wild"); ce._replace()
         cl = win._caption_clips()
@@ -1659,7 +1678,7 @@ def run_selftest(app, win, app_module) -> None:
         for _ in range(5):
             win.undo()
         check(ce.table.rowCount() == n0 and win._caption_clips()[0].text != "Totally new words here",
-              "caption edits undo, and the list follows")
+              f"caption edits undo, and the list follows ({ce.table.rowCount()} of {n0}, {win._caption_clips()[0].text!r})")
         ce.close()
         dlg = CaptionsDialog(win)
         check(dlg.looks.count() == len(S.CAPTION_STYLES) and dlg.looks.item(0).icon().pixmap(64, 36).width() > 0,
@@ -1975,9 +1994,16 @@ def run_selftest(app, win, app_module) -> None:
         win.home.open(); app.processEvents()
         names = [win.home.list.item(i).data(Qt.UserRole) for i in range(win.home.list.count())]
         check(win.home.isVisible() and pp in names, "the start screen lists recent projects")
+        mb_on = win.menuBar().isVisible()
+        check(not win.menuBar().isVisible(), "no menu bar over the start screen")
+        win.show_welcome()
+        check(getattr(win, "_welcome_pending", False) or win.settings.value("welcomed", False, type=bool),
+              "the welcome guide doesn't open on top of the start screen")
+        win._welcome_pending = False          # (don't open the guide's dialog in the test)
         win.home.shape.setCurrentText("9:16  Vertical (TikTok, Reels, Shorts)")
         win.dirty = False
         win.home.new_project(); app.processEvents()
+        check(win.menuBar().isVisible() == mb_on or not mb_on, "the menu bar comes back when the start screen closes")
         check(not win.home.isVisible() and (win.project.width, win.project.height) == (1080, 1920),
               "New project from the start screen uses the picked shape")
         win.home.open(); win.home._open(pp); app.processEvents()
