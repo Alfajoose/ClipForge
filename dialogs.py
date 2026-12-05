@@ -628,10 +628,11 @@ PACK_PRESETS: list = []      # names of export presets added by content packs
 class ExportDialog(QDialog):
     """Pick where the video is going (one click), then fine-tune. Shows the expected file size."""
 
-    def __init__(self, project: E.Project, parent=None, gpus=None):
+    def __init__(self, project: E.Project, parent=None, gpus=None, name="", folder=""):
         super().__init__(parent)
         self.setWindowTitle("Export video")
         self.setMinimumWidth(600)
+        file_name = name
         self.project = project
         self._applying = False
         outer = QVBoxLayout(self); outer.setSpacing(12)
@@ -715,6 +716,27 @@ class ExportDialog(QDialog):
         self.blur = QCheckBox("Fill the empty bars with a blurred copy of the video")
         f.addRow("", self.blur)
         outer.addWidget(box)
+        # where the file goes: its name and folder, right here (no second window)
+        sv = QFrame(); sv.setObjectName("savebox")
+        sv.setStyleSheet("QFrame#savebox { background:#211e1b; border-radius:3px; }")
+        sg = QGridLayout(sv); sg.setContentsMargins(12, 10, 12, 10); sg.setHorizontalSpacing(10); sg.setVerticalSpacing(8)
+        self.name_e = QLineEdit(file_name or "My video")
+        self.name_e.setPlaceholderText("Name of the video")
+        self.name_e.textChanged.connect(self._where)
+        self.ext_lbl = QLabel(); self.ext_lbl.setStyleSheet("color:#99968f;")
+        nl = QHBoxLayout(); nl.setSpacing(4); nl.addWidget(self.name_e, 1); nl.addWidget(self.ext_lbl)
+        sg.addWidget(QLabel("Name"), 0, 0); sg.addLayout(nl, 0, 1, 1, 2)
+        self.folder = folder or os.path.expanduser("~/Videos")
+        self.folder_lbl = QLabel(); self.folder_lbl.setStyleSheet("color:#e7e4dd;")
+        self.folder_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.folder_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        ch = QPushButton(make_icon("open"), "  Change…"); ch.clicked.connect(self._pick_folder)
+        ch.setToolTip("Pick the folder the video is saved in")
+        sg.addWidget(QLabel("Save in"), 1, 0); sg.addWidget(self.folder_lbl, 1, 1); sg.addWidget(ch, 1, 2)
+        self.exists_lbl = QLabel(); self.exists_lbl.setStyleSheet("color:#e0b050;")
+        sg.addWidget(self.exists_lbl, 2, 1, 1, 2)
+        sg.setColumnStretch(1, 1)
+        outer.addWidget(sv)
         self.info = QLabel(); self.info.setWordWrap(True); self.info.setStyleSheet("color:#b6b3ac;")
         outer.addWidget(self.info)
         self.bg = QCheckBox("Keep editing while it exports")
@@ -722,7 +744,7 @@ class ExportDialog(QDialog):
         self.bg.setToolTip("The export runs in the background with its progress in the status bar")
         outer.addWidget(self.bg)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        ok = bb.button(QDialogButtonBox.Ok); ok.setText("Export…"); ok.setIcon(make_icon("export", "#ffffff"))
+        ok = bb.button(QDialogButtonBox.Ok); ok.setText("Export"); ok.setIcon(make_icon("export", "#ffffff"))
         ok.setStyleSheet(f"QPushButton {{ background:{ACCENT}; color:white; border:none; font-weight:600; padding:7px 22px; }}"
                          "QPushButton:hover { background:#ff8547; }")
         self.queued = False
@@ -738,8 +760,10 @@ class ExportDialog(QDialog):
         for w in (self.fmt, self.res, self.fps, self.q, self.codec):
             w.activated.connect(lambda *_: self.preset.setCurrentText("Custom") if not self._applying else None)
         self.limit_mb.valueChanged.connect(self._info)
+        self.fmt.currentTextChanged.connect(self._where)
         self.cards["Custom"].setChecked(True)
         self._info()
+        self._where()
 
     def _preset(self, name):
         if name in self.cards:
@@ -817,6 +841,39 @@ class ExportDialog(QDialog):
 
     def fill_blur(self) -> bool:
         return self.blur.isVisible() and self.blur.isChecked()
+
+    # ---- file name and folder
+    def ext(self) -> str:
+        return E.FORMATS.get(self.fmt.currentText(), {}).get("ext", ".mp4")
+
+    def file_name(self) -> str:
+        bad = '<>:"/\\|?*'
+        n = "".join("_" if ch in bad or ord(ch) < 32 else ch for ch in self.name_e.text()).strip().rstrip(".")
+        if n.lower().endswith(self.ext()):
+            n = n[: -len(self.ext())]
+        return n or "My video"
+
+    def out_path(self) -> str:
+        return os.path.join(self.folder, self.file_name() + self.ext())
+
+    def _pick_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "Save the video in", self.folder)
+        if d:
+            self.folder = d
+            self._where()
+
+    def _where(self, *_):
+        self.ext_lbl.setText(self.ext())
+        fm = self.folder_lbl.fontMetrics()
+        self.folder_lbl.setText(fm.elidedText(self.folder, Qt.ElideMiddle, max(200, self.folder_lbl.width() or 360)))
+        self.folder_lbl.setToolTip(self.folder)
+        self.exists_lbl.setText("A file with this name is already there — exporting replaces it."
+                                if os.path.exists(self.out_path()) else "")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "folder_lbl"):
+            self._where()
 
     def background(self) -> bool:
         return self.bg.isChecked()

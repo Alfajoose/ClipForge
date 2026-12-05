@@ -560,6 +560,14 @@ def run_selftest(app, win, app_module) -> None:
               "WhatsApp card is selected and keeps the file under 16 MB")
         check(E.estimate_mb(P, "MP4 (H.264)", "Balanced") > 0, "export dialog estimates the file size")
         dlg.deleteLater()
+        dlg = ExportDialog(P, win, [], name="Holiday: day 1", folder=work)
+        check(dlg.out_path() == os.path.join(work, "Holiday_ day 1.mp4") and dlg.ext_lbl.text() == ".mp4",
+              f"the export window names the file and folder ({dlg.out_path()})")
+        dlg.fmt.setCurrentText("MP3 (audio)")
+        check(dlg.out_path().endswith(".mp3") and dlg.ext_lbl.text() == ".mp3", "the file ending follows the format")
+        open(os.path.join(work, "Holiday_ day 1.mp3"), "w").close(); dlg._where()
+        check(bool(dlg.exists_lbl.text()), "the export window warns when a file of that name is there")
+        dlg.deleteLater()
         proj = copy.deepcopy(P)
         proj.width, proj.height, proj.fps = 640, 360, 25
         out = os.path.join(work, "batch3.mp4")

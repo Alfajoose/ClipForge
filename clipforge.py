@@ -6466,7 +6466,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_NAME, "Add some clips to the timeline first.")
             return
         self.pause()
-        dlg = ExportDialog(self.project, self, self.gpu_encoders)
+        dlg = ExportDialog(self.project, self, self.gpu_encoders, name=self._default_name(),
+                           folder=self.settings.value("export_dir", "") or os.path.expanduser("~/Videos"))
         if not PF.get(self.settings, "gpu_encode"):
             i = dlg.enc.findText("CPU (x264)")
             if i >= 0:
@@ -6482,14 +6483,12 @@ class MainWindow(QMainWindow):
         opts = {"hevc": dlg.hevc(), "target_mb": dlg.target_mb(), "background": dlg.background()}
         if abs(dlg.loudness() - self.project.loudness) > 0.01:
             self.project.loudness = dlg.loudness(); self.dirty = True
-        ext = E.FORMATS[fmt]["ext"]
-        base = self._default_name()
-        default = os.path.join(self.settings.value("export_dir", "") or os.path.expanduser("~/Videos"), base + ext)
-        out, _ = QFileDialog.getSaveFileName(self, "Export to", default, f"{fmt} (*{ext})")
-        if not out:
+        out = dlg.out_path()
+        try:
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+        except OSError as ex:
+            QMessageBox.warning(self, APP_NAME, f"Can't save in that folder:\n{ex}")
             return
-        if not out.lower().endswith(ext):
-            out += ext
         self.settings.setValue("export_dir", os.path.dirname(out))
         proj = copy.deepcopy(self.project)
         proj.width, proj.height, proj.fps = w, h, fps

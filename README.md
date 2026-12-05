@@ -213,6 +213,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   at the top of the Audio tab that set noise reduction, Enhance voice, bass, treble, reverb and voice effect together
 - **Volume line**: select a clip and drag its yellow volume line; double-click to add points, right-click a point to remove it
 - **Loudness** on export: −14 LUFS for YouTube / TikTok / Instagram, −16 for podcasts, −23 for TV
+- **Name and folder in the Export window**: type the video's name (it starts as the project name) and pick the
+  folder with *Change…* — *Export* then saves straight away, no second save window. The file ending follows the format,
+  the last folder is remembered, and you're warned when a file with that name is already there
 - **Export** to MP4, MOV, MKV (H.264), WebM (VP9), GIF, or MP3 audio, with a progress bar and cancel
 - **New track on the fly**: drag a clip (or a file from the media bin) above the top track and a new track
   opens there for it
