@@ -4526,6 +4526,134 @@ class MainWindow(QMainWindow):
                 self.ensure_cutout(nxt)
                 break
 
+    # ---- motion tracking: a sticker / title / overlay follows something in the main video
+    def _main_picture_tf(self, mc, local):
+        """(map, unmap) between a main clip's picture (fractions of its cropped picture) and the canvas (pixels)
+        at `local` seconds into it — the same fit, reframe, turn and zoom as the preview."""
+        pv = self.preview
+        W, H = pv.W, pv.H
+        S = picture_aspect(mc)
+        pw, ph = (W, W / S) if S > W / H else (H * S, H)
+        deck = pv.decks[0]
+        frame, zoom = deck._motion_tf(mc, local)
+        tf = frame * deck._turn(mc, local) * zoom
+        inv, ok = tf.inverted()
+
+        def fwd(fx, fy):
+            q = tf.map(QPointF((W - pw) / 2 + fx * pw, (H - ph) / 2 + fy * ph))
+            return q.x(), q.y()
+
+        def back(x, y):
+            q = inv.map(QPointF(x, y)) if ok else QPointF(x, y)
+            return (q.x() - (W - pw) / 2) / pw, (q.y() - (H - ph) / 2) / ph
+        return fwd, back, pw / W, ph / H
+
+    def follow_motion(self, ref=None, quiet=False):
+        """The selected overlay (sticker, title, picture) follows what is under it in the main video, from the
+        playhead to the end of the overlay or of that video clip: x / y keyframes. Returns the number of keys."""
+        tl = self.timeline
+        ref = ref or tl.sel
+        c = tl.clip_of(ref) if ref is not None else None
+        if c is None or ref[0] < 0:
+            self.statusBar().showMessage("Select a sticker, title or overlay clip first", 3000)
+            return 0
+        t0 = max(self.t, c.start)
+        idx, ms = self.project.clip_at(t0)
+        mc = self.project.clips[idx] if 0 <= idx < len(self.project.clips) else None
+        if mc is None or mc.kind != "video":
+            self.statusBar().showMessage("There's no video on the main track under it at the playhead", 4000)
+            return 0
+        self.pause()
+        local0 = max(0.0, min(t0 - ms, mc.duration - 0.1))
+        W, H = self.preview.W, self.preview.H
+        lo = t0 - c.start
+        cx, cy = W * E.kf_value(c, "x", lo, c.pip_x), H * E.kf_value(c, "y", lo, c.pip_y)
+        fwd0, back0, pwf, phf = self._main_picture_tf(mc, local0)
+        fx, fy = back0(cx, cy)
+        if not (0.0 <= fx <= 1.0 and 0.0 <= fy <= 1.0):
+            self.statusBar().showMessage("Put it over the picture first (it's outside the video)", 4000)
+            return 0
+        probe = copy.deepcopy(mc)
+        probe.keyframes = {k: v for k, v in (mc.keyframes or {}).items() if k not in ("mask_x", "mask_y")}
+        sz = 0.14
+        probe.mask_w, probe.mask_h = sz, sz * (pwf * W) / max(1.0, phf * H)
+        probe.mask_x, probe.mask_y = min(1 - sz / 2, max(sz / 2, fx)), min(1 - probe.mask_h / 2, max(probe.mask_h / 2, fy))
+        # don't follow past the end of the overlay
+        end_local = min(mc.duration, (c.start + c.duration) - ms)
+        probe.out_point = min(mc.out_point, mc.src_at(max(local0 + 0.2, end_local)))
+        dlg = None if quiet else QProgressDialog("Following it through the video…", "Cancel", 0, 100, self)
+        if dlg is not None:
+            dlg.setWindowTitle("Follow something"); dlg.setMinimumDuration(400); dlg.setWindowModality(Qt.WindowModal)
+        stop = [False]
+
+        def prog(f):
+            if dlg is not None:
+                dlg.setValue(int(f * 100)); QApplication.processEvents()
+                stop[0] = stop[0] or dlg.wasCanceled()
+        try:
+            pts = X.track_region(probe, local0, prog, lambda: stop[0])
+        except X.Cancelled:
+            pts = []
+        except Exception:
+            log(f"follow failed: {traceback.format_exc()}"); pts = []
+        if dlg is not None:
+            dlg.close()
+        if len(pts) < 2:
+            if not stop[0]:
+                self.statusBar().showMessage("Couldn't follow that — put it over something with clear detail", 4000)
+            return 0
+        # where the tracked spot started vs the overlay's centre (keep the overlay where you put it)
+        sx, sy = fwd0(pts[0][1], pts[0][2])
+        offx, offy = cx - sx, cy - sy
+        keys_x, keys_y = [], []
+        for lt, px, py in pts:
+            lt, px, py = float(lt), float(px), float(py)
+            ot = ms + lt - c.start                      # time in the overlay
+            if ot < lo - 0.02 or ot > c.duration + 0.02:
+                continue
+            fwd, _b, _w, _h = self._main_picture_tf(mc, lt)
+            X_, Y_ = fwd(px, py)
+            keys_x.append([round(max(0.0, ot), 3), round((X_ + offx) / W, 4)])
+            keys_y.append([round(max(0.0, ot), 3), round((Y_ + offy) / H, 4)])
+        if len(keys_x) < 2:
+            return 0
+        self.snapshot()
+        c = tl.clip_of(ref)
+        if c.keyframes is None:
+            c.keyframes = {}
+        for prop, keys in (("x", keys_x), ("y", keys_y)):
+            keep = [k for k in c.keyframes.get(prop, []) if k[0] < lo - 0.02]
+            c.keyframes[prop] = keep + keys
+        self.dirty = True
+        self._refresh_all()
+        self.reload_preview()
+        self.statusBar().showMessage(f"It follows that to {fmt_time(c.start + keys_x[-1][0])} "
+                                     f"({len(keys_x)} position keys) — drag it on the preview to fix a spot", 6000)
+        return len(keys_x)
+
+    SOUND_FIELDS = ("denoise", "voice_enhance", "dehum", "level", "voice_fx", "reverb", "pitch", "bass", "treble")
+
+    def sound_to_track(self, ref=None):
+        """Copy the selected clip's sound clean-up and effects to every clip on its track."""
+        tl = self.timeline
+        ref = ref or tl.sel
+        c = tl.clip_of(ref) if ref is not None else None
+        if c is None:
+            return 0
+        clips = self.project.clips if ref[0] == -1 else self.project.tracks[ref[0]].clips
+        others = [x for x in clips if x is not c and x.kind in ("video", "audio") and (x.has_audio or x.kind == "audio")]
+        if not others:
+            self.statusBar().showMessage("There are no other clips with sound on this track", 3000)
+            return 0
+        self.snapshot()
+        for x in others:
+            for k in self.SOUND_FIELDS:
+                setattr(x, k, copy.deepcopy(getattr(c, k)))
+        self.dirty = True
+        self._refresh_all()
+        self.statusBar().showMessage(f"Sound settings copied to {len(others)} other clip(s) on this track", 4000)
+        return len(others)
+
     # ---- mask tracking
     def track_mask(self):
         c = self.props.clip

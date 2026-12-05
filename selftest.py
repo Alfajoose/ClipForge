@@ -712,6 +712,7 @@ def run_selftest(app, win, app_module) -> None:
             colour_home_test()
             text_track_test()
             pc_check_test()
+            follow_sound_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1880,6 +1881,42 @@ def run_selftest(app, win, app_module) -> None:
             mp.deleteLater()
         finally:
             S_.can_reach_models = real_reach
+
+    def follow_sound_test():
+        """A sticker follows something in the main video; hum removal, levelling, sound settings for a whole track."""
+        import ui_base as B_
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); win._refresh_all()
+        mv = os.path.join(work, "movebox.mp4")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:d=3:r=30", "-f", "lavfi",
+                     "-i", "color=c=white:s=80x80:d=3:r=30", "-f", "lavfi", "-i", "sine=f=50:d=3",
+                     "-filter_complex", "[0:v]eq=brightness=-0.3[b];[b][1:v]overlay=x='200+t*200':y='300+t*40'[v]",
+                     "-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", mv])
+        win.add_to_timeline([mv]); app.processEvents()
+        win.seek(0.2); win.add_sticker(B_.STICKERS[0][0], x=280 / 1280, y=348 / 720)
+        ref = win.timeline.sel
+        n = win.follow_motion(ref, quiet=True)
+        c = win.timeline.clip_of(ref)
+        kx = (c.keyframes or {}).get("x", [])
+        ok = n >= 2 and kx and all(isinstance(v, float) for k in kx for v in k)
+        T = c.start + kx[-1][0] if kx else 0
+        check(ok and abs(kx[-1][1] * 1280 - (240 + T * 200)) < 45,
+              f"a sticker follows a moving thing in the video ({n} keys, last x {kx[-1] if kx else None} at {T:.2f}s)")
+        m = P.clips[0]
+        m.dehum, m.level = 50, True
+        ch = ",".join(E.clean_chain(m))
+        check("bandreject=f=50" in ch and "bandreject=f=100" in ch and "dynaudnorm" in ch,
+              "hum removal and levelling reach the sound filters")
+        out = os.path.join(work, "dehum.wav")
+        r = E.run_quiet([ff, "-y", "-v", "error", "-i", mv, "-af", ",".join(["aresample=48000"] + E.clean_chain(m)), out])
+        check(r.returncode == 0 and os.path.isfile(out), "ffmpeg accepts the hum and levelling filters")
+        win.add_to_timeline([mv]); app.processEvents()
+        win.timeline.sel = (-1, 0); win._selection_changed()
+        win.props.set_clip(m, "main"); app.processEvents()
+        check(win.props.dehum.currentIndex() == 1 and win.props.level.isChecked(), "the panel shows hum removal and levelling")
+        n2 = win.sound_to_track((-1, 0))
+        check(n2 == 1 and P.clips[1].dehum == 50 and P.clips[1].level, "sound settings copied to the whole track")
+        P.clips.clear(); P.tracks.clear(); win._refresh_all()
 
     def pc_check_test():
         """Help → Check my PC and Make a problem report."""

@@ -212,6 +212,19 @@ class PropertiesPanel(QWidget):
         self.enhance = QCheckBox("Enhance voice")
         self.enhance.setToolTip("Cuts low rumble, evens out loud and quiet words, adds clarity")
         f.addRow("", self.enhance)
+        self.dehum = QComboBox(); self.dehum.addItems(["Off", "50 Hz (Europe, Africa, Asia, Australia)",
+                                                        "60 Hz (Americas, parts of Asia)"])
+        self.dehum.setToolTip("Removes the low buzz from mains power (cables, lights, cheap mics).\n"
+                              "Pick the mains frequency where it was recorded.")
+        f.addRow("Remove hum", self.dehum)
+        self.level = QCheckBox("Even out loud and quiet parts")
+        self.level.setToolTip("Brings quiet words up and loud ones down, so the whole clip is easy to hear")
+        f.addRow("", self.level)
+        self.whole_track_b = QPushButton("Use these sound settings for the whole track")
+        self.whole_track_b.setToolTip("Copies noise reduction, voice enhance, hum removal, levelling, effects, "
+                                      "bass and treble to every clip on this clip's track")
+        self.whole_track_b.clicked.connect(lambda: self.window().sound_to_track())
+        f.addRow(self.whole_track_b)
         self.listen_b = QPushButton("▶  Listen")
         self.listen_b.setToolTip("Plays 8 seconds from the playhead with the clean-up applied")
         self.listen_b.clicked.connect(lambda: self.window().listen_clean())
@@ -284,6 +297,11 @@ class PropertiesPanel(QWidget):
             pg.addWidget(b)
         self.pip_presets = presets
         f.addRow(presets)
+        self.follow_b = QPushButton(make_icon("track"), "  Follow something in the video")
+        self.follow_b.setToolTip("Put it over a face or object at the playhead, then click: it moves with that thing "
+                                 "to the end (position keyframes you can fix by dragging)")
+        self.follow_b.clicked.connect(lambda: self.window().follow_motion())
+        f.addRow(self.follow_b)
         lay.addWidget(g)
         self.pip_box = g
 
@@ -539,7 +557,7 @@ class PropertiesPanel(QWidget):
                                "mask_amount", "mask_feather"), ("mask_x", "mask_y"), (self.mask_x, self.mask_y)),
               self.cut_box: (("bg_remove", "bg_color"), (), ()),
               self.reframe_box: (("reframe", "reframe_x", "reframe_y"), ("rx", "ry"), (self.rf_x, self.rf_y)),
-              self.audio_box: (("volume", "muted", "denoise", "voice_enhance"), ("volume",), (self.vol,)),
+              self.audio_box: (("volume", "muted", "denoise", "voice_enhance", "dehum", "level"), ("volume",), (self.vol,)),
               self.fade_box: (("fade_in", "fade_out"), (), ()),
               self.trans_box: (("transition", "transition_duration"), (), ()),
               self.pip_box: (("pip_x", "pip_y", "pip_scale", "opacity", "angle"), ("x", "y", "scale", "opacity", "angle"),
@@ -593,6 +611,8 @@ class PropertiesPanel(QWidget):
         self.denoise.valueChanged.connect(self._commit)
         self.apreset.activated.connect(self._apply_audio_preset)
         self.enhance.toggled.connect(self._commit)
+        self.dehum.currentIndexChanged.connect(self._commit)
+        self.level.toggled.connect(self._commit)
         self.key_on.toggled.connect(self._commit)
         self.key_sim.valueChanged.connect(self._commit)
         self.key_blend.valueChanged.connect(self._commit)
@@ -855,6 +875,8 @@ class PropertiesPanel(QWidget):
         self.denoise.setValue(int(round(clip.denoise * 100)))
         self.denoise_lbl.setText("Off" if clip.denoise <= 0 else f"{int(round(clip.denoise * 100))}%")
         self.enhance.setChecked(clip.voice_enhance)
+        self.dehum.setCurrentIndex({50: 1, 60: 2}.get(int(getattr(clip, "dehum", 0) or 0), 0))
+        self.level.setChecked(bool(getattr(clip, "level", False)))
         self.apreset.setCurrentText(E.audio_preset_of(clip))
         self.zoom_s.setValue(clip.zoom * 100); self.panx.setValue(clip.pan_x * 100); self.pany.setValue(clip.pan_y * 100)
         for i in range(self.looks.count()):
@@ -1216,6 +1238,8 @@ class PropertiesPanel(QWidget):
         c.muted = self.mute.isChecked()
         c.denoise = self.denoise.value() / 100.0
         c.voice_enhance = self.enhance.isChecked()
+        c.dehum = (0, 50, 60)[self.dehum.currentIndex()]
+        c.level = self.level.isChecked()
         self.denoise_lbl.setText("Off" if c.denoise <= 0 else f"{self.denoise.value()}%")
         c.fade_in, c.fade_out = self.fin.value(), self.fout.value()
         c.brightness, c.contrast, c.saturation = self.bright.value(), self.contrast.value(), self.sat.value()

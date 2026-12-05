@@ -1652,6 +1652,8 @@ class Clip:
     # audio clean-up
     denoise: float = 0.0          # 0 = off .. 1 = strongest background-noise reduction
     voice_enhance: bool = False   # rumble filter + gentle compression + presence boost
+    dehum: int = 0                # remove mains hum: 0 = off, 50 or 60 (Hz, with its harmonics)
+    level: bool = False           # even out loud and quiet parts (speech leveller)
     # audio effects
     voice_fx: str = "None"        # see VOICE_FX
     pitch: float = 0.0            # semitones up (+) or down (-), the speed stays the same
@@ -2876,6 +2878,9 @@ LOUDNESS = {"Off": 0.0, "YouTube / TikTok / Instagram (−14 LUFS)": -14.0,
 def clean_chain(c) -> list:
     """Noise reduction / voice enhancement filters for a clip's audio."""
     a = []
+    hz = int(getattr(c, "dehum", 0) or 0)
+    if hz in (50, 60):                 # notch the hum and its first harmonics
+        a += [f"bandreject=f={hz * k}:width_type=q:w=12" for k in (1, 2, 3, 4)]
     if c.voice_enhance:
         a.append("highpass=f=80")
     if c.denoise > 0.001:
@@ -2885,6 +2890,9 @@ def clean_chain(c) -> list:
         a.append("acompressor=threshold=-21dB:ratio=3:attack=8:release=180:makeup=2")
         a.append("equalizer=f=3200:t=q:w=1.1:g=3")
         a.append("alimiter=limit=0.95")
+    if getattr(c, "level", False):     # quiet words up, loud ones down (works on the whole clip as it plays)
+        a.append("dynaudnorm=f=250:g=15:p=0.9:m=8")
+        a.append("alimiter=limit=0.97")
     return a
 
 
@@ -3240,7 +3248,8 @@ def _splittable(c) -> bool:
 def _stateful_audio(c) -> bool:
     """Sound effects that carry over time (echo tails, adaptive noise reduction, compression)."""
     return c.kind in ("video", "audio") and c.has_audio and not c.muted and (
-        c.reverb > 0.01 or bool(VOICE_FX.get(c.voice_fx)) or abs(getattr(c, "pitch", 0.0)) > 0.05 or c.denoise > 0.001 or bool(c.voice_enhance))
+        c.reverb > 0.01 or bool(VOICE_FX.get(c.voice_fx)) or abs(getattr(c, "pitch", 0.0)) > 0.05 or c.denoise > 0.001 or bool(c.voice_enhance)
+        or int(getattr(c, "dehum", 0) or 0) in (50, 60) or bool(getattr(c, "level", False)))
 
 
 def _inside_clip_ok(c, s0: float, t: float, strict: bool) -> bool:
