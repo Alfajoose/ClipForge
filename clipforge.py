@@ -768,6 +768,7 @@ class MainWindow(QMainWindow):
         self.timeline.aboutToEdit.connect(self.snapshot)
         self.timeline.edited.connect(self._clip_edited)
         self.timeline.filesDropped.connect(self.on_files_dropped)
+        self.timeline.stickerDropped.connect(lambda name, ti, t: self.add_sticker(name, t=t, track=ti))
         self.timeline.addTrackRequested.connect(self.add_track_menu)
         self.timeline.trackAction.connect(self.on_track_action)
         self.timeline.lockedClicked.connect(self._on_locked_click)
@@ -1718,9 +1719,10 @@ class MainWindow(QMainWindow):
         tl_.addWidget(text_stack, 1)
         # Stickers
         stick, stl = page_box()
-        stl.addWidget(hint("Click a sticker to add it at the playhead — it pops in. "
-                           "Drag it on the preview to move it, use the corners or the mouse wheel to resize."))
-        self.sticker_list = side_card_list(84, 84, 100, 112)
+        stl.addWidget(hint("Drag a sticker onto the preview to drop it right there, or onto the timeline at "
+                           "the time you want. A click adds it at the playhead. It pops in — "
+                           "drag it on the preview to move it, use the corners or the mouse wheel to resize."))
+        self.sticker_list = side_card_list(84, 84, 100, 112, drag_mime=STICKER_MIME)
         self.sticker_list.itemClicked.connect(lambda it: self.add_sticker(it.data(Qt.UserRole)))
         stl.addWidget(self.sticker_list, 1)
         # Captions
@@ -1825,15 +1827,18 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"“{name}” title added — type your words in the panel on the right, "
                                      "drag it on the preview to move it", 5000)
 
-    def _place_overlay(self, c, label="Text"):
-        """Put clip c (start already set) on a free video track, adding a track if every one is busy."""
-        ti = self._free_track("video", c.start, c.duration)
+    def _place_overlay(self, c, label="Text", prefer=None):
+        """Put clip c (start already set) on a free track of its own sort — text on a Text track, stickers on a
+        Stickers track — adding one on top if every one is busy."""
+        if c.kind == "text":
+            role = "caption" if label == "Captions" else "text"
+        else:
+            role = "sticker" if label == "Stickers" else ""
+        ti = self._free_track("video", c.start, c.duration, prefer=prefer, role=role)
+        if ti is None and role == "caption":      # extra captions can go on any text track
+            ti = self._free_track("video", c.start, c.duration, role="text")
         if ti is None:
-            names = {tr.name for tr in self.project.tracks}
-            n, name = 1, label
-            while name in names:
-                n += 1; name = f"{label} {n}"
-            self.project.tracks.append(E.Track(kind="video", name=name))
+            self.project.tracks.append(E.new_track(self.project, "video", role))
             ti = len(self.project.tracks) - 1
         lst = self.project.tracks[ti].clips
         lst.append(c); lst.sort(key=lambda x: x.start)
@@ -1850,12 +1855,27 @@ class MainWindow(QMainWindow):
             c.fade_out = min(0.3, dur / 4)
         return c
 
-    def add_sticker(self, name):
+    def add_sticker(self, name, t=None, track=None, x=0.5, y=0.5):
+        """Add a sticker at time t (the playhead when None) at (x, y) on the picture; track: a track to try first
+        (a sticker dragged onto a track row)."""
+        if not name:
+            return
         self.pause()
         self.snapshot()
-        c = self._sticker_clip(name, self.t)
-        ref = self._place_overlay(c, "Stickers")
+        t = self.t if t is None else max(0.0, t)
+        c = self._sticker_clip(name, t, x=x, y=y)
+        prefer = track if track is not None and track >= 0 else None
+        ref = None
+        if prefer is not None and prefer < len(self.project.tracks):
+            tr = self.project.tracks[prefer]
+            if self._free_track("video", c.start, c.duration, prefer=prefer, role=tr.role) == prefer:
+                tr.clips.append(c); tr.clips.sort(key=lambda x: x.start)
+                ref = (prefer, tr.clips.index(c))
+        if ref is None:
+            ref = self._place_overlay(c, "Stickers")
         self.timeline.sel = ref
+        if t != self.t:
+            self.seek(t)
         self._refresh_all()
         self.timeline.ensure_row_visible(ref[0])
         self.statusBar().showMessage(f"“{name}” sticker added — drag it on the preview to move it, "
@@ -1886,7 +1906,7 @@ class MainWindow(QMainWindow):
                     setattr(c, k, v)
             if "font" not in it and c.kind == "text":
                 c.font = PF.get(self.settings, "text_font")
-            ref = self._place_overlay(c)
+            ref = self._place_overlay(c, "Stickers" if "sticker" in st else "Text")
             first = first or ref
         return first
 
@@ -2012,7 +2032,7 @@ class MainWindow(QMainWindow):
         vids = [i for i, tr in enumerate(self.project.tracks) if tr.kind == "video"]
         top = vids[-1] if vids else None
         tr = self.project.tracks[top] if top is not None else None
-        if tr is None or tr.locked or tr.hidden or any(
+        if tr is None or tr.role or tr.locked or tr.hidden or any(
                 not (x.start + x.duration <= c.start + 1e-3 or x.start >= c.start + c.duration - 1e-3) for x in tr.clips):
             names = {t_.name for t_ in self.project.tracks}
             n, name = 1, "Adjustment"
@@ -2613,6 +2633,12 @@ class MainWindow(QMainWindow):
         """Place media on extra track ti starting at time t (one after another)."""
         infos = self.import_files(paths)
         tr = self.project.tracks[ti]
+        if tr.role in ("text", "caption") and any(i.kind != "audio" for i in infos):
+            if snapshot:
+                self.snapshot(); snapshot = False
+            self.project.tracks.append(E.new_track(self.project, "video"))
+            ti = len(self.project.tracks) - 1; tr = self.project.tracks[ti]
+            self.statusBar().showMessage("Text tracks hold only text — the media went on a video track of its own", 4000)
         infos = [i for i in infos if (i.kind == "audio" or tr.kind == "audio" and i.has_audio)
                  or (tr.kind == "video" and i.kind != "audio")]
         if not infos:
@@ -2632,15 +2658,15 @@ class MainWindow(QMainWindow):
         self._refresh_all()
         self.timeline.ensure_row_visible(ti)
 
-    def add_track(self, kind: str, snapshot: bool = True) -> int:
+    def add_track(self, kind: str, snapshot: bool = True, role: str = "") -> int:
         if snapshot:
             self.snapshot()
-        n = sum(1 for t in self.project.tracks if t.kind == kind) + (2 if kind == "video" else 1)
-        self.project.tracks.append(E.Track(kind=kind, name=f"{'Video' if kind == 'video' else 'Audio'} {n}"))
+        self.project.tracks.append(E.new_track(self.project, kind, role))
         self._refresh_all()
         ti = len(self.project.tracks) - 1
         self.timeline.ensure_row_visible(ti)
         self.statusBar().showMessage(
+            "Text track added — titles and text go here (Add text puts them on it)" if role == "text" else
             "Video track added — clips on it play on top of the main video (picture-in-picture, logos, B-roll)"
             if kind == "video" else "Audio track added — for voice-overs and sound effects", 5000)
         return ti
@@ -2649,6 +2675,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QCursor
         menu = QMenu(self)
         menu.addAction("🎞  Add video track  (overlay / picture-in-picture)", lambda: self.add_track("video"))
+        menu.addAction("🅣  Add text track  (titles and text)", lambda: self.add_track("video", role="text"))
         menu.addAction("🔊  Add audio track  (voice-over / sound effects)", lambda: self.add_track("audio"))
         menu.exec(QCursor.pos())
 
@@ -2890,13 +2917,16 @@ class MainWindow(QMainWindow):
     def _is_internal(self, path):
         return os.path.abspath(path).startswith(os.path.abspath(LOG_DIR))
 
-    def _free_track(self, kind, t, dur, prefer=None):
-        """Index of a `kind` track with nothing in [t, t+dur), or None."""
+    def _free_track(self, kind, t, dur, prefer=None, role=None):
+        """Index of a `kind` track with nothing in [t, t+dur), or None. role: only tracks of that role
+        ("text", "sticker", "caption", "" = plain video)."""
         order = list(range(len(self.project.tracks)))
         if prefer is not None and 0 <= prefer < len(order):
             order.remove(prefer); order.insert(0, prefer)
         for i in order:
             tr = self.project.tracks[i]
+            if role is not None and tr.role != role:
+                continue
             if tr.kind == kind and not tr.locked and all(c.start + c.duration <= t + 1e-3 or c.start >= t + dur - 1e-3
                                        for c in tr.clips):
                 return i
@@ -2908,15 +2938,9 @@ class MainWindow(QMainWindow):
         c.font = PF.get(self.settings, "text_font")
         t = self.t
         self.snapshot()
-        ti = self._free_track("video", t, c.duration)
-        if ti is None:
-            n = sum(1 for tr in self.project.tracks if tr.kind == "video") + 2
-            self.project.tracks.append(E.Track(kind="video", name=f"Text {n}" if n > 2 else "Text"))
-            ti = len(self.project.tracks) - 1
         c.start = t
-        lst = self.project.tracks[ti].clips
-        lst.append(c); lst.sort(key=lambda x: x.start)
-        self.timeline.sel = (ti, lst.index(c))
+        ti, ci = self._place_overlay(c, "Text")
+        self.timeline.sel = (ti, ci)
         self._refresh_all()
         self.timeline.ensure_row_visible(ti)
         self.props.text.setFocus(); self.props.text.selectAll()
@@ -2965,12 +2989,15 @@ class MainWindow(QMainWindow):
                 continue
             c = e["clip"].copy(); c.group = fresh(c.group)
             c.start = t + e["offset"]
-            ti = e["track"] if (0 <= e["track"] < len(proj.tracks) and proj.tracks[e["track"]].kind == e["kind"]) else None
-            if ti is None or self._free_track(e["kind"], c.start, c.duration, prefer=ti) != ti:
-                ti = self._free_track(e["kind"], c.start, c.duration, prefer=ti)
+            ti = e["track"] if (0 <= e["track"] < len(proj.tracks) and proj.tracks[e["track"]].kind == e["kind"]
+                                and E.track_takes(proj.tracks[e["track"]], c)) else None
+            role = ("text" if c.kind == "text" else "") if e["kind"] == "video" else None
+            if ti is not None:
+                role = proj.tracks[ti].role
+            if ti is None or self._free_track(e["kind"], c.start, c.duration, prefer=ti, role=role) != ti:
+                ti = self._free_track(e["kind"], c.start, c.duration, prefer=ti, role=role)
             if ti is None:
-                n = sum(1 for tr in proj.tracks if tr.kind == e["kind"]) + (2 if e["kind"] == "video" else 1)
-                proj.tracks.append(E.Track(kind=e["kind"], name=f"{e['kind'].capitalize()} {n}"))
+                proj.tracks.append(E.new_track(proj, e["kind"], role or ""))
                 ti = len(proj.tracks) - 1
             proj.tracks[ti].clips.append(c)
             proj.tracks[ti].clips.sort(key=lambda x: x.start)
@@ -3622,9 +3649,9 @@ class MainWindow(QMainWindow):
             emoji = self.settings.value("caption_emoji", "false") == "true"
         self.snapshot()
         tracks = self.project.tracks
-        ti = next((i for i, t in enumerate(tracks) if t.kind == "video" and t.name == "Captions"), None)
+        ti = next((i for i, t in enumerate(tracks) if t.kind == "video" and (t.role == "caption" or t.name == "Captions")), None)
         if ti is None:
-            ti = self.add_track("video", snapshot=False)
+            ti = self.add_track("video", snapshot=False, role="caption")
             tracks[ti].name = "Captions"
         else:
             tracks[ti].clips.clear()

@@ -1078,9 +1078,39 @@ class _FitGrid(QListWidget):
                 it.setSizeHint(QSize(cw - 4, int(gh + (ih * k - ih)) - 4))
 
 
-def side_card_list(icon_w=112, icon_h=64, grid_w=128, grid_h=94) -> QListWidget:
-    """An icon grid for the side panel (filters, text styles, stickers)."""
-    lw = _FitGrid(icon_w, icon_h, grid_w, grid_h)
+class _DragCards(object):
+    """Mix-in for a side-panel grid whose cards can be dragged out (mime type + the card's picture)."""
+    drag_mime = ""
+
+    def mimeData(self, items):
+        md = QMimeData()
+        if items:
+            md.setData(self.drag_mime, str(items[0].data(Qt.UserRole)).encode())
+        return md
+
+    def startDrag(self, actions):
+        items = self.selectedItems()
+        if not items:
+            return
+        from PySide6.QtGui import QDrag
+        drag = QDrag(self)
+        drag.setMimeData(self.mimeData(items))
+        pm = items[0].icon().pixmap(self.iconSize())
+        if not pm.isNull():
+            drag.setPixmap(pm)
+            drag.setHotSpot(QPoint(pm.width() // 2, pm.height() // 2))
+        drag.exec(Qt.CopyAction, Qt.CopyAction)
+
+
+def side_card_list(icon_w=112, icon_h=64, grid_w=128, grid_h=94, drag_mime="") -> QListWidget:
+    """An icon grid for the side panel (filters, text styles, stickers). With drag_mime its cards can
+    be dragged out (the drop target reads the card's UserRole data from that mime type)."""
+    if drag_mime:
+        cls = type("_DragGrid", (_DragCards, _FitGrid), {"drag_mime": drag_mime})
+        lw = cls(icon_w, icon_h, grid_w, grid_h)
+        lw.setDragEnabled(True); lw.setDragDropMode(QAbstractItemView.DragOnly)
+    else:
+        lw = _FitGrid(icon_w, icon_h, grid_w, grid_h)
     lw.setViewMode(QListView.IconMode); lw.setMovement(QListView.Static); lw.setResizeMode(QListView.Adjust)
     lw.setIconSize(QSize(icon_w, icon_h)); lw.setGridSize(QSize(grid_w, grid_h)); lw.setWrapping(True)
     lw.setSpacing(2); lw.setUniformItemSizes(True); lw.setWordWrap(True)
@@ -1467,6 +1497,7 @@ class MediaBin(QListWidget):
 
 # =========================================================================== transitions list
 TRANSITION_MIME = "application/x-clipforge-transition"
+STICKER_MIME = "application/x-clipforge-sticker"     # a sticker dragged from the Stickers panel
 
 
 def _scene(p, w, h, which):

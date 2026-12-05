@@ -702,6 +702,7 @@ def run_selftest(app, win, app_module) -> None:
             prefs_test()
             critique_test()
             colour_home_test()
+            text_track_test()
             batch4_test()
         win.run_export(sp, so, "MP4 (H.264)", "Fast", on_finished=guarded_cb(done))
 
@@ -1851,6 +1852,66 @@ def run_selftest(app, win, app_module) -> None:
             mp.deleteLater()
         finally:
             S_.can_reach_models = real_reach
+
+    def text_track_test():
+        """Text goes on Text tracks (never video tracks), stickers on their own track, stickers drag and drop."""
+        import ui_base
+        P = win.project
+        P.clips.clear(); P.tracks.clear(); win._refresh_all()
+        pic = os.path.join(work, "tt_pic.png")
+        E.run_quiet([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:d=1", "-frames:v", "1", pic])
+        P.clips.append(E.Clip(path=pic, kind="image", src_duration=3600.0, has_audio=False, in_point=0.0,
+                              out_point=8.0, src_w=320, src_h=180))
+        P.tracks.append(E.Track(kind="video", name="Video 2", clips=[]))       # a plain overlay track, empty
+        win._refresh_all()
+        win.seek(1.0); win.add_text()
+        ti, _ci = win.timeline.sel
+        check(P.tracks[ti].role == "text" and P.tracks[ti].name.startswith("Text"),
+              f"Add text makes a Text track instead of using the empty video track ({P.tracks[ti].name})")
+        check(not P.tracks[0].clips, "the empty video track stays free of text")
+        win.seek(1.0); win.add_text()
+        ti2, _ = win.timeline.sel
+        check(ti2 != ti and P.tracks[ti2].role == "text", "overlapping text gets a second Text track")
+        win.seek(5.0); win.add_text()
+        check(win.timeline.sel[0] == ti, "later text reuses the first Text track")
+        name = ui_base.STICKERS[0][0]
+        win.seek(2.0); win.add_sticker(name)
+        si = win.timeline.sel[0]
+        check(P.tracks[si].role == "sticker" and P.tracks[si].name.startswith("Sticker"),
+              "stickers go on a Stickers track of their own")
+        txt = P.tracks[ti].clips[0]; img = P.tracks[si].clips[0]
+        check(not E.track_takes(P.tracks[ti], img) and E.track_takes(P.tracks[ti], txt),
+              "a Text track takes text but not pictures")
+        check(not E.track_takes(P.tracks[0], txt) and E.track_takes(P.tracks[0], img),
+              "a video track takes pictures but not text")
+        n0 = len(P.tracks)
+        win.add_to_track([pic], ti, 0.0)
+        check(len(P.tracks) == n0 + 1 and P.tracks[-1].role == "" and P.tracks[-1].clips
+              and all(c.kind == "text" for c in P.tracks[ti].clips),
+              "a picture dropped on a Text track goes on a video track instead")
+        check(win.timeline._file_target(QPointF(win.timeline.x_of(1.0), win.timeline.row_for(ti)["y"] + 5), [pic])[0] == -3,
+              "the timeline shows media dropped on a Text track landing on a new track")
+        # stickers drag and drop
+        it = win.sticker_list.item(0)
+        md = win.sticker_list.mimeData([it])
+        check(md.hasFormat(ui_base.STICKER_MIME) and bytes(md.data(ui_base.STICKER_MIME)).decode() == it.data(Qt.UserRole),
+              "sticker cards can be dragged")
+        win.timeline.stickerDropped.emit(name, -3, 6.0)
+        c = win.timeline.clip_of(win.timeline.sel)
+        check(c is not None and abs(c.start - 6.0) < 1e-6 and P.tracks[win.timeline.sel[0]].role == "sticker",
+              "a sticker dropped on the timeline starts where it was dropped")
+        win.seek(3.0); win.add_sticker(name, x=0.2, y=0.8)
+        c = win.timeline.clip_of(win.timeline.sel)
+        check(c is not None and abs(c.pip_x - 0.2) < 1e-6 and abs(c.pip_y - 0.8) < 1e-6,
+              "a sticker dropped on the preview lands where it was dropped")
+        check(win.preview.viewport().acceptDrops(), "the preview takes sticker drops")
+        # old projects: tracks get their role from their name and clips
+        d = P.to_dict()
+        for t_ in d["tracks"]:
+            t_.pop("role", None)
+        P2 = E.Project.from_dict(d)
+        check([t_.role for t_ in P2.tracks] == [t_.role for t_ in P.tracks], "older projects get track roles back")
+        P.clips.clear(); P.tracks.clear(); win._refresh_all()
 
     def colour_home_test():
         """Colour panel (white balance, light, detail, auto colour), start screen, animation preset cards."""

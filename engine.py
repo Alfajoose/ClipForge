@@ -1779,6 +1779,50 @@ def new_group_id() -> str:
     return uuid.uuid4().hex[:10]
 
 
+def infer_role(tr) -> str:
+    """The role of a track from a project saved before tracks had roles (by its name and what is on it)."""
+    if tr.kind != "video":
+        return ""
+    n = (tr.name or "").lower()
+    kinds = {c.kind for c in tr.clips}
+    if n.startswith("caption"):
+        return "caption"
+    if kinds == {"text"} or (not kinds and n.startswith(("text", "title"))):
+        return "text"
+    if n.startswith("sticker") and "text" not in kinds:
+        return "sticker"
+    return ""
+
+
+def track_takes(tr, c) -> bool:
+    """Can clip c go on track tr? Text and captions live on their own tracks; pictures and videos don't go there."""
+    if tr.kind == "audio":
+        return c.kind == "audio" or (c.kind == "video" and c.has_audio)
+    if c.kind == "audio":
+        return False
+    textual = tr.role in ("text", "caption")
+    if textual:
+        return c.kind == "text"
+    return c.kind != "text" or not tr.role and any(x.kind == "text" for x in tr.clips)
+
+
+def new_track(proj, kind="video", role=""):
+    """A new empty track with a fitting unused name: Video 2, Audio 1, Text, Text 2, Stickers, Captions..."""
+    base = {"text": "Text", "sticker": "Stickers", "caption": "Captions"}.get(role) if kind == "video" else None
+    names = {t.name for t in proj.tracks}
+    if base:
+        n, name = 1, base
+        while name in names:
+            n += 1; name = f"{base} {n}"
+    else:
+        label = "Video" if kind == "video" else "Audio"
+        n = sum(1 for t in proj.tracks if t.kind == kind and not t.role) + (2 if kind == "video" else 1)
+        name = f"{label} {n}"
+        while name in names:
+            n += 1; name = f"{label} {n}"
+    return Track(kind=kind, name=name, role=role if kind == "video" else "")
+
+
 @dataclass
 class Track:
     """An extra track. Video tracks are layered over the main track (later tracks on top);
@@ -1790,6 +1834,7 @@ class Track:
     hidden: bool = False
     duck: bool = False         # audio track: gets quieter under voice-overs (music tracks)
     locked: bool = False       # locked: its clips can't be selected, moved, trimmed or deleted
+    role: str = ""             # video tracks: "" (videos, photos, overlays) | "text" | "caption" | "sticker"
 
     def end(self) -> float:
         return max((c.start + c.duration for c in self.clips), default=0.0)
@@ -1976,7 +2021,10 @@ class Project:
             tracks.append(Track(kind=t.get("kind", "video"), name=t.get("name", ""),
                                 clips=[mk(c) for c in t.get("clips", [])],
                                 muted=t.get("muted", False), hidden=t.get("hidden", False),
-                                duck=t.get("duck", False), locked=t.get("locked", False)))
+                                duck=t.get("duck", False), locked=t.get("locked", False),
+                                role=t.get("role", "")))
+            if "role" not in t:
+                tracks[-1].role = infer_role(tracks[-1])
         p = cls(clips=clips, tracks=tracks)
         for k in ("music_path", "music_volume", "music_fade_out", "music_fade_in", "music_offset", "music_muted", "main_volume", "main_muted", "main_hidden", "main_locked", "music_locked", "width", "height", "fps", "markers", "bg_fill", "duck", "duck_level", "loudness", "sample_rate", "name", "media"):
             if k in d:
@@ -3307,7 +3355,7 @@ def segment_project(project, a: float, b: float):
         sub.clips.append(cc)
         prev = i
     for tr in project.tracks:
-        nt = Track(kind=tr.kind, name=tr.name, clips=[], muted=tr.muted, hidden=tr.hidden, duck=tr.duck)
+        nt = Track(kind=tr.kind, name=tr.name, clips=[], muted=tr.muted, hidden=tr.hidden, duck=tr.duck, role=tr.role)
         for c in tr.clips:
             s0, e0 = c.start, c.start + c.duration
             if e0 <= a + eps or s0 >= b - eps:

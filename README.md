@@ -139,6 +139,14 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Stickers**: hearts, stars, likes, fire, arrows, a highlight circle, *Subscribe*, *NEW!*, *Wow!* and more; they pop in
   and fade out, and can be moved and resized on the preview like any overlay. **Moving stickers** (beating heart, spinning
   star, bouncing arrow, ringing bell, twinkle, fire flicker) loop for as long as they last
+- **Drag and drop stickers**: drag a sticker from the Stickers panel onto the preview and it lands exactly where you
+  let go; drag it onto the timeline and it starts at that time (on the track row you drop it on, or a Stickers track of
+  its own). A click still adds it at the playhead
+- **Text tracks**: text and titles always go on a **Text** track, never on a video track — *Add text*, title styles and
+  templates put them there (a second Text track is added when the first is busy at that time). Videos and photos can't
+  be dragged onto a Text track (dropped there, they get a video track of their own), and text can't be dragged onto a
+  video track. Stickers get a **Stickers** track; captions keep their **Captions** track. The *+* track button also
+  offers *Add text track*. Older projects are sorted out when opened
 - **Moving overlays**: animated **GIFs** play and loop for the length of their clip, and **transparent video**
   (WebM with alpha, ProRes 4444, QuickTime Animation…) keeps its see-through parts — in the preview and the export
 - **Export presets** as one-click cards: YouTube 1080p / 4K, TikTok / Reels / Shorts, Instagram post and square,

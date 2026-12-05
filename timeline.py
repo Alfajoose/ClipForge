@@ -20,6 +20,7 @@ class Timeline(QWidget):
     aboutToEdit = Signal()     # take undo snapshot
     filesDropped = Signal(list, int, float)   # paths, track (-1 main, -2 music, -3 new track), index/time
     transitionRequested = Signal(int, str)    # cut index, xfade name ("" = open menu)
+    stickerDropped = Signal(str, int, float)  # sticker name, track (-3 = a sticker track of its own), time
     trackTransitionRequested = Signal(int, int, str)   # track, clip index, xfade name ("" = open menu)
     addTrackRequested = Signal()
     trackAction = Signal(int, str)            # track index, "hide" | "mute" | "delete" | "rename"
@@ -1683,6 +1684,8 @@ class Timeline(QWidget):
         tr = self.project.tracks[row["ti"]]
         if (tr.kind == "audio") != is_audio or tr.locked:
             return None
+        if row["ti"] != ref[0] and not E.track_takes(tr, c):
+            return None          # text only on text tracks; videos / pictures never on them
         t = self.snap_start(t0, c.duration, exclude=ref)
         return {"kind": "track", "ti": row["ti"], "time": t, "row": row}
 
@@ -2014,8 +2017,7 @@ class Timeline(QWidget):
             clip = proj.clips[src_i] if src_tr == -1 else proj.tracks[src_tr].clips[src_i]
             if target["kind"] == "new":
                 kind = "audio" if clip.kind == "audio" else "video"
-                n = sum(1 for t in proj.tracks if t.kind == kind) + (2 if kind == "video" else 1)
-                proj.tracks.append(E.Track(kind=kind, name=f"{kind.capitalize()} {n}"))
+                proj.tracks.append(E.new_track(proj, kind, "text" if clip.kind == "text" else ""))
                 target = {"kind": "track", "ti": len(proj.tracks) - 1, "time": target["time"]}
             # remove from source
             if src_tr == -1:
@@ -2086,13 +2088,30 @@ class Timeline(QWidget):
         tr = self.project.tracks[row["ti"]]
         if tr.locked:
             return None
+        if tr.role in ("text", "caption") and kinds != {"audio"}:
+            return (-3, t)        # text tracks only hold text: the media gets a video track of its own
         if tr.kind == "audio" and "audio" not in kinds and "video" not in kinds:
             return None
         if tr.kind == "video" and kinds == {"audio"}:
             return None
         return (row["ti"], t)
 
+    def _sticker_target(self, pos):
+        """(track, time) for a sticker dropped at pos: a free sticker / overlay track row, else -3 (its own track)."""
+        t = self.t_of(max(pos.x(), self.HEADER))
+        self._drop_top = False
+        self._set_top_slot(False)
+        row = self.row_at(pos.y())
+        if row is not None and row["kind"] == "track":
+            tr = self.project.tracks[row["ti"]]
+            if tr.kind == "video" and not tr.locked and tr.role in ("", "sticker"):
+                return (row["ti"], t)
+        return (-3, t)
+
     def dragEnterEvent(self, e):
+        if e.mimeData().hasFormat(STICKER_MIME):
+            e.setDropAction(Qt.CopyAction); e.accept()
+            return
         if e.mimeData().hasUrls() or e.mimeData().hasFormat(TRANSITION_MIME):
             e.setDropAction(Qt.CopyAction); e.accept()
             if e.mimeData().hasFormat(TRANSITION_MIME):
@@ -2100,6 +2119,11 @@ class Timeline(QWidget):
                 self.update()
 
     def dragMoveEvent(self, e):
+        if e.mimeData().hasFormat(STICKER_MIME):
+            self._drop = self._sticker_target(e.position())
+            self.update()
+            e.setDropAction(Qt.CopyAction); e.accept()
+            return
         if e.mimeData().hasFormat(TRANSITION_MIME):
             self._drop_cut = self.cut_at(e.position().x(), e.position().y())
             self.update()
@@ -2121,6 +2145,13 @@ class Timeline(QWidget):
         self.update()
 
     def dropEvent(self, e):
+        if e.mimeData().hasFormat(STICKER_MIME):
+            ti, t = self._sticker_target(e.position())
+            self._drop = None
+            e.setDropAction(Qt.CopyAction); e.accept()
+            self.stickerDropped.emit(bytes(e.mimeData().data(STICKER_MIME)).decode(), ti, float(t))
+            self.update()
+            return
         if e.mimeData().hasFormat(TRANSITION_MIME):
             cut = self.cut_at(e.position().x(), e.position().y())
             self._drop_cut = None

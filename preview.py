@@ -778,8 +778,8 @@ class Preview(QGraphicsView):
         self.path_keys = []                      # [(clip time, scene point)]
         self.path_dots = []
         self.setMouseTracking(True)
-        self.setAcceptDrops(False)              # files dropped on the preview go to the window
-        self.viewport().setAcceptDrops(False)
+        self.setAcceptDrops(True)               # stickers dragged from the Stickers panel land where dropped;
+        self.viewport().setAcceptDrops(True)    # files are ignored here and go on to the window
         self.set_canvas(1920, 1080)
 
     def px(self) -> float:
@@ -849,6 +849,31 @@ class Preview(QGraphicsView):
         W, H = self.W, self.H
         self.guides[0].setRect(W / 2, 0, 0, H); self.guides[0].setVisible(vx)
         self.guides[1].setRect(0, H / 2, W, 0); self.guides[1].setVisible(hy)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasFormat(STICKER_MIME) and self.host is not None:
+            e.setDropAction(Qt.CopyAction); e.accept()
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasFormat(STICKER_MIME) and self.host is not None:
+            e.setDropAction(Qt.CopyAction); e.accept()
+        else:
+            e.ignore()
+
+    def dragLeaveEvent(self, e):
+        e.accept()
+
+    def dropEvent(self, e):
+        if not (e.mimeData().hasFormat(STICKER_MIME) and self.host is not None):
+            e.ignore(); return
+        e.setDropAction(Qt.CopyAction); e.accept()
+        pt = self.mapToScene(e.position().toPoint())
+        name = bytes(e.mimeData().data(STICKER_MIME)).decode()
+        x = min(1.0, max(0.0, pt.x() / max(1, self.W)))
+        y = min(1.0, max(0.0, pt.y() / max(1, self.H)))
+        QTimer.singleShot(0, lambda: self.host.add_sticker(name, x=x, y=y))
 
     def mousePressEvent(self, e):
         if self.host is None or not self.host.preview_press(self.mapToScene(e.position().toPoint()), e):
