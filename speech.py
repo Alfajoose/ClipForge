@@ -220,6 +220,28 @@ def download_model(name: str, progress=lambda f, msg: None, cancel=lambda: False
     return d
 
 
+def model_size_mb(name: str) -> int:
+    """The shown download size of a model (from its menu name)."""
+    import re
+    for label, n in MODELS.items():
+        if n == name:
+            m = re.search(r"(\d+) MB", label)
+            return int(m.group(1)) if m else 0
+    return 0
+
+
+def can_reach_models(timeout: float = 5.0) -> bool:
+    """Can this PC reach the model download site right now? (Nothing about the user is sent.)"""
+    import urllib.request
+    try:
+        req = urllib.request.Request(MODEL_URL.format(name="tiny", file="config.json"), method="HEAD",
+                                     headers={"User-Agent": "ClipForge"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status < 400
+    except Exception:
+        return False
+
+
 def ensure_model(name: str, progress=lambda f, msg: None, cancel=lambda: False) -> str:
     return _model_path(name) or download_model(name, progress, cancel)
 

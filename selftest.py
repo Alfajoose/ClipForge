@@ -1788,7 +1788,14 @@ def run_selftest(app, win, app_module) -> None:
               "an empty layout puts its ending at the end of 20 s")
         v3 = os.path.join(work, "crit_b.mp4")
         _sh.copy(v2, v3)
-        win.add_to_timeline([v2, v3])
+        win.add_to_timeline([v2])
+        L_ = P.main_duration
+        check(abs(min(c.start for c in ends) - (L_ - 4.0)) < 0.05, f"adding a clip later moves the ending ({L_:.1f} s)")
+        P.clips.clear(); P.tracks.clear(); P.name = ""; win._refresh_all()
+        win.apply_layout("Memories slideshow", [v2, v3])     # what New from template does with picked media
+        P = win.project
+        ends = [c for tr in P.tracks for c in tr.clips if c.anchor.startswith("end:")]
+        look = [c for tr in P.tracks for c in tr.clips if c.anchor == "span"]
         L_ = P.main_duration
         check(abs(min(c.start for c in ends) - (L_ - 4.0)) < 0.05 and abs(look[0].duration - L_) < 0.05,
               f"adding clips moves the ending and stretches the look ({L_:.1f} s)")
@@ -1807,6 +1814,27 @@ def run_selftest(app, win, app_module) -> None:
         check(rt.name == "Holiday 2026", "the name is saved with the project")
         P.name = ""; P.width, P.height = 1920, 1080
         P.clips.clear(); P.tracks.clear(); win.preview.set_canvas(1920, 1080); win._refresh_all()
+        # speech model: is it on this PC (works offline), can it be downloaded, are we offline?
+        import speech as S_
+        from dialogs import SpeechModelPicker
+        real_reach = S_.can_reach_models
+        S_.can_reach_models = lambda timeout=5.0: False
+        try:
+            mp = SpeechModelPicker(None)
+            pump_until(lambda: mp.online is not None, 5)
+            nr = [n for n in S_.MODELS.values() if not S_.model_ready(n)]
+            if nr:
+                mp.combo.setCurrentIndex(list(S_.MODELS.values()).index(nr[0])); app.processEvents()
+                check(not mp.usable() and "offline" in mp.status.text() and not mp.dl.isEnabled(),
+                      "offline with no speech model: captions say so and wait")
+            rd = [n for n in S_.MODELS.values() if S_.model_ready(n)]
+            if rd:
+                mp.combo.setCurrentIndex(list(S_.MODELS.values()).index(rd[0])); app.processEvents()
+                check(mp.usable() and "works offline" in mp.status.text() and mp.dl.isHidden(),
+                      "a downloaded speech model is marked as working offline")
+            mp.deleteLater()
+        finally:
+            S_.can_reach_models = real_reach
 
     def batch4_test():
         """Auto captions, silence / filler removal, audio clean-up, loudness, volume line."""

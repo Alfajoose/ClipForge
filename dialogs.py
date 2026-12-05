@@ -192,6 +192,140 @@ class ScopesWindow(QDialog):
         self.view.update()
 
 
+class SpeechModelPicker(QWidget):
+    """Which speech model to use, and whether it is on this PC: downloaded models work offline; the others
+    can be downloaded here first (with progress), and you're told when there's no internet to get them."""
+    _progress = Signal(float, str)
+    _finished = Signal(str, str)          # model, error ("" = ok)
+    _online = Signal(bool)
+    changed = Signal()
+
+    def __init__(self, settings=None, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QProgressBar
+        self.settings = settings
+        self.online = None                # None = still checking
+        self._cancel = False
+        self._busy = ""
+        v = QVBoxLayout(self); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(4)
+        row = QHBoxLayout(); row.setContentsMargins(0, 0, 0, 0)
+        self.combo = QComboBox()
+        for label, name in S.MODELS.items():
+            self.combo.addItem(label, name)
+        row.addWidget(self.combo, 1)
+        self.dl = QPushButton(make_icon("export"), "  Download now")
+        self.dl.clicked.connect(self.download)
+        row.addWidget(self.dl)
+        v.addLayout(row)
+        self.status = QLabel(); self.status.setWordWrap(True); self.status.setTextFormat(Qt.RichText)
+        v.addWidget(self.status)
+        self.bar = QProgressBar(); self.bar.setRange(0, 1000); self.bar.setTextVisible(True); self.bar.hide()
+        v.addWidget(self.bar)
+        self._progress.connect(self._on_progress)
+        self._finished.connect(self._on_finished)
+        self._online.connect(self._on_online)
+        want = settings.value("caption_model", "") if settings is not None else ""
+        names = [self.combo.itemData(i) for i in range(self.combo.count())]
+        ready = [n for n in names if S.model_ready(n)]
+        pick = want if want in names and (S.model_ready(want) or not ready) else (ready[0] if ready else "base")
+        self.combo.setCurrentIndex(names.index(pick) if pick in names else 0)
+        self.combo.currentIndexChanged.connect(lambda *_: (self.refresh(), self.changed.emit()))
+        self.refresh()
+        import threading
+        threading.Thread(target=lambda: self._emit(self._online, S.can_reach_models()), daemon=True).start()
+
+    @staticmethod
+    def _emit(sig, *a):
+        try:
+            sig.emit(*a)
+        except RuntimeError:              # the window was closed meanwhile
+            pass
+
+    def name(self) -> str:
+        return self.combo.currentData() or "base"
+
+    def ready(self) -> bool:
+        return S.model_ready(self.name())
+
+    def usable(self) -> bool:
+        """Can captions be made with this choice now? (downloaded, or the internet is there to get it)"""
+        return not self._busy and (self.ready() or self.online is not False)
+
+    def refresh(self):
+        for i in range(self.combo.count()):
+            n = self.combo.itemData(i)
+            label = list(S.MODELS)[i]
+            self.combo.setItemText(i, label + ("   ✓ on this PC" if S.model_ready(n) else ""))
+        n = self.name()
+        if self._busy:
+            self.dl.setText("  Cancel"); self.dl.setVisible(True); self.dl.setEnabled(True)
+        else:
+            self.dl.setText("  Download now")
+            self.dl.setVisible(not S.model_ready(n)); self.dl.setEnabled(self.online is not False)
+        if self._busy:
+            txt = f"<span style='color:#e8b04a'>⬇ Downloading the speech model…</span>"
+        elif S.model_ready(n):
+            txt = ("<span style='color:#6fcf6f'>✓ Downloaded — works offline.</span> "
+                   "<span style='color:#99968f'>Nothing is uploaded; music on the background-music bed is "
+                   "ignored.</span>")
+        elif self.online is False:
+            others = [list(S.MODELS)[i].split(" (")[0] for i in range(self.combo.count())
+                      if S.model_ready(self.combo.itemData(i))]
+            txt = ("<span style='color:#ff6b5e'>⚠ You're offline</span> — this model isn't downloaded yet "
+                   f"({S.model_size_mb(n)} MB, needs the internet once). "
+                   + (f"Pick one marked ✓ ({', '.join(others)}) to work offline."
+                      if others else "Connect to the internet and try again."))
+        elif self.online is None:
+            txt = (f"<span style='color:#e8b04a'>⬇ Not downloaded yet</span> — a one-time download of "
+                   f"{S.model_size_mb(n)} MB. <span style='color:#99968f'>Checking the connection…</span>")
+        else:
+            txt = (f"<span style='color:#e8b04a'>⬇ Not downloaded yet</span> — a one-time download of "
+                   f"{S.model_size_mb(n)} MB (happens when you start, or now with <i>Download now</i>). "
+                   "After that it works offline.")
+        self.status.setText(txt)
+
+    def _on_online(self, ok: bool):
+        self.online = ok
+        self.refresh(); self.changed.emit()
+
+    def download(self):
+        if self._busy:
+            self._cancel = True
+            return
+        import threading
+        name = self.name()
+        self._busy, self._cancel = name, False
+        self.bar.setValue(0); self.bar.setFormat("Starting…"); self.bar.show()
+        self.refresh(); self.changed.emit()
+
+        def run():
+            try:
+                S.ensure_model(name, lambda f, msg: self._emit(self._progress, f, msg), lambda: self._cancel)
+                self._emit(self._finished, name, "")
+            except S.Cancelled:
+                self._emit(self._finished, name, "cancelled")
+            except Exception as e:
+                self._emit(self._finished, name, str(e))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_progress(self, f, msg):
+        self.bar.setValue(int(f * 1000))
+        self.bar.setFormat(msg.replace("Downloading the speech model (only the first time)… ", "") or "%p%")
+
+    def _on_finished(self, name, err):
+        self._busy = ""
+        self.bar.hide()
+        if err and err != "cancelled":
+            self.online = S.can_reach_models(3.0)
+            QMessageBox.warning(self, "Speech model", err)
+        elif not err and self.settings is not None:
+            self.settings.setValue("caption_model", name)
+        self.refresh(); self.changed.emit()
+
+    def stop(self):
+        self._cancel = True
+
+
 class CaptionsDialog(QDialog):
     def __init__(self, win):
         super().__init__(win)
@@ -210,26 +344,29 @@ class CaptionsDialog(QDialog):
         self.emoji.setChecked(win.settings.value("caption_emoji", "false") == "true")
         f.addRow("", self.emoji)
         self.lang = QComboBox(); self.lang.addItems(S.LANGUAGES.keys()); f.addRow("Language", self.lang)
-        self.model = QComboBox(); self.model.addItems(S.MODELS.keys()); f.addRow("Speed", self.model)
-        self.note = QLabel(); self.note.setWordWrap(True); self.note.setStyleSheet("color:#99968f;")
-        f.addRow(self.note)
-        self.model.currentTextChanged.connect(self._note)
-        self._note()
+        self.model = SpeechModelPicker(win.settings); f.addRow("Speech model", self.model)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("Create captions")
+        self.ok = bb.button(QDialogButtonBox.Ok)
+        self.ok.setText("Create captions")
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         f.addRow(bb)
+        self.model.changed.connect(self._can_go)
+        self._can_go()
 
-    def _note(self, *_):
-        name = S.MODELS[self.model.currentText()]
-        if S.model_ready(name):
-            self.note.setText("Speech model is installed. Music on the background-music bed is ignored.")
-        else:
-            self.note.setText("The first time, the speech model is downloaded once "
-                              f"({self.model.currentText().split(', ')[-1].rstrip(')')}). After that it works offline.")
+    def _can_go(self):
+        self.ok.setEnabled(self.model.usable())
+
+    def done(self, r):
+        self.model.stop()
+        if r == QDialog.Accepted:
+            self.settings_save()
+        super().done(r)
+
+    def settings_save(self):
+        self.parent().settings.setValue("caption_model", self.model.name())
 
     def values(self):
-        return self.looks.look(), S.LANGUAGES[self.lang.currentText()], S.MODELS[self.model.currentText()]
+        return self.looks.look(), S.LANGUAGES[self.lang.currentText()], self.model.name()
 
 
 class TextEditDialog(QDialog):
@@ -247,11 +384,12 @@ class TextEditDialog(QDialog):
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
         self.lang = QComboBox(); self.lang.addItems(S.LANGUAGES.keys())
-        self.model = QComboBox(); self.model.addItems(S.MODELS.keys())
+        self.model = SpeechModelPicker(win.settings)
         self.go = QPushButton("Transcribe"); self.go.clicked.connect(self.transcribe)
         top.addWidget(QLabel("Language")); top.addWidget(self.lang, 1)
-        top.addWidget(QLabel("Accuracy")); top.addWidget(self.model, 1); top.addWidget(self.go)
+        top.addWidget(QLabel("Accuracy")); top.addWidget(self.model, 2); top.addWidget(self.go, 0, Qt.AlignTop)
         lay.addLayout(top)
+        self.model.changed.connect(lambda: self.go.setEnabled(self.model.usable()))
         self.hint = QLabel("Select words and press Delete — they are crossed out. Click <b>Cut the video</b> and the "
                            "video, captions and other tracks are cut to match. Click a word to jump there.")
         self.hint.setWordWrap(True); self.hint.setStyleSheet("color:#99968f;")
@@ -290,7 +428,7 @@ class TextEditDialog(QDialog):
 
     def transcribe(self):
         lang = S.LANGUAGES.get(self.lang.currentText())
-        model = S.MODELS.get(self.model.currentText(), "base")
+        model = self.model.name()
         proj = copy.deepcopy(self.win.project)
         sig = self.signature(proj)
 

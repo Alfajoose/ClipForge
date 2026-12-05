@@ -146,7 +146,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   if it fails, ClipForge retries on the CPU by itself
 - **Auto captions** (CC button, Ctrl+Shift+C): ClipForge listens to the speech and writes timed captions on a
   *Captions* track, 20+ languages. Pick from **15 looks** shown as cards. Runs offline on your PC (the speech
-  model downloads once, 75–460 MB). File → Export captions as .srt
+  model downloads once, 75–460 MB). The model list marks the ones already **✓ on this PC** (they work offline);
+  *Download now* fetches one ahead of time with a progress bar, and with no internet ClipForge says so and points you
+  to a downloaded model instead of failing. File → Export captions as .srt
 - **Animated captions, word by word**: captions remember when each word is said, so the words can move with the
   voice. *Word effects*: **Karaoke** (the spoken word lights up), **Karaoke fill** (spoken words stay lit), **Word
   pop** (each word pops in as it's said), **Highlight box** (a coloured box behind the spoken word) and **Bounce**
