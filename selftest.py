@@ -1901,8 +1901,11 @@ def run_selftest(app, win, app_module) -> None:
         check(not c.detail_on and not pr.detail_box.body.isEnabled(), "a colour group can be switched off")
         win.undo(); app.processEvents()
         check(win.project.clips[0].detail_on, "switching a group off undoes")
+        cur = win.project.clips[0]
+        cur.temperature, cur.vignette, cur.auto_vals = -40.0, 50.0, {"exposure": 0.4}
         rt = E.Project.from_dict(json.loads(json.dumps(win.project.to_dict())))
-        check(rt.clips[0].temperature == -40 and rt.clips[0].auto_vals, "colour settings are saved")
+        check(rt.clips[0].temperature == -40 and rt.clips[0].vignette == 50 and rt.clips[0].auto_vals == {"exposure": 0.4},
+              "colour settings are saved")
         # start screen
         pp = os.path.join(work, "home_proj.cfproj")
         old = win.project_path
