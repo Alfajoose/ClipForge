@@ -26,6 +26,7 @@ import layouts as LY
 import home as HM
 import pccheck as PCC
 from PySide6.QtWidgets import QLineEdit
+from PySide6.QtGui import QCursor, QDesktopServices
 from timeline import *  # noqa: F401,F403
 from preview import *  # noqa: F401,F403
 from panels import *  # noqa: F401,F403
