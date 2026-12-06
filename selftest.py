@@ -1377,6 +1377,25 @@ def run_selftest(app, win, app_module) -> None:
         win.beat_sync("pulse")
         ks = P.clips[0].keyframes.get("scale") or []
         check(len(ks) >= 3 and max(k[1] for k in ks) > 1.05, f"pulse on the beat adds zoom pumps ({len(ks)} keys)")
+        # captions on the beat (beats at 0.1, 0.6, 1.1, ...)
+        words = [(0.25, 0.5, "one"), (0.55, 0.95, "two"), (1.0, 1.4, "three"), (2.45, 2.8, "four"), (2.9, 3.3, "five")]
+        win.place_captions(words, "Karaoke yellow", "en", emoji=False)
+        caps0 = [(c.start, [list(w) for w in c.word_times]) for c in win._caption_clips()]
+        n = win.captions_to_beat("all")
+        caps = win._caption_clips()
+        on_beat = lambda t: min(abs(t - b) for b in beats) < 0.02
+        check(n > 0 and all(on_beat(c.start) for c in caps) and
+              all(abs(c.start - c0[0]) <= win.SNAP_TOL + 1e-6 for c, c0 in zip(caps, caps0)),
+              f"captions start on a nearby beat ({[round(c[0], 2) for c in caps0]} -> {[round(c.start, 2) for c in caps]})")
+        check(all((c.keyframes or {}).get("scale") for c in caps), "captions pop on the beat")
+        check(any(on_beat(c.start + w[0]) for c in caps for w in c.word_times[1:]), "words light up on the beat")
+        check(all(a.start + a.duration <= b.start + 1e-3 for a, b in zip(caps, caps[1:])), "captions don't overlap")
+        win.undo()
+        check([round(c.start, 3) for c in win._caption_clips()] == [round(c[0], 3) for c in caps0],
+              "undo puts the captions back")
+        for t in [t for t in P.tracks if win._is_cap_track(t)]:
+            P.tracks.remove(t)
+        win._refresh_all()
         # sound effects
         w_ = sfx.path_of("Whoosh")
         i_ = E.probe(w_)

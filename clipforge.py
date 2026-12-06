@@ -4390,7 +4390,90 @@ class MainWindow(QMainWindow):
         m.addAction("Snap cuts to the nearest beat", lambda: self.beat_sync("snap"))
         m.addSeparator()
         m.addAction("Pulse on the beat (selected clips)", lambda: self.beat_sync("pulse"))
+        m.addSeparator()
+        cm = m.addMenu("Captions on the beat")
+        cm.addAction("Captions pop on the beat", lambda: self.captions_to_beat("pulse"))
+        cm.addAction("Start each caption on a beat", lambda: self.captions_to_beat("snap"))
+        cm.addAction("Words light up on the beat", lambda: self.captions_to_beat("words"))
+        cm.addSeparator()
+        cm.addAction("All three", lambda: self.captions_to_beat("all"))
+        cm.setEnabled(bool(self._caption_clips()))
+        if not cm.isEnabled():
+            cm.setTitle("Captions on the beat (make captions first)")
         m.exec(QCursor.pos())
+
+    SNAP_TOL = 0.3        # a caption moves to a beat only if one is this close (seconds), so it stays with the voice
+    WORD_TOL = 0.18
+
+    def captions_to_beat(self, mode):
+        """Make the captions follow the music: pop on every beat, start on the nearest beat, and/or light up
+        each word on the nearest beat — only moving things a little, so they still match the speech."""
+        caps = self._caption_clips()
+        if not caps:
+            self.statusBar().showMessage("Make captions first (Text → Auto captions)", 3500)
+            return 0
+        r = self._find_beats(prefer_selected=False)
+        if r is None:
+            return 0
+        bpm, beats, _what = r
+        import bisect
+
+        def near(t, tol):
+            i = bisect.bisect_left(beats, t)
+            best = min((beats[j] for j in (i - 1, i) if 0 <= j < len(beats)), key=lambda b: abs(b - t), default=None)
+            return best if best is not None and abs(best - t) <= tol else None
+        self.snapshot()
+        moved = words = pulses = 0
+        if mode in ("snap", "all"):
+            prev_start = -1.0
+            for c in caps:
+                b = near(c.start, self.SNAP_TOL)
+                if b is not None and b >= max(0.0, prev_start + 0.3) and abs(b - c.start) > 1e-3:
+                    d = b - c.start
+                    end = c.start + c.duration
+                    if c.word_times:          # the words stay where they are spoken
+                        c.word_times = [[round(max(0.0, x - d), 3), round(max(0.05, y - d), 3)] for x, y in c.word_times]
+                        c.word_times[0][0] = 0.0
+                    c.start = round(b, 3)
+                    dur = max(0.3, end - c.start)
+                    c.out_point = c.in_point + dur * (1.0 if c.still else max(c.speed, 0.01))
+                    moved += 1
+                prev_start = c.start
+            for a_, b_ in zip(caps, caps[1:]):      # no overlaps after moving
+                if a_.start + a_.duration > b_.start:
+                    dur = max(0.2, b_.start - a_.start)
+                    a_.out_point = a_.in_point + dur * (1.0 if a_.still else max(a_.speed, 0.01))
+        if mode in ("words", "all"):
+            for c in caps:
+                if not c.word_times:
+                    continue
+                for k, (x, y) in enumerate(c.word_times):
+                    b = near(c.start + x, self.WORD_TOL)
+                    if b is not None and k > 0:
+                        nx = round(b - c.start, 3)
+                        lo = c.word_times[k - 1][0] + 0.05
+                        if nx > lo and nx < c.duration:
+                            c.word_times[k - 1][1] = min(c.word_times[k - 1][1], nx)
+                            c.word_times[k] = [nx, round(max(nx + 0.05, y), 3)]
+                            words += 1
+        if mode in ("pulse", "all"):
+            for c in caps:
+                pulses += A.beat_pulse(c, [b - c.start for b in beats], A.where_of(c, False), amount=0.12)
+        if any(t.name == "Emoji" for t in self.project.tracks):
+            self._caption_emoji(True)
+        self.dirty = True
+        self._refresh_all()
+        if mode in ("pulse", "all"):
+            self.after_curve_edit(final=True)
+        bits = []
+        if mode in ("snap", "all"):
+            bits.append(f"{moved} caption(s) moved onto a beat")
+        if mode in ("words", "all"):
+            bits.append(f"{words} word(s) light up on a beat")
+        if mode in ("pulse", "all"):
+            bits.append(f"{pulses} beat pops")
+        self.statusBar().showMessage(", ".join(bits) + f" ({bpm:.0f} BPM). Ctrl+Z undoes it.", 6000)
+        return moved + words + pulses
 
     def beat_sync(self, mode, every=1):
         """Fit the main-track cuts to the music's beat, or pulse the selected clips on it."""

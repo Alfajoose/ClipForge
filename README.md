@@ -89,6 +89,8 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
 - **Beat sync** (Audio tab → *Beat sync…*, or Tools → Audio → Beat sync): ClipForge listens to the background music
   (or a selected music clip) and **cuts to the beat** — every clip lasts 1, 2 or 4 beats — or **snaps the cuts you
   already have to the nearest beat**. *Pulse on the beat* adds a quick zoom pump on every beat to the selected clips.
+  **Captions on the beat** (same menu): captions *pop on the beat*, *start on a beat* and/or have their *words
+  light up on the beat* — each only moves a little (to a beat that is close), so the captions still match the voice.
   *Mark the beats* still puts a marker on each beat so clips snap to them
 - **Sound effects** (Audio tab, or Tools → Audio → *Sound effects…*, Ctrl+Alt+F): 20 built-in effects made by ClipForge
   itself (nothing to download, free to use anywhere) — whooshes, swish, riser, downer, glitch, pop, click, typing,
