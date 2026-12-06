@@ -330,6 +330,38 @@ class Timeline(QWidget):
         keys.sort(key=lambda k: k[0])
         return next(i for i, k in enumerate(keys) if abs(k[0] - round(local, 3)) < 1e-9)
 
+    def _draw_fades(self, p, r, top, fin, fout):
+        """Fade in / out on a clip: the faded part darkened, a bold ramp line, a handle and the length."""
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        bot = r.bottom()
+        f = QFont(B.UI_FONT); f.setPixelSize(10); f.setBold(True); p.setFont(f)
+        for t, left in ((fin, True), (fout, False)):
+            if t <= 0:
+                continue
+            fx = min(r.width(), t * self.pps)
+            if fx < 1:
+                continue
+            if left:
+                a, b = QPointF(r.left(), bot), QPointF(r.left() + fx, top)
+                wedge = QPolygonF([QPointF(r.left(), top), b, a])
+            else:
+                a, b = QPointF(r.right() - fx, top), QPointF(r.right(), bot)
+                wedge = QPolygonF([a, QPointF(r.right(), top), b])
+            p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 120))
+            p.drawPolygon(wedge)                                   # the quiet / dark part
+            p.setPen(QPen(QColor(0, 0, 0, 200), 4.0)); p.drawLine(a, b)
+            p.setPen(QPen(QColor(255, 214, 120), 2.0)); p.drawLine(a, b)
+            hp = b if left else a                                  # handle at the top of the ramp
+            p.setPen(QPen(QColor(0, 0, 0, 200), 1.2)); p.setBrush(QColor(255, 214, 120))
+            p.drawEllipse(hp, 4.0, 4.0)
+            if fx > 34 and bot - top > 16:
+                txt = f"{t:.1f}s"
+                tr = QRectF(r.left() + 3 if left else r.right() - fx, bot - 15, fx - 3, 13)
+                p.setPen(QColor(0, 0, 0, 220)); p.drawText(tr.translated(1, 1), Qt.AlignLeft if left else Qt.AlignRight, txt)
+                p.setPen(QColor(255, 232, 180)); p.drawText(tr, Qt.AlignLeft if left else Qt.AlignRight, txt)
+        p.restore()
+
     @staticmethod
     def key_times(c):
         """Distinct keyframe times inside a clip (drawn as ◆ on it)."""
@@ -431,12 +463,11 @@ class Timeline(QWidget):
         pp, lp, cl = self._wave_paths_for(ix, pv, rv, min(2.0, self.project.music_volume * 2), mid, amp, True)
         self._draw_wave(p, pp, lp, cl, col, mid, amp, True)
         # fade ramps, drawn like a clip's fade handles
-        p.setPen(QPen(QColor(255, 255, 255, 170), 1.3))
-        if pj.music_fade_in > 1e-3:
-            p.drawLine(QPointF(mr.left(), mr.bottom() - 2), QPointF(mr.left() + pj.music_fade_in * self.pps, mr.top() + 2))
-        if pj.music_fade_out > 1e-3 and pj.duration > 0:
-            xe = mr.left() + pj.duration * self.pps
-            p.drawLine(QPointF(xe - pj.music_fade_out * self.pps, mr.top() + 2), QPointF(xe, mr.bottom() - 2))
+        if pj.duration > 0:
+            fr = QRectF(mr.left(), mr.top(), pj.duration * self.pps, mr.height())
+            self._draw_fades(p, fr.adjusted(0, 0, 0, -2), mr.top() + 2,
+                             pj.music_fade_in if pj.music_fade_in > 1e-3 else 0.0,
+                             pj.music_fade_out if pj.music_fade_out > 1e-3 else 0.0)
         loop = n / E.WAVE_RATE                       # where the song starts again
         if loop > 0.5:
             p.setPen(QPen(QColor(255, 255, 255, 90), 1, Qt.DashLine))
@@ -944,13 +975,7 @@ class Timeline(QWidget):
         fm = QFontMetrics(QFont(B.UI_FONT, 10))
         p.drawText(band.adjusted(6, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft,
                    fm.elidedText(label, Qt.ElideRight, int(max(0, v.width() - 10))))
-        p.setPen(QPen(QColor(255, 255, 255, 160), 1.5))
-        if c.fade_in > 0:
-            fx = min(r.width(), c.fade_in * self.pps)
-            p.drawLine(QPointF(r.left(), r.bottom()), QPointF(r.left() + fx, r.top() + 18))
-        if c.fade_out > 0:
-            fx = min(r.width(), c.fade_out * self.pps)
-            p.drawLine(QPointF(r.right() - fx, r.top() + 18), QPointF(r.right(), r.bottom()))
+        self._draw_fades(p, r, r.top() + 18, c.fade_in, c.fade_out)
         kts = self.key_times(c)
         if kts:
             p.setPen(QPen(QColor(0, 0, 0, 160), 1))
