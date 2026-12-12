@@ -1,0 +1,846 @@
+{
+"version": 1,
+"origin": "Original procedural synthesis made for ClipForge; free to use in your videos.",
+"effects": [
+{
+"name": "Air Whoosh Short",
+"category": "Whooshes",
+"file": "air_whoosh_short.mp3",
+"duration": 0.35,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Air Whoosh Medium",
+"category": "Whooshes",
+"file": "air_whoosh_medium.mp3",
+"duration": 0.7,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Air Whoosh Long",
+"category": "Whooshes",
+"file": "air_whoosh_long.mp3",
+"duration": 1.4,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Fast Swipe Left",
+"category": "Whooshes",
+"file": "fast_swipe_left.mp3",
+"duration": 0.28,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Fast Swipe Right",
+"category": "Whooshes",
+"file": "fast_swipe_right.mp3",
+"duration": 0.28,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Soft Zoom In",
+"category": "Whooshes",
+"file": "soft_zoom_in.mp3",
+"duration": 0.45,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Soft Zoom Out",
+"category": "Whooshes",
+"file": "soft_zoom_out.mp3",
+"duration": 0.5,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Deep Cinematic Whoosh",
+"category": "Whooshes",
+"file": "deep_cinematic_whoosh.mp3",
+"duration": 1.2,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Bright Whip",
+"category": "Whooshes",
+"file": "bright_whip.mp3",
+"duration": 0.33,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Airy Reverse",
+"category": "Whooshes",
+"file": "airy_reverse.mp3",
+"duration": 0.9,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Heavy Swoop",
+"category": "Whooshes",
+"file": "heavy_swoop.mp3",
+"duration": 0.85,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Silky Transition",
+"category": "Whooshes",
+"file": "silky_transition.mp3",
+"duration": 0.6,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Speed Ramp",
+"category": "Whooshes",
+"file": "speed_ramp.mp3",
+"duration": 0.95,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Light Passby",
+"category": "Whooshes",
+"file": "light_passby.mp3",
+"duration": 0.48,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Subtle Slide",
+"category": "Whooshes",
+"file": "subtle_slide.mp3",
+"duration": 0.42,
+"tags": "transition,swipe,air"
+},
+{
+"name": "Cinematic Bass Hit",
+"category": "Impacts",
+"file": "cinematic_bass_hit.mp3",
+"duration": 1.5,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Trailer Impact",
+"category": "Impacts",
+"file": "trailer_impact.mp3",
+"duration": 2.1,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Deep Sub Drop",
+"category": "Impacts",
+"file": "deep_sub_drop.mp3",
+"duration": 1.8,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Punch Hit",
+"category": "Impacts",
+"file": "punch_hit.mp3",
+"duration": 0.48,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Heavy Thud",
+"category": "Impacts",
+"file": "heavy_thud.mp3",
+"duration": 0.64,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Soft Thud",
+"category": "Impacts",
+"file": "soft_thud.mp3",
+"duration": 0.34,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Metal Clang",
+"category": "Impacts",
+"file": "metal_clang.mp3",
+"duration": 1.3,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Slam",
+"category": "Impacts",
+"file": "slam.mp3",
+"duration": 0.58,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Drum Stab",
+"category": "Impacts",
+"file": "drum_stab.mp3",
+"duration": 0.55,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Bass Pulse",
+"category": "Impacts",
+"file": "bass_pulse.mp3",
+"duration": 0.64,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Glass Ping Hit",
+"category": "Impacts",
+"file": "glass_ping_hit.mp3",
+"duration": 0.85,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Wood Knock",
+"category": "Impacts",
+"file": "wood_knock.mp3",
+"duration": 0.31,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Low Boom",
+"category": "Impacts",
+"file": "low_boom.mp3",
+"duration": 2.3,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Sharp Hit",
+"category": "Impacts",
+"file": "sharp_hit.mp3",
+"duration": 0.36,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Impact Echo",
+"category": "Impacts",
+"file": "impact_echo.mp3",
+"duration": 1.45,
+"tags": "hit,impact,accent"
+},
+{
+"name": "Tension Riser Short",
+"category": "Risers & sweeps",
+"file": "tension_riser_short.mp3",
+"duration": 1.5,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Tension Riser Long",
+"category": "Risers & sweeps",
+"file": "tension_riser_long.mp3",
+"duration": 4.5,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Epic Build",
+"category": "Risers & sweeps",
+"file": "epic_build.mp3",
+"duration": 5.0,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Bright Riser",
+"category": "Risers & sweeps",
+"file": "bright_riser.mp3",
+"duration": 2.2,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Subtle Reverse Swell",
+"category": "Risers & sweeps",
+"file": "subtle_reverse_swell.mp3",
+"duration": 1.5,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Reverse Crash",
+"category": "Risers & sweeps",
+"file": "reverse_crash.mp3",
+"duration": 2.0,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Digital Riser",
+"category": "Risers & sweeps",
+"file": "digital_riser.mp3",
+"duration": 2.5,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Mystery Swell",
+"category": "Risers & sweeps",
+"file": "mystery_swell.mp3",
+"duration": 3.0,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Dramatic Downlifter",
+"category": "Risers & sweeps",
+"file": "dramatic_downlifter.mp3",
+"duration": 2.8,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Soft Fall",
+"category": "Risers & sweeps",
+"file": "soft_fall.mp3",
+"duration": 1.4,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Bass Downlifter",
+"category": "Risers & sweeps",
+"file": "bass_downlifter.mp3",
+"duration": 2.0,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Suspense Drone Rise",
+"category": "Risers & sweeps",
+"file": "suspense_drone_rise.mp3",
+"duration": 4.0,
+"tags": "build,suspense,riser"
+},
+{
+"name": "Notification Soft",
+"category": "Notifications & UI",
+"file": "notification_soft.mp3",
+"duration": 0.65,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Notification Clean",
+"category": "Notifications & UI",
+"file": "notification_clean.mp3",
+"duration": 0.5,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Notification Double",
+"category": "Notifications & UI",
+"file": "notification_double.mp3",
+"duration": 0.75,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Message Pop",
+"category": "Notifications & UI",
+"file": "message_pop.mp3",
+"duration": 0.45,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Success Chime",
+"category": "Notifications & UI",
+"file": "success_chime.mp3",
+"duration": 0.9,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Error Tone",
+"category": "Notifications & UI",
+"file": "error_tone.mp3",
+"duration": 0.63,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Warning Beep",
+"category": "Notifications & UI",
+"file": "warning_beep.mp3",
+"duration": 0.65,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Confirmation",
+"category": "Notifications & UI",
+"file": "confirmation.mp3",
+"duration": 0.55,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Toggle On",
+"category": "Notifications & UI",
+"file": "toggle_on.mp3",
+"duration": 0.25,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Toggle Off",
+"category": "Notifications & UI",
+"file": "toggle_off.mp3",
+"duration": 0.25,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Digital Blip",
+"category": "Notifications & UI",
+"file": "digital_blip.mp3",
+"duration": 0.22,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Bell Ding",
+"category": "Notifications & UI",
+"file": "bell_ding.mp3",
+"duration": 1.1,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Timer Tick",
+"category": "Notifications & UI",
+"file": "timer_tick.mp3",
+"duration": 0.22,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Countdown Beep",
+"category": "Notifications & UI",
+"file": "countdown_beep.mp3",
+"duration": 0.35,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Countdown Finish",
+"category": "Notifications & UI",
+"file": "countdown_finish.mp3",
+"duration": 0.75,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Gentle Reminder",
+"category": "Notifications & UI",
+"file": "gentle_reminder.mp3",
+"duration": 1.0,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Coin Reward",
+"category": "Notifications & UI",
+"file": "coin_reward.mp3",
+"duration": 0.6,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Email Ping",
+"category": "Notifications & UI",
+"file": "email_ping.mp3",
+"duration": 0.7,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Low Battery",
+"category": "Notifications & UI",
+"file": "low_battery.mp3",
+"duration": 0.75,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Call Alert",
+"category": "Notifications & UI",
+"file": "call_alert.mp3",
+"duration": 1.7,
+"tags": "notification,interface,alert"
+},
+{
+"name": "Mouse Click",
+"category": "Clicks & foley",
+"file": "mouse_click.mp3",
+"duration": 0.13,
+"tags": "click,foley,tap"
+},
+{
+"name": "Button Click",
+"category": "Clicks & foley",
+"file": "button_click.mp3",
+"duration": 0.14,
+"tags": "click,foley,tap"
+},
+{
+"name": "Mechanical Click",
+"category": "Clicks & foley",
+"file": "mechanical_click.mp3",
+"duration": 0.22,
+"tags": "click,foley,tap"
+},
+{
+"name": "Tap Soft",
+"category": "Clicks & foley",
+"file": "tap_soft.mp3",
+"duration": 0.14,
+"tags": "click,foley,tap"
+},
+{
+"name": "Camera Shutter",
+"category": "Clicks & foley",
+"file": "camera_shutter.mp3",
+"duration": 0.33,
+"tags": "click,foley,tap"
+},
+{
+"name": "Snap",
+"category": "Clicks & foley",
+"file": "snap.mp3",
+"duration": 0.23,
+"tags": "click,foley,tap"
+},
+{
+"name": "Keyboard Single",
+"category": "Clicks & foley",
+"file": "keyboard_single.mp3",
+"duration": 0.18,
+"tags": "click,foley,tap"
+},
+{
+"name": "Switch Click",
+"category": "Clicks & foley",
+"file": "switch_click.mp3",
+"duration": 0.19,
+"tags": "click,foley,tap"
+},
+{
+"name": "Typing Burst",
+"category": "Clicks & foley",
+"file": "typing_burst.mp3",
+"duration": 1.7,
+"tags": "foley,texture,sequence"
+},
+{
+"name": "Keyboard Fast",
+"category": "Clicks & foley",
+"file": "keyboard_fast.mp3",
+"duration": 1.1,
+"tags": "foley,texture,sequence"
+},
+{
+"name": "Footstep Soft Sequence",
+"category": "Clicks & foley",
+"file": "footstep_soft_sequence.mp3",
+"duration": 2.7,
+"tags": "foley,texture,sequence"
+},
+{
+"name": "Footstep Heavy Sequence",
+"category": "Clicks & foley",
+"file": "footstep_heavy_sequence.mp3",
+"duration": 3.3,
+"tags": "foley,texture,sequence"
+},
+{
+"name": "Paper Rustle",
+"category": "Clicks & foley",
+"file": "paper_rustle.mp3",
+"duration": 1.5,
+"tags": "foley,texture,sequence"
+},
+{
+"name": "Switch Sequence",
+"category": "Clicks & foley",
+"file": "switch_sequence.mp3",
+"duration": 1.3,
+"tags": "foley,texture,sequence"
+},
+{
+"name": "Door Latch",
+"category": "Clicks & foley",
+"file": "door_latch.mp3",
+"duration": 0.68,
+"tags": "foley,texture,sequence"
+},
+{
+"name": "Clock Ticks",
+"category": "Clicks & foley",
+"file": "clock_ticks.mp3",
+"duration": 3.1,
+"tags": "foley,texture,sequence"
+},
+{
+"name": "Cartoon Pop",
+"category": "Comedy & social",
+"file": "cartoon_pop.mp3",
+"duration": 0.32,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Cartoon Boop",
+"category": "Comedy & social",
+"file": "cartoon_boop.mp3",
+"duration": 0.36,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Spring Boing",
+"category": "Comedy & social",
+"file": "spring_boing.mp3",
+"duration": 0.85,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Rubber Squeak",
+"category": "Comedy & social",
+"file": "rubber_squeak.mp3",
+"duration": 0.55,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Comic Zip",
+"category": "Comedy & social",
+"file": "comic_zip.mp3",
+"duration": 0.35,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Comic Fall",
+"category": "Comedy & social",
+"file": "comic_fall.mp3",
+"duration": 0.9,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Surprise Sting",
+"category": "Comedy & social",
+"file": "surprise_sting.mp3",
+"duration": 0.8,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Awkward Pause",
+"category": "Comedy & social",
+"file": "awkward_pause.mp3",
+"duration": 1.4,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Bubble Pop",
+"category": "Comedy & social",
+"file": "bubble_pop.mp3",
+"duration": 0.24,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Silly Wobble",
+"category": "Comedy & social",
+"file": "silly_wobble.mp3",
+"duration": 0.95,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Magic Sparkle",
+"category": "Comedy & social",
+"file": "magic_sparkle.mp3",
+"duration": 1.5,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Comic Drum Tap",
+"category": "Comedy & social",
+"file": "comic_drum_tap.mp3",
+"duration": 0.42,
+"tags": "cartoon,comedy,shorts"
+},
+{
+"name": "Glitch Cut",
+"category": "Digital & glitch",
+"file": "glitch_cut.mp3",
+"duration": 0.42,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Glitch Burst",
+"category": "Digital & glitch",
+"file": "glitch_burst.mp3",
+"duration": 0.75,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Data Scan",
+"category": "Digital & glitch",
+"file": "data_scan.mp3",
+"duration": 1.2,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Signal Error",
+"category": "Digital & glitch",
+"file": "signal_error.mp3",
+"duration": 0.65,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Digital Stutter",
+"category": "Digital & glitch",
+"file": "digital_stutter.mp3",
+"duration": 0.9,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Robot Blip",
+"category": "Digital & glitch",
+"file": "robot_blip.mp3",
+"duration": 0.38,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Digital Distortion",
+"category": "Digital & glitch",
+"file": "digital_distortion.mp3",
+"duration": 0.6,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Sci Fi Scan",
+"category": "Digital & glitch",
+"file": "sci_fi_scan.mp3",
+"duration": 2.4,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Laser Short",
+"category": "Digital & glitch",
+"file": "laser_short.mp3",
+"duration": 0.42,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Retro Power Down",
+"category": "Digital & glitch",
+"file": "retro_power_down.mp3",
+"duration": 0.8,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Retro Power Up",
+"category": "Digital & glitch",
+"file": "retro_power_up.mp3",
+"duration": 0.8,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Cyber Transition",
+"category": "Digital & glitch",
+"file": "cyber_transition.mp3",
+"duration": 1.3,
+"tags": "glitch,digital,sci-fi"
+},
+{
+"name": "Soft Wind Bed",
+"category": "Ambience",
+"file": "soft_wind_bed.mp3",
+"duration": 9.0,
+"tags": "ambience,background,texture"
+},
+{
+"name": "Dark Room Tone",
+"category": "Ambience",
+"file": "dark_room_tone.mp3",
+"duration": 10.0,
+"tags": "ambience,background,texture"
+},
+{
+"name": "Rain Texture",
+"category": "Ambience",
+"file": "rain_texture.mp3",
+"duration": 12.0,
+"tags": "ambience,background,texture"
+},
+{
+"name": "Distant Rumble",
+"category": "Ambience",
+"file": "distant_rumble.mp3",
+"duration": 10.0,
+"tags": "ambience,background,texture"
+},
+{
+"name": "Ocean Like Wash",
+"category": "Ambience",
+"file": "ocean_like_wash.mp3",
+"duration": 12.0,
+"tags": "ambience,background,texture"
+},
+{
+"name": "Suspense Ambient",
+"category": "Ambience",
+"file": "suspense_ambient.mp3",
+"duration": 10.0,
+"tags": "ambience,background,texture"
+},
+{
+"name": "Airy Room Bed",
+"category": "Ambience",
+"file": "airy_room_bed.mp3",
+"duration": 9.0,
+"tags": "ambience,background,texture"
+},
+{
+"name": "Industrial Hum",
+"category": "Ambience",
+"file": "industrial_hum.mp3",
+"duration": 8.0,
+"tags": "ambience,background,texture"
+},
+{
+"name": "Storm Like Texture",
+"category": "Ambience",
+"file": "storm_like_texture.mp3",
+"duration": 11.0,
+"tags": "ambience,background,texture"
+},
+{
+"name": "Soft Space Drone",
+"category": "Ambience",
+"file": "soft_space_drone.mp3",
+"duration": 12.0,
+"tags": "ambience,background,texture"
+},
+{
+"name": "Reveal Clean",
+"category": "Stingers & reveals",
+"file": "reveal_clean.mp3",
+"duration": 1.2,
+"tags": "reveal,logo,stinger"
+},
+{
+"name": "Logo Ping",
+"category": "Stingers & reveals",
+"file": "logo_ping.mp3",
+"duration": 1.2,
+"tags": "reveal,logo,stinger"
+},
+{
+"name": "Logo Dark",
+"category": "Stingers & reveals",
+"file": "logo_dark.mp3",
+"duration": 1.8,
+"tags": "reveal,logo,stinger"
+},
+{
+"name": "Mystery Reveal",
+"category": "Stingers & reveals",
+"file": "mystery_reveal.mp3",
+"duration": 1.7,
+"tags": "reveal,logo,stinger"
+},
+{
+"name": "Flashback Chime",
+"category": "Stingers & reveals",
+"file": "flashback_chime.mp3",
+"duration": 1.4,
+"tags": "reveal,logo,stinger"
+},
+{
+"name": "Clean Title Sting",
+"category": "Stingers & reveals",
+"file": "clean_title_sting.mp3",
+"duration": 1.1,
+"tags": "reveal,logo,stinger"
+},
+{
+"name": "Luxury Logo",
+"category": "Stingers & reveals",
+"file": "luxury_logo.mp3",
+"duration": 1.75,
+"tags": "reveal,logo,stinger"
+},
+{
+"name": "End Card Sting",
+"category": "Stingers & reveals",
+"file": "end_card_sting.mp3",
+"duration": 1.8,
+"tags": "reveal,logo,stinger"
+}
+]
+}

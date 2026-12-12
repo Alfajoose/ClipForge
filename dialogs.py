@@ -1376,31 +1376,25 @@ class SoundFxDialog(QDialog):
         super().__init__(parent)
         import sfx
         self.setWindowTitle("Sound effects")
-        self.resize(460, 600)
+        self.resize(520, 640)
         lay = QVBoxLayout(self)
-        hint = QLabel("Double-click to listen. Drag an effect onto the timeline, or pick one and Add at playhead.")
+        hint = QLabel("Double-click to listen. Drag a sound onto the timeline, or pick one and Add at playhead.")
         hint.setWordWrap(True); hint.setStyleSheet("color:#a8a49b;")
         lay.addWidget(hint)
-        self.search = QLineEdit(); self.search.setPlaceholderText("Search effects…")
+        top = QHBoxLayout()
+        self.search = QLineEdit(); self.search.setPlaceholderText("Search sounds (whoosh, pop, riser, ding…)")
+        self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
-        lay.addWidget(self.search)
+        self.cat = QComboBox()
+        self.cat.currentIndexChanged.connect(lambda _i: self._filter(self.search.text()))
+        top.addWidget(self.search, 1); top.addWidget(self.cat)
+        lay.addLayout(top)
         self.list = _SfxList()
         self.list.setDragEnabled(True)
         self.list.setDragDropMode(QAbstractItemView.DragOnly)
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
-        for cat in sfx.categories():
-            h = QListWidgetItem(cat.upper())
-            h.setFlags(Qt.NoItemFlags)
-            f = h.font(); f.setBold(True); h.setFont(f)
-            h.setForeground(QColor("#d9a441"))
-            self.list.addItem(h)
-            for name, (c, _fn, desc) in sfx.EFFECTS.items():
-                if c != cat:
-                    continue
-                it = QListWidgetItem(make_icon("music"), f"{name}  —  {desc}")
-                it.setData(Qt.UserRole, name)
-                it.setToolTip(desc)
-                self.list.addItem(it)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._context)
         self.list.itemDoubleClicked.connect(lambda it: self.play(it.data(Qt.UserRole)))
         lay.addWidget(self.list, 1)
         row = QHBoxLayout()
@@ -1408,23 +1402,83 @@ class SoundFxDialog(QDialog):
         self.play_b.clicked.connect(lambda: self.play(self.current()))
         self.add_b = QPushButton(make_icon("add"), "Add at playhead")
         self.add_b.clicked.connect(lambda: self.current() and self.addRequested.emit(self.current()))
-        row.addWidget(self.play_b); row.addWidget(self.add_b); row.addStretch(1)
+        self.mine_b = QPushButton(make_icon("import"), "Add my own sounds…")
+        self.mine_b.setToolTip("Copy sound files from your PC into “My sounds” so they're always here")
+        self.mine_b.clicked.connect(self.add_mine)
+        row.addWidget(self.play_b); row.addWidget(self.add_b); row.addStretch(1); row.addWidget(self.mine_b)
         lay.addLayout(row)
         self.cuts_b = QPushButton("Put this on every cut and transition")
-        self.cuts_b.setToolTip("Adds the picked effect (a whoosh works best) where each main-track clip meets the next")
+        self.cuts_b.setToolTip("Adds the picked sound (a whoosh works best) where each main-track clip meets the next")
         self.cuts_b.clicked.connect(lambda: self.transitionsRequested.emit(self.current() or "Whoosh"))
         lay.addWidget(self.cuts_b)
         self._player = None
-        first = next((self.list.item(i) for i in range(self.list.count()) if self.list.item(i).data(Qt.UserRole)), None)
-        if first is not None:
-            self.list.setCurrentItem(first)
+        self._fill()
+
+    def _fill(self, select=None):
+        import sfx
+        self.list.clear()
+        keep = self.cat.currentText()
+        self.cat.blockSignals(True); self.cat.clear(); self.cat.addItem("All sounds")
+        cur_cat = None
+        for key, name, cat, desc, search in sfx.entries():
+            if cat != cur_cat:
+                cur_cat = cat
+                self.cat.addItem(cat)
+                h = QListWidgetItem(cat.upper())
+                h.setFlags(Qt.NoItemFlags)
+                f = h.font(); f.setBold(True); h.setFont(f)
+                h.setForeground(QColor("#d9a441"))
+                h.setData(Qt.UserRole + 1, cat)
+                self.list.addItem(h)
+            it = QListWidgetItem(make_icon("music"), f"{name}  —  {desc}" if desc else name)
+            it.setData(Qt.UserRole, key)
+            it.setData(Qt.UserRole + 1, cat)
+            it.setData(Qt.UserRole + 2, search)
+            it.setToolTip(desc or "Your own sound — right-click to remove it")
+            self.list.addItem(it)
+        k = self.cat.findText(keep)
+        self.cat.setCurrentIndex(max(0, k))
+        self.cat.blockSignals(False)
+        self._filter(self.search.text())
+        pick = next((self.list.item(i) for i in range(self.list.count())
+                     if self.list.item(i).data(Qt.UserRole) and not self.list.item(i).isHidden()
+                     and (select is None or self.list.item(i).data(Qt.UserRole) == select)), None)
+        if pick is not None:
+            self.list.setCurrentItem(pick)
+            self.list.scrollToItem(pick)
+
+    def add_mine(self):
+        import sfx
+        files, _ = QFileDialog.getOpenFileNames(self, "Add my own sounds", "",
+                                                "Sounds (" + " ".join("*" + e for e in sfx.AUDIO_EXT) + ")")
+        if not files:
+            return
+        added = sfx.add_my(files)
+        self._fill(sfx.key_mine(added[0]) if added else None)
+
+    def _context(self, pos):
+        import sfx
+        it = self.list.itemAt(pos)
+        key = it.data(Qt.UserRole) if it is not None else None
+        m = QMenu(self)
+        if key:
+            m.addAction(make_icon("play"), "Listen", lambda: self.play(key))
+            m.addAction(make_icon("add"), "Add at playhead", lambda: self.addRequested.emit(key))
+        if key and key.startswith("my:"):
+            def remove():
+                sfx.remove_my(key[3:]); self._fill()
+            m.addSeparator()
+            m.addAction(make_icon("delete"), "Remove from My sounds", remove)
+        m.addAction(make_icon("import"), "Add my own sounds…", self.add_mine)
+        m.exec(self.list.viewport().mapToGlobal(pos))
 
     def current(self):
         it = self.list.currentItem()
         return it.data(Qt.UserRole) if it is not None else None
 
     def _filter(self, text):
-        q = text.strip().lower()
+        q = text.strip().lower().split()
+        cat = self.cat.currentText() if self.cat.currentIndex() > 0 else None
         head, any_ = None, False
         for i in range(self.list.count() + 1):
             it = self.list.item(i) if i < self.list.count() else None
@@ -1433,7 +1487,8 @@ class SoundFxDialog(QDialog):
                     head.setHidden(not any_)
                 head, any_ = it, False
                 continue
-            it.setHidden(bool(q) and q not in it.text().lower())
+            hay = it.data(Qt.UserRole + 2) or it.text().lower()
+            it.setHidden((cat is not None and it.data(Qt.UserRole + 1) != cat) or not all(w in hay for w in q))
             any_ |= not it.isHidden()
 
     def play(self, name):

@@ -1,10 +1,14 @@
-"""Built-in sound effects, made on the fly (no downloads, no licences): whooshes, pops, hits, risers, UI clicks…
+"""Sound effects: the bundled library (assets/sfx, 120 original sounds), a few made on the fly with numpy,
+and the user's own sounds ("My sounds", copied into their data folder).
 
-Each effect is synthesised with numpy into a small WAV in the user's data folder the first time it is used.
+The made-on-the-fly ones are written as small WAVs in the user's data folder the first time they're used.
 No Qt here."""
 from __future__ import annotations
 
+import json
 import os
+import shutil
+import sys
 import tempfile
 import wave
 
@@ -196,26 +200,26 @@ def tick_tock(d=2.0):
 
 # name -> (category, function, description)
 EFFECTS = {
-    "Whoosh": ("Transitions", whoosh, "Air rushing past — for cuts and slides"),
-    "Whoosh up": ("Transitions", lambda: whoosh(0.8, True, 4), "A rising whoosh into the next shot"),
-    "Long whoosh": ("Transitions", lambda: whoosh(1.6, False, 6), "A slow, wide pass"),
-    "Swish": ("Transitions", swish, "A short, bright swipe"),
-    "Riser": ("Transitions", riser, "Builds up tension before a reveal"),
-    "Downer": ("Transitions", downer, "A falling tone — the drop after a riser"),
-    "Glitch": ("Transitions", glitch, "Digital stutter for glitch cuts"),
-    "Pop": ("UI & text", pop, "For text, stickers and emoji appearing"),
-    "Click": ("UI & text", click, "A mouse or button click"),
-    "Typing": ("UI & text", typing, "Keyboard typing under a typewriter title"),
-    "Camera shutter": ("UI & text", shutter, "Photo snap — freeze frames and photos"),
-    "Coin": ("UI & text", coin, "Retro game coin"),
-    "Success": ("UI & text", success, "A happy little arpeggio"),
-    "Error": ("UI & text", error, "A wrong-answer buzz"),
-    "Ding": ("Hits & bells", ding, "A bright bell — ideas, highlights"),
-    "Chime": ("Hits & bells", chime, "A sparkly four-note chime"),
-    "Boom": ("Hits & bells", boom, "A deep cinematic boom"),
-    "Hit": ("Hits & bells", hit, "A punchy impact for titles"),
-    "Heartbeat": ("Hits & bells", heartbeat, "One heartbeat (lub-dub)"),
-    "Tick tock": ("Hits & bells", tick_tock, "A clock ticking"),
+    "Whoosh": ("Whooshes", whoosh, "Air rushing past — for cuts and slides"),
+    "Whoosh up": ("Whooshes", lambda: whoosh(0.8, True, 4), "A rising whoosh into the next shot"),
+    "Long whoosh": ("Whooshes", lambda: whoosh(1.6, False, 6), "A slow, wide pass"),
+    "Swish": ("Whooshes", swish, "A short, bright swipe"),
+    "Riser": ("Risers & sweeps", riser, "Builds up tension before a reveal"),
+    "Downer": ("Risers & sweeps", downer, "A falling tone — the drop after a riser"),
+    "Glitch": ("Digital & glitch", glitch, "Digital stutter for glitch cuts"),
+    "Pop": ("Comedy & social", pop, "For text, stickers and emoji appearing"),
+    "Click": ("Clicks & foley", click, "A mouse or button click"),
+    "Typing": ("Clicks & foley", typing, "Keyboard typing under a typewriter title"),
+    "Camera shutter": ("Clicks & foley", shutter, "Photo snap — freeze frames and photos"),
+    "Coin": ("Notifications & UI", coin, "Retro game coin"),
+    "Success": ("Notifications & UI", success, "A happy little arpeggio"),
+    "Error": ("Notifications & UI", error, "A wrong-answer buzz"),
+    "Ding": ("Notifications & UI", ding, "A bright bell — ideas, highlights"),
+    "Chime": ("Notifications & UI", chime, "A sparkly four-note chime"),
+    "Boom": ("Impacts", boom, "A deep cinematic boom"),
+    "Hit": ("Impacts", hit, "A punchy impact for titles"),
+    "Heartbeat": ("Clicks & foley", heartbeat, "One heartbeat (lub-dub)"),
+    "Tick tock": ("Clicks & foley", tick_tock, "A clock ticking"),
 }
 
 
@@ -238,8 +242,119 @@ def _write_wav(path, x):
     os.replace(tmp, path)
 
 
+MY = "My sounds"
+AUDIO_EXT = (".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac", ".opus", ".wma")
+CATEGORY_ORDER = (MY, "Whooshes", "Impacts", "Risers & sweeps", "Notifications & UI", "Clicks & foley",
+                  "Comedy & social", "Digital & glitch", "Stingers & reveals", "Ambience")
+_LIB = None
+
+
+def lib_dir() -> str:
+    return os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets", "sfx")
+
+
+def library() -> dict:
+    """name -> {category, file, duration, tags} for the bundled sounds."""
+    global _LIB
+    if _LIB is None:
+        _LIB = {}
+        try:
+            with open(os.path.join(lib_dir(), "catalog.json"), encoding="utf-8") as f:
+                for e in json.load(f).get("effects", []):
+                    if os.path.exists(os.path.join(lib_dir(), e["file"])):
+                        _LIB[e["name"]] = e
+        except (OSError, ValueError, KeyError):
+            pass
+    return _LIB
+
+
+def my_dir() -> str:
+    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    d = os.path.join(base, "ClipForge", "my_sounds")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def my_sounds() -> dict:
+    """name -> file for the user's own sounds."""
+    out = {}
+    for f in sorted(os.listdir(my_dir()), key=str.lower):
+        if f.lower().endswith(AUDIO_EXT):
+            out[os.path.splitext(f)[0]] = os.path.join(my_dir(), f)
+    return out
+
+
+def _same_file(a, b) -> bool:
+    if os.path.getsize(a) != os.path.getsize(b):
+        return False
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        while True:
+            x, y = fa.read(1 << 16), fb.read(1 << 16)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
+def add_my(paths) -> list:
+    """Copy audio files into My sounds (a sound that's already there isn't copied again); returns their names."""
+    added = []
+    for p in paths:
+        if not p.lower().endswith(AUDIO_EXT) or not os.path.isfile(p):
+            continue
+        have = next((f for f in my_sounds().values() if _same_file(f, p)), None)
+        if have is None:
+            stem, ext = os.path.splitext(os.path.basename(p))
+            have, k = os.path.join(my_dir(), stem + ext), 2
+            while os.path.exists(have):
+                have = os.path.join(my_dir(), f"{stem} ({k}){ext}"); k += 1
+            shutil.copy2(p, have)
+        name = os.path.splitext(os.path.basename(have))[0]
+        if name not in added:
+            added.append(name)
+    return added
+
+
+def remove_my(name: str) -> bool:
+    p = my_sounds().get(name)
+    if p:
+        os.remove(p)
+    return bool(p)
+
+
+def key_mine(name: str) -> str:
+    return "my:" + name
+
+
+def _pretty(stem: str) -> str:
+    """"boom-impact-645942" -> "Boom impact": no download ids, dashes or underscores."""
+    import re
+    t = re.sub(r"[-_ ]+\d{5,}$", "", stem)
+    t = re.sub(r"[-_]+", " ", t).strip() or stem
+    return t[:1].upper() + t[1:]
+
+
+def entries() -> list:
+    """Every effect, grouped and ordered: (key, display name, category, description, search text)."""
+    out = [(key_mine(n), _pretty(n), MY, "", n.lower()) for n in my_sounds()]
+    for n, e in library().items():
+        out.append((n, n, e["category"], f"{e['duration']:.1f} s", f"{n} {e['tags']} {e['category']}".lower()))
+    for n, (cat, _f, desc) in EFFECTS.items():
+        out.append((n, n, cat, desc, f"{n} {desc} {cat}".lower()))
+    rank = {c: i for i, c in enumerate(CATEGORY_ORDER)}
+    return sorted(out, key=lambda e: rank.get(e[2], len(rank)))       # stable: keeps each group's order
+
+
 def path_of(name: str) -> str:
-    """The WAV for effect `name`, made the first time it's asked for."""
+    """The audio file for effect `name` (a library sound, "my:<name>", or one made the first time it's asked for)."""
+    if name.startswith("my:"):
+        p = my_sounds().get(name[3:])
+        if not p:
+            raise KeyError(name)
+        return p
+    e = library().get(name)
+    if e is not None:
+        return os.path.join(lib_dir(), e["file"])
     if name not in EFFECTS:
         raise KeyError(name)
     safe = "".join(ch if ch.isalnum() else "_" for ch in name.lower())
@@ -251,7 +366,7 @@ def path_of(name: str) -> str:
 
 def categories() -> list:
     out = []
-    for _n, (cat, _f, _d) in EFFECTS.items():
-        if cat not in out:
-            out.append(cat)
+    for e in entries():
+        if e[2] not in out:
+            out.append(e[2])
     return out

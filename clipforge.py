@@ -4866,7 +4866,8 @@ class MainWindow(QMainWindow):
         ti = self._place_audio(sfx.path_of(name), t)
         if ti is not None:
             self._refresh_all()
-            self.statusBar().showMessage(f"“{name}” added on {self.project.tracks[ti].name} — drag it to move it", 3500)
+            self.statusBar().showMessage(f"“{name.removeprefix('my:')}” added on {self.project.tracks[ti].name}"
+                                         " — drag it to move it", 3500)
 
     def sfx_on_cuts(self, name="Whoosh"):
         """The effect on every cut / transition of the main track, centred on it."""
@@ -4883,7 +4884,7 @@ class MainWindow(QMainWindow):
         for cut in cuts:
             self._place_audio(path, max(0.0, cut - d / 2), snapshot=False)
         self._refresh_all()
-        self.statusBar().showMessage(f"“{name}” added on {len(cuts)} cut(s). Ctrl+Z removes them.", 4000)
+        self.statusBar().showMessage(f"“{name.removeprefix('my:')}” added on {len(cuts)} cut(s). Ctrl+Z removes them.", 4000)
 
     def set_magnet(self, on):
         self.timeline.magnet = on

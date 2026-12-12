@@ -92,10 +92,13 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   **Captions on the beat** (same menu): captions *pop on the beat*, *start on a beat* and/or have their *words
   light up on the beat* — each only moves a little (to a beat that is close), so the captions still match the voice.
   *Mark the beats* still puts a marker on each beat so clips snap to them
-- **Sound effects** (Audio tab, or Tools → Audio → *Sound effects…*, Ctrl+Alt+F): 20 built-in effects made by ClipForge
-  itself (nothing to download, free to use anywhere) — whooshes, swish, riser, downer, glitch, pop, click, typing,
-  camera shutter, coin, success, error, ding, chime, boom, hit, heartbeat, tick tock. Double-click to listen, drag one
-  onto the timeline or *Add at playhead*, and **Put this on every cut and transition** in one click
+- **Sound effects** (Audio tab → *Sounds*, or Tools → Audio → *Sound effects…*, Ctrl+Alt+F): 140 effects in 9 groups —
+  whooshes, impacts, risers & sweeps, notifications & UI, clicks & foley, comedy & social, digital & glitch,
+  stingers & reveals and ambience. 120 come bundled (`assets/sfx`, original synthesis made for ClipForge, free to use
+  in your videos) and 20 more are made by ClipForge itself. Search by name or tag, pick a group, double-click to listen,
+  drag one onto the timeline or *Add at playhead*, and **Put this on every cut and transition** in one click.
+  **Add my own sounds…** copies your own sound files into *My sounds* (kept in your ClipForge data folder, shown first,
+  right-click to remove)
 - **Export queue** (File → Export → *Export queue…*, Ctrl+Alt+Q): *Add to queue* in the Export window, or tick several
   platforms (YouTube, TikTok/Reels/Shorts, Instagram 4:5 and square, WhatsApp, GIF, MP3) to get one file for each.
   *Start the queue* renders them one after another in the background while you keep editing
@@ -512,7 +515,7 @@ SmartScreen trusts an EV certificate straight away; an OV certificate builds up 
 | `engine.py` | Project model and everything FFmpeg: probing, export filter graph, stills, colour LUTs, proxies, HDR, rendered-preview pieces |
 | `graph.py` | The animation curves window (graph editor, Bézier ease editor) and the Animate dialog |
 | `anim.py` | Animation presets, saved animations, copy / paste animation (no GUI code) |
-| `sfx.py` | The built-in sound effects, synthesised into WAV files on first use (no GUI code) |
+| `sfx.py` | Sound effects: the bundled library (`assets/sfx`), effects synthesised on first use, and *My sounds* (no GUI code) |
 | `speech.py` | Auto captions (offline Whisper), filler words, silence detection, edit by text |
 | `updater.py` | Update check against GitHub releases and installer download |
 | `home.py` | The start screen (new project, quick starts, recent projects with pictures) |

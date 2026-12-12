@@ -1404,8 +1404,38 @@ def run_selftest(app, win, app_module) -> None:
         dlg = win.sound_effects(); app.processEvents()
         dlg.search.setText("pop")
         vis = [dlg.list.item(i).data(Qt.UserRole) for i in range(dlg.list.count()) if not dlg.list.item(i).isHidden()]
-        check(vis == [None, "Pop"], f"sound effect search ({vis})")
+        check(vis[0] is None and "Pop" in vis and len(vis) >= 3, f"sound effect search finds pops ({vis})")
         dlg.search.setText("")
+        lib = sfx.library()
+        thud = sfx.path_of("Heavy Thud") if "Heavy Thud" in lib else ""
+        check(len(lib) >= 120 and os.path.exists(thud) and E.probe(thud).has_audio
+              and {"Whooshes", "Impacts", "Ambience", "Stingers & reveals"} <= set(sfx.categories()),
+              f"the bundled sound library is there ({len(lib)} sounds, {len(sfx.categories())} groups)")
+        dlg.cat.setCurrentText("Impacts"); app.processEvents()
+        vis = [dlg.list.item(i).data(Qt.UserRole + 1) for i in range(dlg.list.count()) if not dlg.list.item(i).isHidden()]
+        check(len(vis) > 10 and set(vis) == {"Impacts"}, f"the group filter shows only that group ({len(vis)} rows)")
+        dlg.cat.setCurrentIndex(0)
+        import shutil
+        mine_src = os.path.join(work, "selftest my sound-123456.wav")
+        shutil.copy(w_, mine_src)
+        try:
+            got = sfx.add_my([mine_src, mine_src])
+            again = sfx.add_my([mine_src])
+            dlg._fill(sfx.key_mine(got[0]) if got else None)
+            check(got == again and len(got) == 1 and dlg.current() == sfx.key_mine(got[0])
+                  and dlg.list.currentItem().text() == "Selftest my sound"
+                  and os.path.exists(sfx.path_of(sfx.key_mine(got[0]))),
+                  f"your own sounds go in My sounds once, with a tidy name ({got}, {again})")
+            n0 = sum(len(t.clips) for t in P.tracks)
+            win.add_sfx(sfx.key_mine(got[0])); app.processEvents()
+            check(sum(len(t.clips) for t in P.tracks) == n0 + 1 and "my:" not in win.statusBar().currentMessage(),
+                  "a sound from My sounds goes on the timeline")
+            win.undo(); app.processEvents()
+        finally:
+            for n in sfx.add_my([mine_src]):
+                sfx.remove_my(n)
+            dlg._fill()
+        check(not any(k.startswith("my:selftest") for k, *_ in sfx.entries()), "removing from My sounds")
         n_before = sum(len(t.clips) for t in P.tracks if t.kind == "audio")
         win.sfx_on_cuts("Whoosh")
         aud = [c for t in P.tracks if t.kind == "audio" for c in t.clips]
