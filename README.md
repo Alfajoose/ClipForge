@@ -519,6 +519,7 @@ SmartScreen trusts an EV certificate straight away; an OV certificate builds up 
 | `layouts.py` | Project templates (layouts that fit their titles to your video) and the New from template window |
 | `prefs.py` | The Preferences and Project settings windows, and the defaults they keep |
 | `selftest.py` | End-to-end test (`ClipForge.exe --selftest`), run on Windows by CI for every build |
+| `clicktest.py` | Click test (`ClipForge.exe --clicktest`): opens every menu and right-click menu, clicks every button and moves every control, failing on any crash — run by CI for every build |
 | `installer.iss` | Inno Setup script for the installer |
 | `assets/` | ClipForge's own icon set and logo (`assets/icons/forge`, `assets/clipforge.svg`), with [Lucide](https://lucide.dev) icons (ISC licence) as the fallback, and the [IBM Plex](https://github.com/IBM/plex) Sans, Sans Condensed and Mono fonts (SIL OFL); the build adds the [MODNet](https://github.com/ZHKKKe/MODNet) portrait-matting model (Apache 2.0) |
 | `pccheck.py` | Help → Check my PC (playback and export speed test) and Help → Make a problem report |

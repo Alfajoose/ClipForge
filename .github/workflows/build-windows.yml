@@ -51,6 +51,16 @@ jobs:
           if (Test-Path $log) { Get-Content $log | Where-Object { $_ -notmatch '\[qt\]' } }
           if ($p.ExitCode -ne 0) { throw "Self-test failed (exit code $($p.ExitCode))" }
 
+      - name: Click test inside the packaged exe (every menu, button and control)
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:LOCALAPPDATA "ClipForge/clipforge.log"
+          $start = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
+          $p = Start-Process dist/ClipForge/ClipForge.exe -ArgumentList "--clicktest" -PassThru
+          if (-not $p.WaitForExit(1200000)) { $p.Kill(); throw "Click test did not finish in 20 minutes" }
+          if (Test-Path $log) { Get-Content $log | Select-Object -Skip $start | Where-Object { $_ -match 'CLICKTEST' -or $_ -match '^\s' } }
+          if ($p.ExitCode -ne 0) { throw "Click test found a crash (exit code $($p.ExitCode))" }
+
       - name: Sign ClipForge.exe
         if: env.HAS_CERT == 'true'
         shell: pwsh

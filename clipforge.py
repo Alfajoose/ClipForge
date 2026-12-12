@@ -3092,9 +3092,9 @@ class MainWindow(QMainWindow):
             for title, names, fn in (("In", A.IN_PRESETS, A.apply_in), ("Out", A.OUT_PRESETS, A.apply_out),
                                      ("In & out", A.COMBOS, A.apply_combo), ("Loop", A.LOOP_PRESETS, None)):
                 sm = am.addMenu(title)
-                for n in names:
-                    sm.addAction(G.preset_card(title, n, w=48, h=30), n,
-                                 lambda _=False, n=n, t=title: self.quick_animate(t, n))
+                for pn in names:
+                    sm.addAction(G.preset_card(title, pn, w=48, h=30), pn,
+                                 lambda _=False, pn=pn, t=title: self.quick_animate(t, pn))
             am.addSeparator()
             am.addAction("More… (with preview)", lambda: self.animate_dialog(ref))
             if c.keyframes:
@@ -7521,6 +7521,15 @@ def main():
     if selftest:
         import selftest
         selftest.run_selftest(app, win, sys.modules[__name__])
+        return app.exec()
+    if "--clicktest" in sys.argv:               # open every menu, click every button; exit 1 if anything crashed
+        import clicktest
+
+        def go():
+            fails = clicktest.run_click_test(app, win, tempfile.mkdtemp(prefix="clipforge_click_"), log)
+            win.dirty = False
+            app.exit(1 if fails else 0)
+        QTimer.singleShot(400, go)
         return app.exec()
     if "--selftest-update" in sys.argv:          # CI: run a setup exactly like "Update now" does
         i = sys.argv.index("--selftest-update")
