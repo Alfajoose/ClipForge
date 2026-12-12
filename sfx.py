@@ -318,83 +318,275 @@ def _same_file(a, b) -> bool:
                 return True
 
 
-def add_my(paths, group: str | None = None) -> list:
+# ---- "sounds like": the same sound cut from different videos is never byte-identical, so compare how it sounds
+_FP_SR = 8000
+_FP_EDGES = np.unique(np.geomspace(2, 128, 17).astype(int))
+SAME_SOUND = 0.90          # similarity above which two sounds are the same sound
+SAME_SOUND_NAMED = 0.85    # …or above this when their names mostly agree
+_FP_MEM = {}
+LAST_SKIPPED = []          # (file, name it duplicates) from the last add_*
+
+
+def _decode(path) -> np.ndarray:
+    """Mono float32 at 8 kHz."""
+    if path.lower().endswith(".wav"):
+        try:
+            with wave.open(path, "rb") as w:
+                ch, sw, sr, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
+                if sw == 2:
+                    x = np.frombuffer(w.readframes(n), "<i2").astype(np.float32) / 32768
+                    x = x.reshape(-1, ch).mean(1)
+                    k = max(1, sr // _FP_SR)
+                    x = x[: len(x) // k * k].reshape(-1, k).mean(1)
+                    sr_k = sr / k
+                    return np.interp(np.arange(0, len(x) / sr_k, 1 / _FP_SR) * sr_k,
+                                     np.arange(len(x)), x).astype(np.float32)
+        except (wave.Error, EOFError, ValueError):
+            pass
+    import subprocess
+    import engine
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    r = subprocess.run([engine.find_ffmpeg(), "-v", "error", "-i", path, "-ac", "1", "-ar", str(_FP_SR),
+                        "-f", "f32le", "-"], capture_output=True, creationflags=flags, timeout=120)
+    return np.frombuffer(r.stdout, np.float32)
+
+
+def fingerprint(path):
+    """A small picture of how a sound sounds (log band energies, 32 ms steps), or None if it's too short."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.abspath(path), st.st_size, int(st.st_mtime))
+    if key in _FP_MEM:
+        return _FP_MEM[key]
+    f = None
+    try:
+        x = _decode(path)
+        if len(x) >= 400 and np.abs(x).max() > 0:
+            pk = np.abs(x).max()
+            idx = np.nonzero(np.abs(x) > pk * 0.03)[0]
+            x = x[idx[0]: idx[-1] + 1]
+            n = len(x) // 256
+            if n >= 3:
+                fr = x[: n * 256].reshape(n, 256) * np.hanning(256)
+                mag = np.abs(np.fft.rfft(fr, axis=1)) ** 2
+                bands = np.stack([mag[:, a:b].sum(1) for a, b in zip(_FP_EDGES[:-1], _FP_EDGES[1:])], 1)
+                f = np.log1p(bands / (bands.max() or 1) * 1e4)
+                f = ((f - f.mean()) / (f.std() or 1)).astype(np.float32)
+    except Exception:       # noqa: BLE001 — an unreadable file just has no fingerprint
+        f = None
+    _FP_MEM[key] = f
+    return f
+
+
+def similarity(a, b) -> float:
+    if a is None or b is None:
+        return 0.0
+    la, lb = len(a), len(b)
+    if max(la, lb) > 1.35 * min(la, lb) + 4:
+        return 0.0
+    best = 0.0
+    for off in range(-6, 7):
+        A, B = a[max(0, off):], b[max(0, -off):]
+        L = min(len(A), len(B))
+        if L < 0.7 * max(la, lb):
+            continue
+        u, v = A[:L].ravel(), B[:L].ravel()
+        u, v = u - u.mean(), v - v.mean()
+        best = max(best, float(np.dot(u, v) / (np.linalg.norm(u) * np.linalg.norm(v) + 1e-9)))
+    return best
+
+
+def _words(name: str) -> set:
+    import re
+    return {w for w in re.findall(r"[a-z0-9]+", _pretty(name.rpartition("/")[2]).lower()) if not w.isdigit()}
+
+
+def _take(name: str):
+    """("slap", 2) for "022_slap_2": numbered takes of one sound."""
+    import re
+    m = re.match(r"(.*?)[\s_-]*(\d{1,2})$", _pretty(name.rpartition("/")[2]).lower())
+    return (m.group(1).strip(), int(m.group(2))) if m and m.group(1).strip() else None
+
+
+def same_sound(fa, fb, name_a="", name_b="") -> bool:
+    s = similarity(fa, fb)
+    ta, tb = _take(name_a), _take(name_b)
+    if ta and tb and ta[0] == tb[0] and ta[1] != tb[1]:
+        return s >= 0.97                    # "Slap 1" / "Slap 2": different takes unless really identical
+    if s >= SAME_SOUND:
+        return True
+    wa, wb = _words(name_a), _words(name_b)
+    return s >= SAME_SOUND_NAMED and bool(wa) and len(wa & wb) / len(wa | wb) > 0.5
+
+
+def _fingerprints(paths, progress=None) -> dict:
+    """Fingerprints for many files at once (several at a time); progress(done, total) on this thread."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    out, todo = {}, list(dict.fromkeys(paths))
+    with ThreadPoolExecutor(max_workers=max(2, min(8, (os.cpu_count() or 4)))) as ex:
+        futs = {ex.submit(fingerprint, p): p for p in todo}
+        for k, fu in enumerate(as_completed(futs), 1):
+            out[futs[fu]] = fu.result()
+            if progress:
+                progress(k, len(todo))
+    return out
+
+
+def add_my(paths, group: str | None = None, progress=None, skip_alike=True) -> list:
     """Copy audio files into My sounds, or into their own group (a folder) when `group` is given.
-    A sound that's already there isn't copied again. Returns their names."""
+    A sound you already have — the same file, or one that sounds the same — isn't added again: its existing
+    name is returned instead (and noted in LAST_SKIPPED). Returns the names."""
+    del LAST_SKIPPED[:]
     added = []
     dest_dir = _group_dir(group) if group else my_dir()
+    paths = [p for p in paths if p.lower().endswith(AUDIO_EXT) and os.path.isfile(p)]
+    have = my_sounds()
+    fps = _fingerprints(list(have.values()) + paths, progress) if skip_alike else {}
+    known = [(n, f, fps.get(f)) for n, f in have.items()]
     for p in paths:
-        if not p.lower().endswith(AUDIO_EXT) or not os.path.isfile(p):
-            continue
-        have = next((f for f in my_sounds().values() if _same_file(f, p)), None)
-        if have is None:
+        same = next((n for n, f, _fp in known if _same_file(f, p)), None)
+        if same is None and skip_alike and fps.get(p) is not None:
+            same = next((n for n, _f, fp in known
+                         if same_sound(fps[p], fp, os.path.splitext(os.path.basename(p))[0], n)), None)
+        if same is not None:
+            LAST_SKIPPED.append((p, same))
+        if same is None:
             stem, ext = os.path.splitext(os.path.basename(p))
-            have, k = os.path.join(dest_dir, stem + ext), 2
-            while os.path.exists(have):
-                have = os.path.join(dest_dir, f"{stem} ({k}){ext}"); k += 1
-            shutil.copy2(p, have)
-        rel = os.path.relpath(have, my_dir()).replace(os.sep, "/")
-        name = os.path.splitext(rel)[0]
-        if name not in added:
-            added.append(name)
+            dest, k = os.path.join(dest_dir, stem + ext), 2
+            while os.path.exists(dest):
+                dest = os.path.join(dest_dir, f"{stem} ({k}){ext}"); k += 1
+            shutil.copyfile(p, dest)          # its time = when it was added (used to keep the first of duplicates)
+            same = os.path.splitext(os.path.relpath(dest, my_dir()).replace(os.sep, "/"))[0]
+            known.append((same, dest, fps.get(p)))
+        if same not in added:
+            added.append(same)
     return added
+
+
+def find_duplicates(progress=None) -> list:
+    """Sounds in My sounds that are copies of another one: [(extra name, the one it copies)]."""
+    have = my_sounds()
+    fps = _fingerprints(list(have.values()), progress)
+    keep, extra = [], []
+    def added_at(item):
+        try:
+            return os.stat(item[1]).st_mtime
+        except OSError:
+            return 0
+    for n, f in sorted(have.items(), key=added_at):        # the one added first is the one kept
+        same = next((k for k, kf, kfp in keep if _same_file(kf, f) or same_sound(fps.get(f), kfp, n, k)), None)
+        if same is None:
+            keep.append((n, f, fps.get(f)))
+        else:
+            extra.append((n, same))
+    return extra
+
+
+def remove_duplicates(progress=None) -> list:
+    dups = find_duplicates(progress)
+    for n, _same in dups:
+        remove_my(n)
+    return dups
 
 
 def _group_name(path: str) -> str:
     """A readable group name for a folder or zip ("…/Meme-Sounds/WAV" -> "Meme Sounds")."""
+    import re
     p = os.path.abspath(path).rstrip("\\/")
     stem = os.path.basename(p)
     if os.path.isfile(p) or stem.lower().endswith(".zip"):
         stem = os.path.splitext(stem)[0]
     if stem.lower() in GENERIC_DIRS and os.path.dirname(p):
         stem = os.path.basename(os.path.dirname(p))
-    import re
     stem = re.sub(r"^[0-9a-f]{8}[-_]", "", stem)              # an id some downloads put in front
     stem = re.sub(r"(?:[_ ]\(?\d\)?|\s\(\d+\))$", "", stem)        # "name_1", "name (2)": copies
     return _pretty(stem.replace("ClipForge-", "").replace("ClipForge ", ""))
 
 
-def add_folder(folder: str, group: str | None = None) -> list:
-    """Every sound in a folder (and its sub-folders) as one group named after the folder."""
+def _grouped(root: str, files: list, fallback: str) -> dict:
+    """group -> files. A folder holding several packs (sub-folders) gives one group per pack."""
+    def pack_of(f):
+        parts = [q for q in os.path.relpath(os.path.dirname(f), root).replace(os.sep, "/").split("/")
+                 if q not in ("", ".") and q.lower() not in GENERIC_DIRS]
+        return parts
+    tops = {tuple(pack_of(f)) for f in files}
+    common = os.path.commonprefix([list(t) for t in tops]) if tops else []
+    out = {}
+    for f in files:
+        rest = pack_of(f)[len(common):]
+        g = _group_name(rest[0]) if rest else (_group_name(common[-1]) if common else fallback)
+        out.setdefault(g, []).append(f)
+    return out
+
+
+def _add_tree(root: str, fallback: str, progress=None) -> list:
     files = []
-    for dp, _dn, fn in os.walk(folder):
-        files += [os.path.join(dp, f) for f in sorted(fn, key=str.lower) if f.lower().endswith(AUDIO_EXT)]
-    return add_my(files, group or _group_name(folder)) if files else []
+    for dp, _dn, fn in os.walk(root):
+        files += [os.path.join(dp, f) for f in fn if f.lower().endswith(AUDIO_EXT) and "__MACOSX" not in dp]
+    files.sort(key=lambda q: q.lower())
+    groups = _grouped(root, files, fallback)
+    if len(groups) == 1:                       # one pack: name it after what the user picked
+        groups = {fallback: files}
+    skipped, names = [], []
+    for g, fs in groups.items():
+        names += add_my(fs, g, progress)
+        skipped += LAST_SKIPPED
+    LAST_SKIPPED[:] = skipped
+    return names
 
 
-def add_zip(path: str, group: str | None = None) -> list:
-    """Every sound inside a .zip as one group named after the zip."""
+def add_folder(folder: str, group: str | None = None, progress=None) -> list:
+    """Every sound in a folder as a group named after it (several packs inside: one group each)."""
+    if group:
+        files = sorted((os.path.join(dp, f) for dp, _d, fn in os.walk(folder) for f in fn), key=str.lower)
+        return add_my(files, group, progress)
+    return _add_tree(folder, _group_name(folder), progress)
+
+
+def add_zip(path: str, group: str | None = None, progress=None) -> list:
+    """Every sound inside a .zip as a group named after the zip (several packs inside: one group each)."""
     import zipfile
     tmp = tempfile.mkdtemp(prefix="clipforge_sounds_")
     try:
         with zipfile.ZipFile(path) as z:
-            n = 0
             for info in z.infolist():
                 name = info.filename.replace("\\", "/")
                 if info.is_dir() or not name.lower().endswith(AUDIO_EXT) or "__MACOSX" in name:
                     continue
-                n += 1
-                out = os.path.join(tmp, f"{n:04d}", os.path.basename(name))   # flat, no path tricks
+                parts = [q for q in name.split("/")[:-1] if q not in ("", ".", "..") and ":" not in q]
+                out = os.path.join(tmp, *parts, os.path.basename(name))     # inside tmp, always
+                if not os.path.abspath(out).startswith(os.path.abspath(tmp) + os.sep):
+                    continue
                 os.makedirs(os.path.dirname(out), exist_ok=True)
                 with z.open(info) as src, open(out, "wb") as dst:
                     shutil.copyfileobj(src, dst)
-        files = sorted((os.path.join(dp, f) for dp, _d, fn in os.walk(tmp) for f in fn), key=lambda q: q)
-        return add_my(files, group or _group_name(path)) if files else []
+        if group:
+            files = sorted((os.path.join(dp, f) for dp, _d, fn in os.walk(tmp) for f in fn), key=str.lower)
+            return add_my(files, group, progress)
+        return _add_tree(tmp, _group_name(path), progress)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def add_any(paths) -> list:
+def add_any(paths, progress=None) -> list:
     """Files, folders and zips, each the way it should go in."""
-    out, loose = [], []
+    out, loose, skipped = [], [], []
     for p in paths:
         if os.path.isdir(p):
-            out += add_folder(p)
+            out += add_folder(p, progress=progress)
         elif p.lower().endswith(".zip"):
-            out += add_zip(p)
+            out += add_zip(p, progress=progress)
         else:
             loose.append(p)
-    return add_my(loose) + out if loose else out
+            continue
+        skipped += LAST_SKIPPED
+    if loose:
+        out = add_my(loose, progress=progress) + out
+        skipped += LAST_SKIPPED
+    LAST_SKIPPED[:] = skipped
+    return out
 
 
 def remove_my(name: str) -> bool:

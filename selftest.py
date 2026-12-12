@@ -1458,6 +1458,37 @@ def run_selftest(app, win, app_module) -> None:
         finally:
             sfx.remove_group("Selftest Meme Sounds"); dlg._fill()
         check("Selftest Meme Sounds" not in sfx.my_groups(), "removing a whole group")
+        # duplicates: the same sound re-encoded and quieter is found; a different sound isn't
+        import subprocess
+        alike = os.path.join(work, "Whoosh again (quiet).mp3")
+        subprocess.run([E.find_ffmpeg(), "-v", "error", "-y", "-i", w_, "-af", "volume=0.4", "-b:a", "128k", alike],
+                       check=True)
+        packs = os.path.join(work, "Selftest-All-Packs.zip")
+        with zipfile.ZipFile(packs, "w") as z:
+            z.write(w_, "Selftest-All-Packs/Pack-One/WAV/01_Whoosh.wav")
+            z.write(alike, "Selftest-All-Packs/Pack-Two/WAV/02_Whoosh_again.mp3")
+            z.write(sfx.path_of("Pop"), "Selftest-All-Packs/Pack-Two/WAV/03_Pop.wav")
+            z.write(sfx.path_of("Ding"), "Selftest-All-Packs/Pack-Two/WAV/04_Ding.wav")
+        try:
+            check(sfx.same_sound(sfx.fingerprint(w_), sfx.fingerprint(alike))
+                  and not sfx.same_sound(sfx.fingerprint(w_), sfx.fingerprint(sfx.path_of("Swish")))
+                  and not sfx.same_sound(sfx.fingerprint(sfx.path_of("Pop")), sfx.fingerprint(sfx.path_of("Ding"))),
+                  "a re-encoded, quieter copy sounds the same; different sounds don't")
+            got = sfx.add_zip(packs)
+            check(sorted(sfx.my_groups())[:2] == ["Pack One", "Pack Two"]
+                  and len([n for n in sfx.my_sounds() if n.startswith("Pack ")]) == 3
+                  and len(sfx.LAST_SKIPPED) == 1 and "Whoosh_again" in sfx.LAST_SKIPPED[0][0],
+                  f"a zip of several packs: one group each, the copy skipped ({sfx.my_groups()}, {sfx.LAST_SKIPPED})")
+            shutil.copy(sfx.my_sounds()["Pack Two/03_Pop"], os.path.join(sfx.my_dir(), "Pack One", "pop copy.wav"))
+            dups = sfx.find_duplicates()
+            gone = sfx.remove_duplicates()
+            check(len(dups) == 1 and len(gone) == 1 and "Pack One/pop copy" not in sfx.my_sounds()
+                  and len([n for n in sfx.my_sounds() if n.startswith("Pack ")]) == 3,
+                  f"Remove duplicates keeps one of each ({dups})")
+        finally:
+            for g in ("Pack One", "Pack Two"):
+                sfx.remove_group(g)
+            dlg._fill()
         n_before = sum(len(t.clips) for t in P.tracks if t.kind == "audio")
         win.sfx_on_cuts("Whoosh")
         aud = [c for t in P.tracks if t.kind == "audio" for c in t.clips]

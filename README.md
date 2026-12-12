@@ -99,7 +99,10 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   drag one onto the timeline or *Add at playhead*, and **Put this on every cut and transition** in one click.
   **Add my own sounds ▾** copies your own sounds into ClipForge (kept in your data folder, shown first): single files go
   in *My sounds*, and a whole folder or `.zip` becomes its own group (e.g. a meme pack → "TikTok Meme Sounds"), with
-  tidy names. You can also drop files, folders or zips on the window. Right-click to remove a sound or a whole group
+  tidy names; a zip or folder holding several packs gives one group per pack. You can also drop files, folders or
+  zips on the window. Duplicates are skipped by *sound*, not just by file — the same meme cut from two videos, louder,
+  quieter or re-encoded, goes in once — and **Remove duplicates in my sounds…** cleans up what's already there
+  (keeping the one added first). Right-click to remove a sound or a whole group
 - **Export queue** (File → Export → *Export queue…*, Ctrl+Alt+Q): *Add to queue* in the Export window, or tick several
   platforms (YouTube, TikTok/Reels/Shorts, Instagram 4:5 and square, WhatsApp, GIF, MP3) to get one file for each.
   *Start the queue* renders them one after another in the background while you keep editing

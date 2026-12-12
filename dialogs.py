@@ -1409,6 +1409,8 @@ class SoundFxDialog(QDialog):
         mm.addAction("Sound files…", self.add_mine)
         mm.addAction("A folder of sounds (its own group)…", self.add_mine_folder)
         mm.addAction("A .zip of sounds (its own group)…", self.add_mine_zip)
+        mm.addSeparator()
+        mm.addAction("Remove duplicates in my sounds…", self.remove_duplicates)
         self.mine_b.setMenu(mm)
         self.setAcceptDrops(True)
         row.addWidget(self.play_b); row.addWidget(self.add_b); row.addStretch(1); row.addWidget(self.mine_b)
@@ -1453,24 +1455,64 @@ class SoundFxDialog(QDialog):
             self.list.setCurrentItem(pick)
             self.list.scrollToItem(pick)
 
+    def _busy(self, title, job):
+        """Run job(progress) with a progress window (fingerprinting many sounds takes a few seconds)."""
+        pd = QProgressDialog(title, None, 0, 0, self)
+        pd.setWindowTitle("Sound effects"); pd.setWindowModality(Qt.WindowModal)
+        pd.setMinimumDuration(300); pd.setAutoClose(False)
+
+        def progress(done, total):
+            pd.setMaximum(total); pd.setValue(done)
+            pd.setLabelText(f"{title}  {done} / {total}")
+            QApplication.processEvents()
+        import sfx
+        self._count_before = len(sfx.my_sounds())
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            return job(progress)
+        finally:
+            QApplication.restoreOverrideCursor()
+            pd.close()
+
     def add_mine(self):
         import sfx
         files, _ = QFileDialog.getOpenFileNames(self, "Add my own sounds", "",
                                                 "Sounds (" + " ".join("*" + e for e in sfx.AUDIO_EXT) + ")")
         if files:
-            self._added(sfx.add_my(files))
+            self._added(self._busy("Adding sounds…", lambda pr: sfx.add_my(files, progress=pr)))
 
     def add_mine_folder(self):
         import sfx
         folder = QFileDialog.getExistingDirectory(self, "Add a folder of sounds")
         if folder:
-            self._added(sfx.add_folder(folder))
+            self._added(self._busy("Adding sounds…", lambda pr: sfx.add_folder(folder, progress=pr)))
 
     def add_mine_zip(self):
         import sfx
         path, _ = QFileDialog.getOpenFileName(self, "Add a .zip of sounds", "", "Zip files (*.zip)")
         if path:
-            self._added(sfx.add_zip(path))
+            self._added(self._busy("Adding sounds…", lambda pr: sfx.add_zip(path, progress=pr)))
+
+    def remove_duplicates(self):
+        import sfx
+        if not sfx.my_sounds():
+            QMessageBox.information(self, "Sound effects", "You haven't added any sounds of your own yet.")
+            return
+        dups = self._busy("Listening for duplicates…", lambda pr: sfx.find_duplicates(pr))
+        if not dups:
+            QMessageBox.information(self, "Sound effects", "No duplicates — every sound in your groups is different.")
+            return
+        lines = "\n".join(f"• {sfx._pretty(n.rpartition('/')[2])}  (same as {sfx._pretty(k.rpartition('/')[2])})"
+                          for n, k in dups[:25])
+        more = f"\n…and {len(dups) - 25} more" if len(dups) > 25 else ""
+        if QMessageBox.question(self, "Remove duplicates",
+                                f"{len(dups)} sound(s) are copies of another one:\n\n{lines}{more}\n\n"
+                                "Remove the copies? One of each is kept.") != QMessageBox.Yes:
+            return
+        for n, _k in dups:
+            sfx.remove_my(n)
+        self._fill()
+        self.setWindowTitle(f"Sound effects — removed {len(dups)} duplicate(s)")
 
     def _added(self, names):
         import sfx
@@ -1480,9 +1522,14 @@ class SoundFxDialog(QDialog):
             return
         self.search.clear(); self.cat.setCurrentIndex(0)
         self._fill(sfx.key_mine(names[0]))
-        grp = names[0].rpartition("/")[0]
-        where = f"the “{grp}” group" if grp else "My sounds"
-        self.setWindowTitle(f"Sound effects — {len(names)} sound(s) added to {where}")
+        new = len(sfx.my_sounds()) - getattr(self, "_count_before", 0)
+        groups = sorted({n.rpartition("/")[0] for n in names if "/" in n})
+        where = (f"the “{groups[0]}” group" if len(groups) == 1 else
+                 f"{len(groups)} groups" if groups else "My sounds")
+        msg = f"{new} sound(s) added to {where}"
+        if sfx.LAST_SKIPPED:
+            msg += f" — {len(sfx.LAST_SKIPPED)} skipped (you already had them)"
+        self.setWindowTitle(f"Sound effects — {msg}")
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls() and e.source() is None:
@@ -1493,7 +1540,7 @@ class SoundFxDialog(QDialog):
         paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
         if paths:
             e.acceptProposedAction()
-            self._added(sfx.add_any(paths))
+            self._added(self._busy("Adding sounds…", lambda pr: sfx.add_any(paths, progress=pr)))
 
     def _context(self, pos):
         import sfx
@@ -1519,6 +1566,8 @@ class SoundFxDialog(QDialog):
         m.addAction(make_icon("import"), "Add my own sounds…", self.add_mine)
         m.addAction(make_icon("import"), "Add a folder of sounds…", self.add_mine_folder)
         m.addAction(make_icon("import"), "Add a .zip of sounds…", self.add_mine_zip)
+        if sfx.my_sounds():
+            m.addAction(make_icon("delete"), "Remove duplicates in my sounds…", self.remove_duplicates)
         m.exec(self.list.viewport().mapToGlobal(pos))
 
     def current(self):
