@@ -1706,10 +1706,13 @@ class MainWindow(QMainWindow):
         al.addWidget(hint("Drop music or sound files onto the timeline. Clean up a noisy voice in the clip's "
                           "Audio tab on the right."))
         al.addStretch(1)
+        def tip(b, text):
+            b.setToolTip(text); return b
         # Text
         text, tl_ = page_box()
-        tl_.addWidget(big_button("Add text", "title", self.add_text, True))
-        tl_.addWidget(hint("Or pick a style — it's added at the playhead. Drag it on the preview to place it."))
+        tl_.addWidget(tip(big_button("Add text", "title", self.add_text, True),
+                          "Adds a plain title at the playhead (Ctrl+T)"))
+        tl_.addWidget(section("Pick a look"))
         self.text_styles = side_card_list()
         self.text_styles.itemClicked.connect(lambda it: self.add_text_preset(it.data(Qt.UserRole)))
         self.text_templates = side_card_list()
@@ -1723,41 +1726,49 @@ class MainWindow(QMainWindow):
                              " border:none; color:#d3d0c9; }"
                              f"QPushButton:checked {{ background:{ACCENT}; color:white; }}")
             sb.clicked.connect(lambda _=False, k=k: text_stack.setCurrentIndex(k))
-            seg_group.addButton(sb); sgl.addWidget(sb)
-        sgl.addStretch(1)
+            seg_group.addButton(sb); sgl.addWidget(sb, 1)
         self.text_seg = seg_group
         tl_.addWidget(seg)
         tl_.addWidget(text_stack, 1)
+        tl_.addWidget(hint("Click to add at the playhead, then drag it on the preview."))
         # Stickers
         stick, stl = page_box()
-        stl.addWidget(hint("Drag a sticker onto the preview to drop it right there, or onto the timeline at "
-                           "the time you want. A click adds it at the playhead. It pops in — "
-                           "drag it on the preview to move it, use the corners or the mouse wheel to resize."))
+        stl.addWidget(hint("Click to add, or drag onto the preview or the timeline."))
         self.sticker_list = side_card_list(84, 84, 100, 112, drag_mime=STICKER_MIME)
         self.sticker_list.itemClicked.connect(lambda it: self.add_sticker(it.data(Qt.UserRole)))
+        self.sticker_list.setToolTip("Drag it on the preview to move it; use the corners or the mouse wheel to resize.")
         stl.addWidget(self.sticker_list, 1)
         # Captions
         caps, cl_ = page_box()
-        cl_.addWidget(big_button("Auto captions", "cc", self.auto_captions, True))
-        cl_.addWidget(hint("ClipForge listens to the speech in your video and writes timed captions on their own "
-                           "track, in 20+ languages. It runs on your PC — nothing is uploaded."))
-        cl_.addWidget(big_button("Edit all captions…", "edit_text", self.caption_editor))
-        cl_.addWidget(hint("Every caption in one list: fix words, find & replace, change case, move the timing."))
-        cl_.addWidget(big_button("Restyle all captions…", "text", self.restyle_captions))
-        cl_.addWidget(big_button("Edit by text…", "edit_text", self.edit_by_text))
-        cl_.addWidget(hint("Read your video as text: delete words or sentences and the video is cut to match."))
-        cl_.addWidget(big_button("Remove silences && filler words…", "silence", self.remove_silences))
-        cl_.addWidget(big_button("Export captions as .srt…", "import", self.export_srt))
+        cl_.addWidget(section("Make"))
+        cl_.addWidget(tip(big_button("Auto captions", "cc", self.auto_captions, True),
+                          "ClipForge listens to the speech and writes timed captions on their own track, "
+                          "in 20+ languages. It runs on your PC — nothing is uploaded. (Ctrl+Shift+C)"))
+        cl_.addWidget(hint("Runs on your PC · 20+ languages"))
+        cl_.addWidget(section("Edit"))
+        cl_.addLayout(pair(tip(big_button("Edit all", "edit_text", self.caption_editor),
+                               "Every caption in one list: fix words, find & replace, change case, move the timing"),
+                           tip(big_button("Restyle", "title", self.restyle_captions),
+                               "Change the look of every caption at once")))
+        cl_.addWidget(section("Cut by speech"))
+        cl_.addLayout(pair(tip(big_button("Edit by text", "edit_text", self.edit_by_text),
+                               "Read your video as text: delete words or sentences and the video is cut to match"),
+                           tip(big_button("Silences", "silence", self.remove_silences),
+                               "Remove silences and filler words (um, uh…)")))
+        cl_.addWidget(section("Share"))
+        cl_.addWidget(tip(big_button("Export as .srt…", "import", self.export_srt),
+                          "Save the captions as a subtitle file for YouTube and other sites"))
         cl_.addStretch(1)
         # Filters
         filt, fl = page_box()
-        fl.addWidget(big_button("Add adjustment layer", "filter", self.add_adjustment))
-        fl.addWidget(hint("Click a look to apply it to the selected clip. Fine-tune it in the Look tab on the right. "
-                          "An adjustment layer changes everything below it at once."))
+        fl.addWidget(tip(big_button("Add adjustment layer", "filter", self.add_adjustment),
+                         "An adjustment layer changes everything below it at once"))
+        fl.addWidget(section("Looks"))
         self.filter_list = side_card_list(96, 56, 112, 86)
         self._fill_content_lists()
         self.filter_list.itemClicked.connect(lambda it: self.apply_look(it.data(Qt.UserRole)))
         fl.addWidget(self.filter_list, 1)
+        fl.addWidget(hint("Click a look to apply it to the selected clip. Fine-tune in the Look tab."))
         self._filter_previews = LookPreviews(192, 112, 384)
 
         pages = [("Media", "media", media_page), ("Audio", "music", audio), ("Text", "title", text),

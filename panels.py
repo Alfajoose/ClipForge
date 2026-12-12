@@ -38,7 +38,16 @@ class Section(QFrame):
         v = QVBoxLayout(self); v.setContentsMargins(2, 6, 2, 12); v.setSpacing(8)
         hw = QWidget(); h = QHBoxLayout(hw); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(4)
         self._h = h
+        self.fold_b = QToolButton(); self.fold_b.setAutoRaise(True); self.fold_b.setFixedSize(18, 24)
+        self.fold_b.setCheckable(True); self.fold_b.setChecked(True)
+        self.fold_b.setToolTip("Show or hide this section")
+        self.fold_b.setStyleSheet("QToolButton { color:#938b7e; font-size:11px; border:none; padding:0; }"
+                                  "QToolButton:hover { color:white; }")
+        self.fold_b.toggled.connect(self._folded)
+        h.addWidget(self.fold_b)
         self.lbl = QLabel(); self.lbl.setStyleSheet("color:#c9c2b6;"); self.lbl.setFont(label_font(12.5))
+        self.lbl.setCursor(Qt.PointingHandCursor)
+        self.lbl.mousePressEvent = lambda e: self.fold_b.toggle()
         h.addWidget(self.lbl); h.addStretch(1)
 
         def hbtn(text, tip):
@@ -65,6 +74,20 @@ class Section(QFrame):
         self.check = None
         self.fields, self.kf_props, self.kf_widgets = (), (), ()
         self.setTitle(title)
+        self.fold_b.setText("▾")
+
+    # sections the user folded stay folded (for every clip) until they open them again
+    FOLDED = {"Light", "Detail", "Remove background", "Mask", "Green screen", "Reframe", "Effects",
+              "Rotate & crop"}
+
+    def _folded(self, open_):
+        self.fold_b.setText("▾" if open_ else "▸")
+        self.body.setVisible(open_)
+        (Section.FOLDED.discard if open_ else Section.FOLDED.add)(self._title)
+
+    def apply_fold(self):
+        """Fold or open this section as the user last left it."""
+        self.fold_b.setChecked(self._title not in Section.FOLDED)
 
     def setTitle(self, t):
         self._title = t.replace("&&", "&")
@@ -80,7 +103,7 @@ class Section(QFrame):
         self.check = cb
         cb.setText(self._title)
         cb.setStyleSheet("QCheckBox { color:#c9c2b6; }"); cb.setFont(label_font(12.5))
-        self._h.insertWidget(0, cb)
+        self._h.insertWidget(1, cb)
         self.lbl.setVisible(False)
         cb.toggled.connect(self.body.setEnabled)
 
@@ -217,10 +240,10 @@ class PropertiesPanel(QWidget):
         self.dehum.setToolTip("Removes the low buzz from mains power (cables, lights, cheap mics).\n"
                               "Pick the mains frequency where it was recorded.")
         f.addRow("Remove hum", self.dehum)
-        self.level = QCheckBox("Even out loud and quiet parts")
+        self.level = QCheckBox("Even out loudness")
         self.level.setToolTip("Brings quiet words up and loud ones down, so the whole clip is easy to hear")
         f.addRow("", self.level)
-        self.whole_track_b = QPushButton("Use these sound settings for the whole track")
+        self.whole_track_b = QPushButton("Use on the whole track")
         self.whole_track_b.setToolTip("Copies noise reduction, voice enhance, hum removal, levelling, effects, "
                                       "bass and treble to every clip on this clip's track")
         self.whole_track_b.clicked.connect(lambda: self.window().sound_to_track())
@@ -631,6 +654,12 @@ class PropertiesPanel(QWidget):
         self._text_timer = QTimer(self, singleShot=True, interval=350, timeout=self._commit)
         self.text.textChanged.connect(self._text_timer.start)
         self._last_snap = 0.0
+        # long combo entries ("Automatic (matches the entrance)") must not widen the panel past its edge
+        for cb in self.findChildren(QComboBox):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(8)
+        for sec in self.findChildren(Section):
+            sec.apply_fold()
         self.set_clip(None)
 
     def _mask_rows_on(self, on):
