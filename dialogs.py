@@ -1402,9 +1402,15 @@ class SoundFxDialog(QDialog):
         self.play_b.clicked.connect(lambda: self.play(self.current()))
         self.add_b = QPushButton(make_icon("add"), "Add at playhead")
         self.add_b.clicked.connect(lambda: self.current() and self.addRequested.emit(self.current()))
-        self.mine_b = QPushButton(make_icon("import"), "Add my own sounds…")
-        self.mine_b.setToolTip("Copy sound files from your PC into “My sounds” so they're always here")
-        self.mine_b.clicked.connect(self.add_mine)
+        self.mine_b = QPushButton(make_icon("import"), "Add my own sounds ▾")
+        self.mine_b.setToolTip("Copy sounds from your PC into ClipForge so they're always here.\n"
+                               "A folder or a .zip becomes its own group. You can also drop them on this window.")
+        mm = QMenu(self.mine_b)
+        mm.addAction("Sound files…", self.add_mine)
+        mm.addAction("A folder of sounds (its own group)…", self.add_mine_folder)
+        mm.addAction("A .zip of sounds (its own group)…", self.add_mine_zip)
+        self.mine_b.setMenu(mm)
+        self.setAcceptDrops(True)
         row.addWidget(self.play_b); row.addWidget(self.add_b); row.addStretch(1); row.addWidget(self.mine_b)
         lay.addLayout(row)
         self.cuts_b = QPushButton("Put this on every cut and transition")
@@ -1451,15 +1457,49 @@ class SoundFxDialog(QDialog):
         import sfx
         files, _ = QFileDialog.getOpenFileNames(self, "Add my own sounds", "",
                                                 "Sounds (" + " ".join("*" + e for e in sfx.AUDIO_EXT) + ")")
-        if not files:
+        if files:
+            self._added(sfx.add_my(files))
+
+    def add_mine_folder(self):
+        import sfx
+        folder = QFileDialog.getExistingDirectory(self, "Add a folder of sounds")
+        if folder:
+            self._added(sfx.add_folder(folder))
+
+    def add_mine_zip(self):
+        import sfx
+        path, _ = QFileDialog.getOpenFileName(self, "Add a .zip of sounds", "", "Zip files (*.zip)")
+        if path:
+            self._added(sfx.add_zip(path))
+
+    def _added(self, names):
+        import sfx
+        if not names:
+            QMessageBox.information(self, "Sound effects", "No sound files were found there "
+                                    "(WAV, MP3, M4A, AAC, OGG, FLAC, Opus or WMA).")
             return
-        added = sfx.add_my(files)
-        self._fill(sfx.key_mine(added[0]) if added else None)
+        self.search.clear(); self.cat.setCurrentIndex(0)
+        self._fill(sfx.key_mine(names[0]))
+        grp = names[0].rpartition("/")[0]
+        where = f"the “{grp}” group" if grp else "My sounds"
+        self.setWindowTitle(f"Sound effects — {len(names)} sound(s) added to {where}")
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls() and e.source() is None:
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        import sfx
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            e.acceptProposedAction()
+            self._added(sfx.add_any(paths))
 
     def _context(self, pos):
         import sfx
         it = self.list.itemAt(pos)
         key = it.data(Qt.UserRole) if it is not None else None
+        grp = it.data(Qt.UserRole + 1) if it is not None else None
         m = QMenu(self)
         if key:
             m.addAction(make_icon("play"), "Listen", lambda: self.play(key))
@@ -1468,8 +1508,17 @@ class SoundFxDialog(QDialog):
             def remove():
                 sfx.remove_my(key[3:]); self._fill()
             m.addSeparator()
-            m.addAction(make_icon("delete"), "Remove from My sounds", remove)
+            m.addAction(make_icon("delete"), "Remove this sound", remove)
+        if grp in sfx.my_groups():
+            def remove_group():
+                if QMessageBox.question(self, "Sound effects", f"Remove the whole “{grp}” group from ClipForge?\n"
+                                        "(The files on your PC aren't touched.)") == QMessageBox.Yes:
+                    sfx.remove_group(grp); self._fill()
+            m.addAction(make_icon("delete"), f"Remove the “{grp}” group", remove_group)
+        m.addSeparator()
         m.addAction(make_icon("import"), "Add my own sounds…", self.add_mine)
+        m.addAction(make_icon("import"), "Add a folder of sounds…", self.add_mine_folder)
+        m.addAction(make_icon("import"), "Add a .zip of sounds…", self.add_mine_zip)
         m.exec(self.list.viewport().mapToGlobal(pos))
 
     def current(self):

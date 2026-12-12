@@ -97,8 +97,9 @@ A lightweight desktop video editor built with Python, Qt (PySide6) and FFmpeg.
   stingers & reveals and ambience. 120 come bundled (`assets/sfx`, original synthesis made for ClipForge, free to use
   in your videos) and 20 more are made by ClipForge itself. Search by name or tag, pick a group, double-click to listen,
   drag one onto the timeline or *Add at playhead*, and **Put this on every cut and transition** in one click.
-  **Add my own sounds…** copies your own sound files into *My sounds* (kept in your ClipForge data folder, shown first,
-  right-click to remove)
+  **Add my own sounds ▾** copies your own sounds into ClipForge (kept in your data folder, shown first): single files go
+  in *My sounds*, and a whole folder or `.zip` becomes its own group (e.g. a meme pack → "TikTok Meme Sounds"), with
+  tidy names. You can also drop files, folders or zips on the window. Right-click to remove a sound or a whole group
 - **Export queue** (File → Export → *Export queue…*, Ctrl+Alt+Q): *Add to queue* in the Export window, or tick several
   platforms (YouTube, TikTok/Reels/Shorts, Instagram 4:5 and square, WhatsApp, GIF, MP3) to get one file for each.
   *Start the queue* renders them one after another in the background while you keep editing

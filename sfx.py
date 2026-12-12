@@ -275,13 +275,35 @@ def my_dir() -> str:
     return d
 
 
+GENERIC_DIRS = {"wav", "wavs", "mp3", "mp3s", "audio", "sounds", "sound", "sfx", "files", "ogg", "flac"}
+
+
+def _group_dir(group: str) -> str:
+    safe = "".join(ch for ch in group if ch not in '<>:"/\\|?*').strip(" .") or "Sounds"
+    d = os.path.join(my_dir(), safe)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
 def my_sounds() -> dict:
-    """name -> file for the user's own sounds."""
+    """name -> file for the user's own sounds. Loose files are "stem"; sounds in a group folder are "Group/stem"."""
     out = {}
-    for f in sorted(os.listdir(my_dir()), key=str.lower):
-        if f.lower().endswith(AUDIO_EXT):
-            out[os.path.splitext(f)[0]] = os.path.join(my_dir(), f)
+    root = my_dir()
+    for f in sorted(os.listdir(root), key=str.lower):
+        full = os.path.join(root, f)
+        if os.path.isfile(full) and f.lower().endswith(AUDIO_EXT):
+            out[os.path.splitext(f)[0]] = full
+    for g in sorted(os.listdir(root), key=str.lower):
+        gd = os.path.join(root, g)
+        if os.path.isdir(gd):
+            for f in sorted(os.listdir(gd), key=str.lower):
+                if f.lower().endswith(AUDIO_EXT) and os.path.isfile(os.path.join(gd, f)):
+                    out[f"{g}/{os.path.splitext(f)[0]}"] = os.path.join(gd, f)
     return out
+
+
+def my_groups() -> list:
+    return sorted({n.split("/", 1)[0] for n in my_sounds() if "/" in n}, key=str.lower)
 
 
 def _same_file(a, b) -> bool:
@@ -296,30 +318,100 @@ def _same_file(a, b) -> bool:
                 return True
 
 
-def add_my(paths) -> list:
-    """Copy audio files into My sounds (a sound that's already there isn't copied again); returns their names."""
+def add_my(paths, group: str | None = None) -> list:
+    """Copy audio files into My sounds, or into their own group (a folder) when `group` is given.
+    A sound that's already there isn't copied again. Returns their names."""
     added = []
+    dest_dir = _group_dir(group) if group else my_dir()
     for p in paths:
         if not p.lower().endswith(AUDIO_EXT) or not os.path.isfile(p):
             continue
         have = next((f for f in my_sounds().values() if _same_file(f, p)), None)
         if have is None:
             stem, ext = os.path.splitext(os.path.basename(p))
-            have, k = os.path.join(my_dir(), stem + ext), 2
+            have, k = os.path.join(dest_dir, stem + ext), 2
             while os.path.exists(have):
-                have = os.path.join(my_dir(), f"{stem} ({k}){ext}"); k += 1
+                have = os.path.join(dest_dir, f"{stem} ({k}){ext}"); k += 1
             shutil.copy2(p, have)
-        name = os.path.splitext(os.path.basename(have))[0]
+        rel = os.path.relpath(have, my_dir()).replace(os.sep, "/")
+        name = os.path.splitext(rel)[0]
         if name not in added:
             added.append(name)
     return added
+
+
+def _group_name(path: str) -> str:
+    """A readable group name for a folder or zip ("…/Meme-Sounds/WAV" -> "Meme Sounds")."""
+    p = os.path.abspath(path).rstrip("\\/")
+    stem = os.path.basename(p)
+    if os.path.isfile(p) or stem.lower().endswith(".zip"):
+        stem = os.path.splitext(stem)[0]
+    if stem.lower() in GENERIC_DIRS and os.path.dirname(p):
+        stem = os.path.basename(os.path.dirname(p))
+    import re
+    stem = re.sub(r"^[0-9a-f]{8}[-_]", "", stem)              # an id some downloads put in front
+    stem = re.sub(r"(?:[_ ]\(?\d\)?|\s\(\d+\))$", "", stem)        # "name_1", "name (2)": copies
+    return _pretty(stem.replace("ClipForge-", "").replace("ClipForge ", ""))
+
+
+def add_folder(folder: str, group: str | None = None) -> list:
+    """Every sound in a folder (and its sub-folders) as one group named after the folder."""
+    files = []
+    for dp, _dn, fn in os.walk(folder):
+        files += [os.path.join(dp, f) for f in sorted(fn, key=str.lower) if f.lower().endswith(AUDIO_EXT)]
+    return add_my(files, group or _group_name(folder)) if files else []
+
+
+def add_zip(path: str, group: str | None = None) -> list:
+    """Every sound inside a .zip as one group named after the zip."""
+    import zipfile
+    tmp = tempfile.mkdtemp(prefix="clipforge_sounds_")
+    try:
+        with zipfile.ZipFile(path) as z:
+            n = 0
+            for info in z.infolist():
+                name = info.filename.replace("\\", "/")
+                if info.is_dir() or not name.lower().endswith(AUDIO_EXT) or "__MACOSX" in name:
+                    continue
+                n += 1
+                out = os.path.join(tmp, f"{n:04d}", os.path.basename(name))   # flat, no path tricks
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                with z.open(info) as src, open(out, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+        files = sorted((os.path.join(dp, f) for dp, _d, fn in os.walk(tmp) for f in fn), key=lambda q: q)
+        return add_my(files, group or _group_name(path)) if files else []
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def add_any(paths) -> list:
+    """Files, folders and zips, each the way it should go in."""
+    out, loose = [], []
+    for p in paths:
+        if os.path.isdir(p):
+            out += add_folder(p)
+        elif p.lower().endswith(".zip"):
+            out += add_zip(p)
+        else:
+            loose.append(p)
+    return add_my(loose) + out if loose else out
 
 
 def remove_my(name: str) -> bool:
     p = my_sounds().get(name)
     if p:
         os.remove(p)
+        d = os.path.dirname(p)
+        if os.path.abspath(d) != os.path.abspath(my_dir()) and not os.listdir(d):
+            os.rmdir(d)
     return bool(p)
+
+
+def remove_group(group: str) -> int:
+    names = [n for n in my_sounds() if n.startswith(group + "/")]
+    for n in names:
+        remove_my(n)
+    return len(names)
 
 
 def key_mine(name: str) -> str:
@@ -327,22 +419,32 @@ def key_mine(name: str) -> str:
 
 
 def _pretty(stem: str) -> str:
-    """"boom-impact-645942" -> "Boom impact": no download ids, dashes or underscores."""
+    """"boom-impact-645942" -> "Boom impact", "04_Undertakers_Bell" -> "Undertakers Bell"."""
     import re
-    t = re.sub(r"[-_ ]+\d{5,}$", "", stem)
-    t = re.sub(r"[-_]+", " ", t).strip() or stem
+    t = re.sub(r"[-_ ]+\d{5,}$", "", stem)          # download ids at the end
+    t = re.sub(r"^\d{1,3}[_ .]+", "", t)             # track numbers at the start
+    t = t.replace("_", " ")
+    t = re.sub(r"(?<=\w)-(?=\w)", " ", t)
+    t = re.sub(r"\s+", " ", t).strip() or stem
     return t[:1].upper() + t[1:]
 
 
 def entries() -> list:
-    """Every effect, grouped and ordered: (key, display name, category, description, search text)."""
-    out = [(key_mine(n), _pretty(n), MY, "", n.lower()) for n in my_sounds()]
+    """Every effect, grouped and ordered: (key, display name, category, description, search text).
+    My sounds first, then the user's own groups, then the library."""
+    out = []
+    for n in my_sounds():
+        grp, _, stem = n.rpartition("/")
+        cat = grp or MY
+        out.append((key_mine(n), _pretty(stem), cat, "", f"{stem} {cat}".lower()))
     for n, e in library().items():
         out.append((n, n, e["category"], f"{e['duration']:.1f} s", f"{n} {e['tags']} {e['category']}".lower()))
     for n, (cat, _f, desc) in EFFECTS.items():
         out.append((n, n, cat, desc, f"{n} {desc} {cat}".lower()))
-    rank = {c: i for i, c in enumerate(CATEGORY_ORDER)}
-    return sorted(out, key=lambda e: rank.get(e[2], len(rank)))       # stable: keeps each group's order
+    rank = {c: i + 1 for i, c in enumerate(CATEGORY_ORDER[1:])}
+    rank[MY] = -1
+    groups = {g: 0 for g in my_groups()}
+    return sorted(out, key=lambda e: (groups.get(e[2], rank.get(e[2], 99)), e[2] if e[2] in groups else ""))
 
 
 def path_of(name: str) -> str:

@@ -1436,6 +1436,28 @@ def run_selftest(app, win, app_module) -> None:
                 sfx.remove_my(n)
             dlg._fill()
         check(not any(k.startswith("my:selftest") for k, *_ in sfx.entries()), "removing from My sounds")
+        import zipfile
+        zpath = os.path.join(work, "a1b2c3d4-Selftest-Meme-Sounds_1.zip")
+        with zipfile.ZipFile(zpath, "w") as z:
+            z.write(w_, "Selftest-Meme-Sounds/WAV/01_Big_Whoosh.wav")
+            z.write(sfx.path_of("Pop"), "Selftest-Meme-Sounds/WAV/02_Little-Pop.wav")
+            z.writestr("Selftest-Meme-Sounds/README.txt", "not a sound")
+            z.writestr("../evil.wav", b"x")
+        try:
+            got = sfx.add_zip(zpath)
+            twice = sfx.add_zip(zpath)
+            ents = [e for e in sfx.entries() if e[2] == "Selftest Meme Sounds"]
+            check(len(got) == 3 and got == twice and sorted(e[1] for e in ents) == ["Big Whoosh", "Evil", "Little Pop"]
+                  and all(os.path.dirname(sfx.my_sounds()[n]) == os.path.join(sfx.my_dir(), "Selftest Meme Sounds")
+                          for n in got)
+                  and "Selftest Meme Sounds" in sfx.my_groups() and sfx.entries()[0][2] == "Selftest Meme Sounds"
+                  and not os.path.exists(os.path.join(os.path.dirname(sfx.my_dir()), "evil.wav")),
+                  f"a .zip of sounds becomes its own group with tidy names ({got}, {[e[1] for e in ents]})")
+            dlg._fill(); app.processEvents()
+            check(dlg.cat.findText("Selftest Meme Sounds") >= 0, "the new group is in the group picker")
+        finally:
+            sfx.remove_group("Selftest Meme Sounds"); dlg._fill()
+        check("Selftest Meme Sounds" not in sfx.my_groups(), "removing a whole group")
         n_before = sum(len(t.clips) for t in P.tracks if t.kind == "audio")
         win.sfx_on_cuts("Whoosh")
         aud = [c for t in P.tracks if t.kind == "audio" for c in t.clips]
