@@ -1842,6 +1842,20 @@ def run_selftest(app, win, app_module) -> None:
         check(win._offline_at(1.0) == ["crit_a.mp4"], "the preview names the missing file")
         n_r = win.apply_relink({v1: v2})
         check(n_r == 1 and not B.is_offline(P.clips[0]) and not win.offline_paths(), "relink finds it again")
+        # the template window: a picture card for every template, filtered by group
+        import layouts as LY
+        dlg = LY.LayoutDialog(win)
+        shown = lambda: [dlg.list.item(i).data(Qt.UserRole) for i in range(dlg.list.count())
+                         if not dlg.list.item(i).isHidden()]
+        check(len(shown()) == len(LY.LAYOUTS) and all(
+              os.path.isfile(os.path.join(B.ASSETS, "templates", LY.CARDS[n][1] + ".jpg")) for n in LY.LAYOUTS),
+              "the template window shows every template with its picture")
+        dlg.set_group("Business")
+        check(shown() == ["Interview", "Square promo"] and dlg.name() == "Interview",
+              f"template groups filter the cards ({shown()}, picked {dlg.name()!r})")
+        dlg.set_group("All")
+        check(len(shown()) == len(LY.LAYOUTS) and "1920 × 1080" in dlg.desc.text(), "All shows every template again")
+        dlg.deleteLater()
         # layout templates fit to the video
         P = win.project
         P.clips.clear(); P.tracks.clear(); P.name = ""; win._refresh_all()
