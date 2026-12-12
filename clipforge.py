@@ -690,7 +690,7 @@ class MainWindow(QMainWindow):
                             "QToolButton:hover { background:#3d3833; }")
         music.setIconSize(QSize(20, 20)); music.setMinimumHeight(40)
         music.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        music.setText("Music volume && auto-ducking ▾")
+        music.setText("Volume, ducking && remove ▾")
         self._music_slot.addWidget(music)
 
         tool("mic", "Record", "Record a voice-over from your microphone  (Ctrl+R)", self.record_voice)
@@ -1684,20 +1684,27 @@ class MainWindow(QMainWindow):
 
         # Audio
         audio, al = page_box()
-        al.addWidget(big_button("Add background music…", "music", self.choose_music, True))
-        al.addWidget(big_button("Record a voice-over", "mic", self.record_voice))
-        al.addWidget(big_button("Text to speech…", "speech", self.text_to_speech))
-        al.addWidget(big_button("Mark the beats", "beat", self.mark_beats))
-        al.addWidget(big_button("Beat sync…", "beat", self.beat_sync_menu))
-        al.addWidget(big_button("Sound effects…", "music", self.sound_effects))
-        al.addWidget(big_button("Clear all markers", "delete", self.clear_markers))
-        al.addWidget(big_button("Add an audio track", "add", lambda: self.add_track("audio")))
-        al.addWidget(big_button("Remove the music", "delete", self.remove_music))
+        def section(title):
+            h = QLabel(title.upper())
+            h.setStyleSheet("color:#bdb6aa; font-size:11px; font-weight:600; letter-spacing:1px; padding:6px 2px 0 2px;")
+            return h
+
+        def pair(a, b):
+            row = QHBoxLayout(); row.setSpacing(8); row.addWidget(a, 1); row.addWidget(b, 1)
+            return row
+        al.addWidget(section("Music"))
+        self.music_add_btn = big_button("Add background music…", "music", self.choose_music, True)
+        al.addWidget(self.music_add_btn)
         self._music_slot = QVBoxLayout(); self._music_slot.setContentsMargins(0, 0, 0, 0)
         al.addLayout(self._music_slot)      # the "Music volume & ducking" button goes here (made with the toolbar)
-        al.addWidget(hint("Drop music or sound files onto the timeline, or import them in Media. "
-                          "Auto-ducking lowers the music while people talk. Clean up noisy speech in the "
-                          "clip's Audio tab on the right."))
+        al.addWidget(section("Voice"))
+        al.addLayout(pair(big_button("Record", "mic", self.record_voice),
+                          big_button("Text to speech", "speech", self.text_to_speech)))
+        al.addWidget(section("Effects & beat"))
+        al.addLayout(pair(big_button("Sounds", "music", self.sound_effects),
+                          big_button("Beat sync ▾", "beat", self.beat_sync_menu)))
+        al.addWidget(hint("Drop music or sound files onto the timeline. Clean up a noisy voice in the clip's "
+                          "Audio tab on the right."))
         al.addStretch(1)
         # Text
         text, tl_ = page_box()
@@ -2170,6 +2177,7 @@ class MainWindow(QMainWindow):
         self.music_vol.blockSignals(True)
         self.music_vol.setValue(int(self.project.music_volume * 100))
         self.music_vol.blockSignals(False)
+        self._sync_music_btn()
         self.duck_btn.blockSignals(True)
         self.duck_btn.setChecked(self.project.duck != "off")
         self.duck_btn.blockSignals(False)
@@ -2763,12 +2771,19 @@ class MainWindow(QMainWindow):
                 self.snapshot()
                 self.project.music_path = info[0].path
                 self.timeline.update()
+                self._sync_music_btn()
 
     def remove_music(self):
         if self.project.music_path:
             self.snapshot()
             self.project.music_path = ""
             self.timeline.update()
+            self._sync_music_btn()
+
+    def _sync_music_btn(self):
+        if getattr(self, "music_add_btn", None) is not None:
+            has = bool(self.project.music_path)
+            self.music_add_btn.setText("  " + ("Change the music…" if has else "Add background music…"))
 
     def _music_vol(self, v):
         self.project.music_volume = v / 100.0
@@ -4384,6 +4399,8 @@ class MainWindow(QMainWindow):
     def beat_sync_menu(self):
         from PySide6.QtGui import QCursor
         m = QMenu(self)
+        m.addAction("Mark the beats on the timeline", self.mark_beats)
+        m.addSeparator()
         m.addAction("Cut to the beat (every beat)", lambda: self.beat_sync("fit", 1))
         m.addAction("Cut every 2 beats", lambda: self.beat_sync("fit", 2))
         m.addAction("Cut every 4 beats (one bar)", lambda: self.beat_sync("fit", 4))
@@ -4400,6 +4417,9 @@ class MainWindow(QMainWindow):
         cm.setEnabled(bool(self._caption_clips()))
         if not cm.isEnabled():
             cm.setTitle("Captions on the beat (make captions first)")
+        m.addSeparator()
+        cl = m.addAction("Clear all markers", self.clear_markers)
+        cl.setEnabled(bool(self.project.markers))
         m.exec(QCursor.pos())
 
     SNAP_TOL = 0.3        # a caption moves to a beat only if one is this close (seconds), so it stays with the voice
