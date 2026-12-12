@@ -14,39 +14,73 @@ from PySide6.QtGui import QFontMetricsF
 import engine as E
 
 # where: ("start", seconds after the start) | ("end", seconds before the end) | ("frac", 0..1 of the length)
+ORANGE = "#ff7a2c"
+
+
+def _t(text, size, x=0.5, y=0.5, at=0.0, dur=4.0, **k):
+    """One title of a template (white, shadowed, no box unless asked)."""
+    d = dict(text=text, text_size=size, pip_x=x, pip_y=y, at=at, dur=dur, text_box=False, outline=0, shadow=True)
+    d.update(k)
+    return d
+
+
 LAYOUTS = {
     "YouTube video": dict(
-        size=(1920, 1080), fps=30, desc="Intro title, a name strap, a subscribe reminder and an ending.",
-        items=[(("start", 0.0), "Intro title"), (("start", 4.5), "Lower third"), (("frac", 0.6), "Subscribe"),
-               (("end", 4.0), "The end")]),
+        size=(1920, 1080), fps=30,
+        desc="“The complete creator workflow” intro, a name strap, a subscribe reminder and an ending.",
+        items=[(("start", 0.0), [
+                    _t("VIDEO CREATION", 40, 0.19, 0.2, dur=4.5, font="IBM Plex Sans",
+                       text_color=ORANGE, text_anim="fade"),
+                    _t("THE COMPLETE\nCREATOR\nWORKFLOW", 118, 0.25, 0.45, at=0.2, dur=4.3, font="Impact",
+                       bold=False, outline=2, text_anim="slide")]),
+               (("start", 4.5), "Lower third"), (("frac", 0.6), "Subscribe"), (("end", 4.0), "The end")]),
     "TikTok / Reels / Shorts": dict(
-        size=(1080, 1920), fps=30, desc="Vertical 9:16 with a big hook at the top and a follow reminder at the "
-                                        "end. Add auto captions next.",
-        items=[(("start", 0.0), [dict(text="WAIT FOR IT…", text_size=120, font="Impact", bold=False, outline=7,
-                                      shadow=True, text_anim="pop", text_loop="pulse", pip_y=0.16, dur=3.0)]),
-               (("end", 3.0), [dict(text="Follow for more", text_size=84, text_box=True, text_anim="pop",
-                                    pip_y=0.8, dur=3.0)])]),
+        size=(1080, 1920), fps=30,
+        desc="Vertical 9:16 with a “Travel tips in 60 seconds” hook and a follow reminder at the end. "
+             "Add auto captions next.",
+        items=[(("start", 0.0), [
+                    _t("TRAVEL TIPS", 130, 0.5, 0.7, dur=3.5, font="Impact", bold=False, outline=6,
+                       text_anim="pop"),
+                    _t("IN 60 SECONDS", 120, 0.5, 0.78, at=0.25, dur=3.25, font="Impact", bold=False, outline=6,
+                       text_color=ORANGE, text_anim="pop", text_loop="pulse")]),
+               (("end", 3.0), [_t("Follow for more", 84, 0.5, 0.8, dur=3.0, text_box=True, text_anim="pop")])]),
     "Instagram post": dict(
-        size=(1080, 1350), fps=30, desc="4:5 portrait for the feed, with a title and a closing line.",
-        items=[(("start", 0.0), [dict(text="NEW", text_size=72, text_box=True, text_color="#ffd84a",
-                                      text_anim="slide", pip_y=0.1, dur=3.0),
-                                 dict(text="Your headline", text_size=110, outline=5, shadow=True, text_anim="pop",
-                                      pip_y=0.2, at=0.2, dur=2.8)]),
-               (("end", 3.0), [dict(text="Link in bio", text_size=70, text_box=True, text_anim="fade",
-                                    pip_y=0.88, dur=3.0)])]),
+        size=(1080, 1350), fps=30, desc="4:5 portrait for the feed: a “Spring Looks” style title and a closing line.",
+        items=[(("start", 0.0), [
+                    _t("STYLE EDIT", 36, 0.27, 0.16, dur=4.0, font="IBM Plex Sans", text_anim="fade"),
+                    _t("Spring\nLooks", 140, 0.3, 0.3, at=0.2, dur=3.8, font="Georgia", bold=False,
+                       text_anim="slide"),
+                    _t("OUTFIT IDEAS\n& ESSENTIALS", 34, 0.27, 0.45, at=0.5, dur=3.5, font="IBM Plex Sans",
+                       bold=False, text_anim="fade")]),
+               (("end", 3.0), [_t("Link in bio", 70, 0.5, 0.88, dur=3.0, text_box=True, text_anim="fade")])]),
     "Memories slideshow": dict(
         size=(1920, 1080), fps=30, look="Cinematic", transition="fade",
-        desc="Soft crossfades between every clip, a cinematic look over everything, a chapter title and an ending.",
-        items=[(("start", 0.0), "Chapter"), (("end", 4.0), "The end")]),
+        desc="Soft crossfades, a cinematic look, an “Our Memories · A year in review” title and an ending.",
+        items=[(("start", 0.0), [
+                    _t("Our\nMemories", 150, 0.24, 0.38, dur=5.0, font="Georgia", bold=False, text_anim="fade"),
+                    _t("A YEAR IN REVIEW", 40, 0.24, 0.6, at=0.6, dur=4.4, font="IBM Plex Sans",
+                       text_anim="fade")]),
+               (("end", 4.0), "The end")]),
     "Interview": dict(
-        size=(1920, 1080), fps=25, desc="Name strap for the speaker, a quote card halfway and an ending.",
-        items=[(("start", 1.0), "Lower third"), (("frac", 0.5), "Quote"), (("end", 4.0), "The end")]),
+        size=(1920, 1080), fps=25, desc="“Dr. Michael Reeves · Technology researcher” name strap, a quote card "
+                                        "halfway and an ending.",
+        items=[(("start", 1.0), [
+                    _t("DR. MICHAEL REEVES", 50, 0.24, 0.8, dur=5.0, text_box=True, text_anim="slide"),
+                    _t("TECHNOLOGY RESEARCHER", 32, 0.24, 0.87, at=0.3, dur=4.7, font="IBM Plex Sans",
+                       text_box=True, text_color=ORANGE, text_anim="slide")]),
+               (("frac", 0.5), "Quote"), (("end", 4.0), "The end")]),
     "Square promo": dict(
-        size=(1080, 1080), fps=30, desc="1:1 square ad: a headline, a countdown and a call to action.",
-        items=[(("start", 0.0), "Breaking news"), (("end", 7.0), "Countdown"),
-               (("end", 3.0), [dict(text="SHOP NOW", text_size=130, font="Impact", bold=False, outline=6,
-                                    shadow=True, text_color="#ffd84a", text_anim="pop", text_loop="pulse",
-                                    pip_y=0.5, dur=3.0)])]),
+        size=(1080, 1080), fps=30,
+        desc="1:1 square ad: a “Lumé Skincare · Radiant Skin” headline, a countdown and a call to action.",
+        items=[(("start", 0.0), [
+                    _t("LUMÉ\nSKINCARE", 40, 0.72, 0.2, dur=4.5, font="IBM Plex Sans", text_anim="fade"),
+                    _t("Radiant\nSkin", 130, 0.72, 0.42, at=0.2, dur=4.3, font="Georgia", bold=False,
+                       text_anim="slide"),
+                    _t("NATURAL CARE\nFOR EVERYDAY GLOW", 32, 0.72, 0.62, at=0.5, dur=4.0, font="IBM Plex Sans",
+                       bold=False, text_color="#f3e6d6", text_anim="fade")]),
+               (("end", 7.0), "Countdown"),
+               (("end", 3.0), [_t("SHOP NOW", 130, 0.5, 0.5, dur=3.0, font="Impact", bold=False, outline=6,
+                                  text_color="#ffd84a", text_anim="pop", text_loop="pulse")])]),
 }
 
 EMPTY_LENGTH = 20.0      # the layout's length while there are no clips yet
