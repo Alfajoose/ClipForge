@@ -1372,39 +1372,72 @@ class SoundFxDialog(QDialog):
     addRequested = Signal(str)            # effect name
     transitionsRequested = Signal(str)    # effect name to put on every cut / transition
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, compact=False):
         super().__init__(parent)
         import sfx
+        self.compact = compact
         self.setWindowTitle("Sound effects")
-        self.resize(520, 640)
         lay = QVBoxLayout(self)
-        hint = QLabel("Double-click to listen. Drag a sound onto the timeline, or pick one and Add at playhead.")
-        hint.setWordWrap(True); hint.setStyleSheet("color:#a8a49b;")
-        lay.addWidget(hint)
+        if compact:               # lives in the Audio side panel: click to listen, double-click to add
+            self.setWindowFlags(Qt.Widget)
+            lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(6)
+        else:
+            self.resize(520, 640)
+            hint = QLabel("Double-click to listen. Drag a sound onto the timeline, or pick one and Add at playhead.")
+            hint.setWordWrap(True); hint.setStyleSheet("color:#a8a49b;")
+            lay.addWidget(hint)
         top = QHBoxLayout()
-        self.search = QLineEdit(); self.search.setPlaceholderText("Search sounds (whoosh, pop, riser, ding…)")
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search sounds…" if compact else "Search sounds (whoosh, pop, riser, ding…)")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
         self.cat = QComboBox()
+        self.cat.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.cat.setMinimumContentsLength(8)
         self.cat.currentIndexChanged.connect(lambda _i: self._filter(self.search.text()))
-        top.addWidget(self.search, 1); top.addWidget(self.cat)
-        lay.addLayout(top)
+        if compact:
+            self.packs_b = QPushButton(make_icon("import", "#ffffff"), "  Add your sound packs ▾")
+            self.packs_b.setMinimumHeight(40)
+            self.packs_b.setToolTip("Your own sounds — like a TikTok / meme sound pack .zip — go in here, "
+                                    "each pack as its own group")
+            self.packs_b.setStyleSheet(f"QPushButton {{ text-align:left; padding:6px 14px; border-radius:3px;"
+                                       f" font-size:14px; background:{ACCENT}; color:white; }}"
+                                       "QPushButton:hover { background:#ff8547; } QPushButton::menu-indicator { width:0; }")
+            lay.addWidget(self.packs_b)
+            self.packs_hint = QLabel("Got a TikTok or meme sound pack? Add the .zip (or its folder) here.")
+            self.packs_hint.setWordWrap(True); self.packs_hint.setStyleSheet("color:#938b7e; font-size:12px;")
+            lay.addWidget(self.packs_hint)
+            lay.addWidget(self.search); lay.addWidget(self.cat)
+        else:
+            top.addWidget(self.search, 1); top.addWidget(self.cat)
+            lay.addLayout(top)
         self.list = _SfxList()
         self.list.setDragEnabled(True)
         self.list.setDragDropMode(QAbstractItemView.DragOnly)
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context)
-        self.list.itemDoubleClicked.connect(lambda it: self.play(it.data(Qt.UserRole)))
+        if compact:
+            self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.list.setTextElideMode(Qt.ElideRight)
+            self.list.setToolTip("Click to listen · double-click (or drag onto the timeline) to add")
+            self.list.itemClicked.connect(lambda it: self.play(it.data(Qt.UserRole)))
+            self.list.itemDoubleClicked.connect(
+                lambda it: it.data(Qt.UserRole) and self.addRequested.emit(it.data(Qt.UserRole)))
+        else:
+            self.list.itemDoubleClicked.connect(lambda it: self.play(it.data(Qt.UserRole)))
         lay.addWidget(self.list, 1)
-        row = QHBoxLayout()
+        self.note = QLabel(); self.note.setWordWrap(True); self.note.setVisible(False)
+        self.note.setStyleSheet("color:#ffb27a; font-size:12px;")
+        lay.addWidget(self.note)
         self.play_b = QPushButton(make_icon("play"), "Listen")
         self.play_b.clicked.connect(lambda: self.play(self.current()))
-        self.add_b = QPushButton(make_icon("add"), "Add at playhead")
+        self.add_b = QPushButton(make_icon("add"), "Add" if compact else "Add at playhead")
+        self.add_b.setToolTip("Add the picked sound at the playhead")
         self.add_b.clicked.connect(lambda: self.current() and self.addRequested.emit(self.current()))
-        self.mine_b = QPushButton(make_icon("import"), "Add my own sounds ▾")
+        self.mine_b = QPushButton(make_icon("import"), "My own sounds ▾" if compact else "Add my own sounds ▾")
         self.mine_b.setToolTip("Copy sounds from your PC into ClipForge so they're always here.\n"
-                               "A folder or a .zip becomes its own group. You can also drop them on this window.")
+                               "A folder or a .zip becomes its own group. You can also drop them here.")
         mm = QMenu(self.mine_b)
         mm.addAction("Sound files…", self.add_mine)
         mm.addAction("A folder of sounds (its own group)…", self.add_mine_folder)
@@ -1412,13 +1445,28 @@ class SoundFxDialog(QDialog):
         mm.addSeparator()
         mm.addAction("Remove duplicates in my sounds…", self.remove_duplicates)
         self.mine_b.setMenu(mm)
+        if compact:
+            pm = QMenu(self.packs_b)
+            pm.addAction("A .zip sound pack (its own group)…", self.add_mine_zip)
+            pm.addAction("A folder of sounds (its own group)…", self.add_mine_folder)
+            pm.addAction("Sound files…", self.add_mine)
+            pm.addSeparator()
+            pm.addAction("Remove duplicates in my sounds…", self.remove_duplicates)
+            self.packs_b.setMenu(pm)
         self.setAcceptDrops(True)
-        row.addWidget(self.play_b); row.addWidget(self.add_b); row.addStretch(1); row.addWidget(self.mine_b)
-        lay.addLayout(row)
-        self.cuts_b = QPushButton("Put this on every cut and transition")
+        self.cuts_b = QPushButton("On every cut" if compact else "Put this on every cut and transition")
         self.cuts_b.setToolTip("Adds the picked sound (a whoosh works best) where each main-track clip meets the next")
         self.cuts_b.clicked.connect(lambda: self.transitionsRequested.emit(self.current() or "Whoosh"))
-        lay.addWidget(self.cuts_b)
+        row = QHBoxLayout()
+        if compact:
+            row.addWidget(self.play_b, 1); row.addWidget(self.add_b, 1)
+            lay.addLayout(row)
+            lay.addWidget(self.cuts_b)
+            self.mine_b.setVisible(False)          # the big button at the top does this here
+        else:
+            row.addWidget(self.play_b); row.addWidget(self.add_b); row.addStretch(1); row.addWidget(self.mine_b)
+            lay.addLayout(row)
+            lay.addWidget(self.cuts_b)
         self._player = None
         try:
             sfx.purge_removed()
@@ -1426,8 +1474,16 @@ class SoundFxDialog(QDialog):
             pass
         self._fill()
 
+    def _say(self, msg):
+        if self.compact:
+            self.note.setText(msg); self.note.setVisible(bool(msg))
+        else:
+            self.setWindowTitle(f"Sound effects — {msg}" if msg else "Sound effects")
+
     def _fill(self, select=None):
         import sfx
+        if self.compact:
+            self.packs_hint.setVisible(not sfx.my_sounds())
         self.list.clear()
         keep = self.cat.currentText()
         self.cat.blockSignals(True); self.cat.clear(); self.cat.addItem("All sounds")
@@ -1517,7 +1573,7 @@ class SoundFxDialog(QDialog):
         for n, _k in dups:
             sfx.remove_my(n)
         self._fill()
-        self.setWindowTitle(f"Sound effects — removed {len(dups)} duplicate(s)")
+        self._say(f"Removed {len(dups)} duplicate(s)")
 
     def _added(self, names):
         import sfx
@@ -1534,7 +1590,7 @@ class SoundFxDialog(QDialog):
         msg = f"{new} sound(s) added to {where}"
         if sfx.LAST_SKIPPED:
             msg += f" — {len(sfx.LAST_SKIPPED)} skipped (you already had them)"
-        self.setWindowTitle(f"Sound effects — {msg}")
+        self._say(msg[:1].upper() + msg[1:])
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls() and e.source() is None:

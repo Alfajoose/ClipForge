@@ -1402,6 +1402,9 @@ def run_selftest(app, win, app_module) -> None:
         check(i_.duration > 0.5 and i_.has_audio and len(sfx.EFFECTS) >= 20,
               f"sound effects are made on first use ({len(sfx.EFFECTS)} effects, whoosh {i_.duration:.2f} s)")
         dlg = win.sound_effects(); app.processEvents()
+        check(win.side_stack.currentWidget().isAncestorOf(dlg) and dlg.compact and dlg.packs_b.isVisible()
+              and dlg.list.count() > 100,
+              "sound effects live in the Sounds tab, with the add-your-sound-packs button on top")
         dlg.search.setText("pop")
         vis = [dlg.list.item(i).data(Qt.UserRole) for i in range(dlg.list.count()) if not dlg.list.item(i).isHidden()]
         check(vis[0] is None and "Pop" in vis and len(vis) >= 3, f"sound effect search finds pops ({vis})")

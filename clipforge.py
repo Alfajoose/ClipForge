@@ -1701,13 +1701,19 @@ class MainWindow(QMainWindow):
         al.addLayout(pair(big_button("Record", "mic", self.record_voice),
                           big_button("Text to speech", "speech", self.text_to_speech)))
         al.addWidget(section("Effects & beat"))
-        al.addLayout(pair(big_button("Sounds", "music", self.sound_effects),
+        al.addLayout(pair(big_button("Sound effects", "duck", self.sound_effects),
                           big_button("Beat sync ▾", "beat", self.beat_sync_menu)))
         al.addWidget(hint("Drop music or sound files onto the timeline. Clean up a noisy voice in the clip's "
                           "Audio tab on the right."))
         al.addStretch(1)
         def tip(b, text):
             b.setToolTip(text); return b
+        # Sounds: the sound effects browser, right in the panel
+        sounds, snl = page_box()
+        self.sfx_win = SoundFxDialog(self, compact=True)
+        self.sfx_win.addRequested.connect(self.add_sfx)
+        self.sfx_win.transitionsRequested.connect(self.sfx_on_cuts)
+        snl.addWidget(self.sfx_win, 1)
         # Text
         text, tl_ = page_box()
         tl_.addWidget(tip(big_button("Add text", "title", self.add_text, True),
@@ -1771,13 +1777,15 @@ class MainWindow(QMainWindow):
         fl.addWidget(hint("Click a look to apply it to the selected clip. Fine-tune in the Look tab."))
         self._filter_previews = LookPreviews(192, 112, 384)
 
-        pages = [("Media", "media", media_page), ("Audio", "music", audio), ("Text", "title", text),
+        pages = [("Media", "media", media_page), ("Audio", "music", audio), ("Sounds", "duck", sounds),
+                 ("Text", "title", text),
                  ("Stickers", "sticker", stick), ("Captions", "cc", caps), ("Transitions", "transition", transitions_page),
                  ("Filters", "filter", filt)]
         for i, (label, icon, w) in enumerate(pages):
             b = QToolButton(); b.setText(label); b.setIcon(make_icon(icon)); b.setIconSize(QSize(22, 22))
             b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon); b.setCheckable(True); b.setAutoRaise(True)
-            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed); b.setMinimumHeight(52)
+            b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed); b.setMinimumHeight(52)
+            b.setMinimumWidth(30); b.setToolTip(label)
             b.setFont(label_font(10.5, spacing=100))
             b.setStyleSheet("QToolButton { border-radius:0px; color:#a39d93; padding:2px 0px;"
                             " border-bottom:2px solid transparent; }"
@@ -4853,11 +4861,9 @@ class MainWindow(QMainWindow):
 
     # ---- sound effects
     def sound_effects(self):
-        if getattr(self, "sfx_win", None) is None:
-            self.sfx_win = SoundFxDialog(self)
-            self.sfx_win.addRequested.connect(self.add_sfx)
-            self.sfx_win.transitionsRequested.connect(self.sfx_on_cuts)
-        self.sfx_win.show(); self.sfx_win.raise_()
+        """The Sounds tab of the side panel (all the sound effects, and your own)."""
+        self.show_side("Sounds")
+        self.sfx_win.search.setFocus()
         return self.sfx_win
 
     def add_sfx(self, name, t=None):
