@@ -1456,7 +1456,7 @@ class SoundFxDialog(QDialog):
         self.setAcceptDrops(True)
         self.cuts_b = QPushButton("On every cut" if compact else "Put this on every cut and transition")
         self.cuts_b.setToolTip("Adds the picked sound (a whoosh works best) where each main-track clip meets the next")
-        self.cuts_b.clicked.connect(lambda: self.transitionsRequested.emit(self.current() or "Whoosh"))
+        self.cuts_b.clicked.connect(lambda: self.transitionsRequested.emit(self.current() or ""))
         row = QHBoxLayout()
         if compact:
             row.addWidget(self.play_b, 1); row.addWidget(self.add_b, 1)

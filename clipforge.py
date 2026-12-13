@@ -4875,9 +4875,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"“{name.removeprefix('my:')}” added on {self.project.tracks[ti].name}"
                                          " — drag it to move it", 3500)
 
-    def sfx_on_cuts(self, name="Whoosh"):
+    def sfx_on_cuts(self, name=None):
         """The effect on every cut / transition of the main track, centred on it."""
         import sfx
+        name = name or sfx.DEFAULT_WHOOSH
         p = self.project
         if len(p.clips) < 2:
             self.statusBar().showMessage("There are no cuts yet — put two or more clips on the main track", 3000)

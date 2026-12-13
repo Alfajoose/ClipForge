@@ -515,4 +515,19 @@ class ClickTest:
 
 
 def run_click_test(app, win, work, log) -> list:
-    return ClickTest(app, win, work, log).go()
+    """Click everything — then put back every setting the clicks changed, so the user's (or the next test's)
+    preferences are exactly as they were."""
+    from PySide6.QtCore import QSettings
+    st = QSettings("ClipForge", "ClipForge")
+    saved = {k: st.value(k) for k in st.allKeys()}
+    try:
+        return ClickTest(app, win, work, log).go()
+    finally:
+        for k in st.allKeys():
+            if k not in saved:
+                st.remove(k)
+        for k, v in saved.items():
+            st.setValue(k, v)
+        st.sync()
+        if getattr(win, "settings", None) is not None:
+            win.settings.sync()

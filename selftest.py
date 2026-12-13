@@ -1397,17 +1397,18 @@ def run_selftest(app, win, app_module) -> None:
             P.tracks.remove(t)
         win._refresh_all()
         # sound effects
-        w_ = sfx.path_of("Whoosh")
+        w_ = sfx.path_of(sfx.DEFAULT_WHOOSH)
         i_ = E.probe(w_)
-        check(i_.duration > 0.5 and i_.has_audio and len(sfx.EFFECTS) >= 20,
-              f"sound effects are made on first use ({len(sfx.EFFECTS)} effects, whoosh {i_.duration:.2f} s)")
+        check(i_.duration > 0.5 and i_.has_audio and len(sfx.entries()) == len(sfx.library()) + len(sfx.my_sounds()),
+              f"the sound list is the library plus your own sounds, nothing else ({len(sfx.entries())}, "
+              f"whoosh {i_.duration:.2f} s)")
         dlg = win.sound_effects(); app.processEvents()
         check(win.side_stack.currentWidget().isAncestorOf(dlg) and dlg.compact and dlg.packs_b.isVisible()
               and dlg.list.count() > 100,
               "sound effects live in the Sounds tab, with the add-your-sound-packs button on top")
         dlg.search.setText("pop")
         vis = [dlg.list.item(i).data(Qt.UserRole) for i in range(dlg.list.count()) if not dlg.list.item(i).isHidden()]
-        check(vis[0] is None and "Pop" in vis and len(vis) >= 3, f"sound effect search finds pops ({vis})")
+        check(vis[0] is None and "Bubble Pop" in vis and len(vis) >= 3, f"sound effect search finds pops ({vis})")
         dlg.search.setText("")
         lib = sfx.library()
         thud = sfx.path_of("Heavy Thud") if "Heavy Thud" in lib else ""
@@ -1419,7 +1420,7 @@ def run_selftest(app, win, app_module) -> None:
         check(len(vis) > 10 and set(vis) == {"Impacts"}, f"the group filter shows only that group ({len(vis)} rows)")
         dlg.cat.setCurrentIndex(0)
         import shutil
-        mine_src = os.path.join(work, "selftest my sound-123456.wav")
+        mine_src = os.path.join(work, "selftest my sound-123456.mp3")
         shutil.copy(w_, mine_src)
         try:
             got = sfx.add_my([mine_src, mine_src])
@@ -1461,8 +1462,8 @@ def run_selftest(app, win, app_module) -> None:
         import zipfile
         zpath = os.path.join(work, "a1b2c3d4-Selftest-Meme-Sounds_1.zip")
         with zipfile.ZipFile(zpath, "w") as z:
-            z.write(w_, "Selftest-Meme-Sounds/WAV/01_Big_Whoosh.wav")
-            z.write(sfx.path_of("Pop"), "Selftest-Meme-Sounds/WAV/02_Little-Pop.wav")
+            z.write(w_, "Selftest-Meme-Sounds/WAV/01_Big_Whoosh.mp3")
+            z.write(sfx.path_of("Bubble Pop"), "Selftest-Meme-Sounds/WAV/02_Little-Pop.mp3")
             z.writestr("Selftest-Meme-Sounds/README.txt", "not a sound")
             z.writestr("../evil.wav", b"x")
         try:
@@ -1487,21 +1488,21 @@ def run_selftest(app, win, app_module) -> None:
                        check=True)
         packs = os.path.join(work, "Selftest-All-Packs.zip")
         with zipfile.ZipFile(packs, "w") as z:
-            z.write(w_, "Selftest-All-Packs/Pack-One/WAV/01_Whoosh.wav")
+            z.write(w_, "Selftest-All-Packs/Pack-One/WAV/01_Whoosh.mp3")
             z.write(alike, "Selftest-All-Packs/Pack-Two/WAV/02_Whoosh_again.mp3")
-            z.write(sfx.path_of("Pop"), "Selftest-All-Packs/Pack-Two/WAV/03_Pop.wav")
-            z.write(sfx.path_of("Ding"), "Selftest-All-Packs/Pack-Two/WAV/04_Ding.wav")
+            z.write(sfx.path_of("Bubble Pop"), "Selftest-All-Packs/Pack-Two/WAV/03_Pop.mp3")
+            z.write(sfx.path_of("Bell Ding"), "Selftest-All-Packs/Pack-Two/WAV/04_Ding.mp3")
         try:
             check(sfx.same_sound(sfx.fingerprint(w_), sfx.fingerprint(alike))
-                  and not sfx.same_sound(sfx.fingerprint(w_), sfx.fingerprint(sfx.path_of("Swish")))
-                  and not sfx.same_sound(sfx.fingerprint(sfx.path_of("Pop")), sfx.fingerprint(sfx.path_of("Ding"))),
+                  and not sfx.same_sound(sfx.fingerprint(w_), sfx.fingerprint(sfx.path_of("Fast Swipe Left")))
+                  and not sfx.same_sound(sfx.fingerprint(sfx.path_of("Bubble Pop")), sfx.fingerprint(sfx.path_of("Bell Ding"))),
                   "a re-encoded, quieter copy sounds the same; different sounds don't")
             got = sfx.add_zip(packs)
             check(sorted(sfx.my_groups())[:2] == ["Pack One", "Pack Two"]
                   and len([n for n in sfx.my_sounds() if n.startswith("Pack ")]) == 3
                   and len(sfx.LAST_SKIPPED) == 1 and "Whoosh_again" in sfx.LAST_SKIPPED[0][0],
                   f"a zip of several packs: one group each, the copy skipped ({sfx.my_groups()}, {sfx.LAST_SKIPPED})")
-            shutil.copy(sfx.my_sounds()["Pack Two/03_Pop"], os.path.join(sfx.my_dir(), "Pack One", "pop copy.wav"))
+            shutil.copy(sfx.my_sounds()["Pack Two/03_Pop"], os.path.join(sfx.my_dir(), "Pack One", "pop copy.mp3"))
             dups = sfx.find_duplicates()
             gone = sfx.remove_duplicates()
             check(len(dups) == 1 and len(gone) == 1 and "Pack One/pop copy" not in sfx.my_sounds()
@@ -1512,7 +1513,7 @@ def run_selftest(app, win, app_module) -> None:
                 sfx.remove_group(g)
             dlg._fill()
         n_before = sum(len(t.clips) for t in P.tracks if t.kind == "audio")
-        win.sfx_on_cuts("Whoosh")
+        win.sfx_on_cuts()
         aud = [c for t in P.tracks if t.kind == "audio" for c in t.clips]
         cuts = P.starts()[1:]
         check(len(aud) - n_before == len(cuts) and all(

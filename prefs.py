@@ -304,7 +304,8 @@ class PreferencesDialog(QDialog):
             ("temp", "Temporary files", temp_items, lambda: clean_temp(0)),
             ("updates", "Downloaded updates", lambda: [U.updates_dir()], None),
             ("models", "Speech-to-text models", lambda: [SP.model_dir()], None),
-            ("sfx", "Sound effects", lambda: [SFX.sfx_dir()], None),
+            ("sfx", "Your sounds and sound packs", lambda: [SFX.my_dir()], None),
+            ("old_sfx", "Old built-in sounds (no longer used)", lambda: [SFX.old_sfx_dir()], None),
             ("emoji", "Caption emoji", lambda: [os.path.join(LOG_DIR, "emoji")], None),
         ]
         for r_, (key, label, paths, clear) in enumerate(rows):
@@ -342,6 +343,10 @@ class PreferencesDialog(QDialog):
 
     def _clear(self, key):
         info, paths, clear, _b = self.store_rows[key]
+        if key == "sfx" and QMessageBox.question(
+                self, "Your sounds", "Delete all the sounds and sound packs you added to ClipForge?\n"
+                "(The files you added them from aren't touched.)") != QMessageBox.Yes:
+            return
         if key == "models" and QMessageBox.question(
                 self, "Speech models", "Delete the speech-to-text models? Auto captions download them again "
                 "(about 150 MB for the standard model) the next time you use them.") != QMessageBox.Yes:
