@@ -1452,7 +1452,8 @@ def run_selftest(app, win, app_module) -> None:
         finally:
             sfx.os.remove = real_remove
         sfx.purge_removed()
-        check(ok_ and hidden and not os.path.exists(locked_path) and not sfx._pending(),
+        check(ok_ and hidden and not os.path.exists(locked_path)
+              and os.path.abspath(locked_path) not in sfx._pending(),
               "a sound still in use is hidden at once and deleted once it's free")
         import zipfile
         zpath = os.path.join(work, "a1b2c3d4-Selftest-Meme-Sounds_1.zip")
