@@ -1436,6 +1436,24 @@ def run_selftest(app, win, app_module) -> None:
                 sfx.remove_my(n)
             dlg._fill()
         check(not any(k.startswith("my:selftest") for k, *_ in sfx.entries()), "removing from My sounds")
+        # Windows keeps a sound open while it's on the timeline: removing it must not fail
+        locked = sfx.add_my([mine_src])[0]
+        locked_path = sfx.my_sounds()[locked]
+        real_remove = os.remove
+
+        def busy_remove(path, *a, **k):
+            if os.path.abspath(path) == os.path.abspath(locked_path):
+                raise PermissionError(32, "The process cannot access the file because it is being used")
+            return real_remove(path, *a, **k)
+        sfx.os.remove = busy_remove
+        try:
+            ok_ = sfx.remove_my(locked)
+            hidden = locked not in sfx.my_sounds() and os.path.exists(locked_path)
+        finally:
+            sfx.os.remove = real_remove
+        sfx.purge_removed()
+        check(ok_ and hidden and not os.path.exists(locked_path) and not sfx._pending(),
+              "a sound still in use is hidden at once and deleted once it's free")
         import zipfile
         zpath = os.path.join(work, "a1b2c3d4-Selftest-Meme-Sounds_1.zip")
         with zipfile.ZipFile(zpath, "w") as z:

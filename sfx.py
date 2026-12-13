@@ -299,6 +299,9 @@ def my_sounds() -> dict:
             for f in sorted(os.listdir(gd), key=str.lower):
                 if f.lower().endswith(AUDIO_EXT) and os.path.isfile(os.path.join(gd, f)):
                     out[f"{g}/{os.path.splitext(f)[0]}"] = os.path.join(gd, f)
+    gone = _pending()
+    if gone:
+        out = {n: f for n, f in out.items() if os.path.abspath(f) not in gone}
     return out
 
 
@@ -589,13 +592,56 @@ def add_any(paths, progress=None) -> list:
     return out
 
 
-def remove_my(name: str) -> bool:
-    p = my_sounds().get(name)
-    if p:
-        os.remove(p)
-        d = os.path.dirname(p)
+def _pending_file() -> str:
+    return os.path.join(my_dir(), ".removed.txt")
+
+
+def _pending() -> set:
+    try:
+        with open(_pending_file(), encoding="utf-8") as f:
+            return {ln.strip() for ln in f if ln.strip()}
+    except OSError:
+        return set()
+
+
+def _save_pending(paths: set):
+    try:
+        if paths:
+            with open(_pending_file(), "w", encoding="utf-8") as f:
+                f.write("\n".join(sorted(paths)))
+        elif os.path.exists(_pending_file()):
+            os.remove(_pending_file())
+    except OSError:
+        pass
+
+
+def _delete(path: str) -> bool:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError:                       # Windows: still open (on the timeline, or just played)
+        return False
+    d = os.path.dirname(path)
+    try:
         if os.path.abspath(d) != os.path.abspath(my_dir()) and not os.listdir(d):
             os.rmdir(d)
+    except OSError:
+        pass
+    return True
+
+
+def purge_removed():
+    """Delete sounds removed while they were still open (they're hidden until then)."""
+    left = {p for p in _pending() if not _delete(p)}
+    _save_pending(left)
+
+
+def remove_my(name: str) -> bool:
+    """Remove one of your sounds. If Windows still has it open it's hidden now and deleted later."""
+    p = my_sounds().get(name)
+    if p and not _delete(p):
+        _save_pending(_pending() | {os.path.abspath(p)})
     return bool(p)
 
 

@@ -1420,6 +1420,10 @@ class SoundFxDialog(QDialog):
         self.cuts_b.clicked.connect(lambda: self.transitionsRequested.emit(self.current() or "Whoosh"))
         lay.addWidget(self.cuts_b)
         self._player = None
+        try:
+            sfx.purge_removed()
+        except Exception:      # noqa: BLE001 — tidying up must never stop the window opening
+            pass
         self._fill()
 
     def _fill(self, select=None):
@@ -1509,6 +1513,7 @@ class SoundFxDialog(QDialog):
                                 f"{len(dups)} sound(s) are copies of another one:\n\n{lines}{more}\n\n"
                                 "Remove the copies? One of each is kept.") != QMessageBox.Yes:
             return
+        self._release()
         for n, _k in dups:
             sfx.remove_my(n)
         self._fill()
@@ -1553,14 +1558,14 @@ class SoundFxDialog(QDialog):
             m.addAction(make_icon("add"), "Add at playhead", lambda: self.addRequested.emit(key))
         if key and key.startswith("my:"):
             def remove():
-                sfx.remove_my(key[3:]); self._fill()
+                self._release(); sfx.remove_my(key[3:]); self._fill()
             m.addSeparator()
             m.addAction(make_icon("delete"), "Remove this sound", remove)
         if grp in sfx.my_groups():
             def remove_group():
                 if QMessageBox.question(self, "Sound effects", f"Remove the whole “{grp}” group from ClipForge?\n"
                                         "(The files on your PC aren't touched.)") == QMessageBox.Yes:
-                    sfx.remove_group(grp); self._fill()
+                    self._release(); sfx.remove_group(grp); self._fill()
             m.addAction(make_icon("delete"), f"Remove the “{grp}” group", remove_group)
         m.addSeparator()
         m.addAction(make_icon("import"), "Add my own sounds…", self.add_mine)
@@ -1599,6 +1604,12 @@ class SoundFxDialog(QDialog):
         self._player.stop(); self._player.setSource(QUrl())
         self._player.setSource(QUrl.fromLocalFile(sfx.path_of(name)))
         self._player.play()
+
+    def _release(self):
+        """Let go of the sound being previewed, so Windows lets it be deleted."""
+        if self._player is not None:
+            self._player.stop()
+            self._player.setSource(QUrl())
 
     def closeEvent(self, e):
         if self._player is not None:
